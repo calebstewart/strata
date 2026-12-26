@@ -110,7 +110,7 @@
       homeManagerModules.default = homeModule;
 
       # The system half (nix/nixos-module.nix): the battery's charge limit,
-      # and polkit for the authentication agent.
+      # polkit for the authentication agent, dconf, and xdg.portal.
       nixosModules.default = nixosModule;
 
       # Pure helpers (base16 palette -> strata colour roles), for consumers

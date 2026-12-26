@@ -2,8 +2,12 @@
 # charge limit becomes UPower's hwdb entry and turns UPower on, and without
 # one the module adds nothing for it. polkit (#359) is on by default, with
 # its agent-helper socket, and stays off with polkit.enable = false. dconf
-# (#418) is always on. NIXOS_OZONE_WL (#450) is set by default, and not
-# with ozoneWayland.enable = false. gnomeKeyring.enable (#444) turns
+# (#418) is always on. Portals (#446): xdg.portal is on by default, with the
+# paths home-manager's xdg.portal asserts, gtk, the default route as a config
+# package (nothing in /etc/xdg), and no warning or failed assertion of
+# NixOS's own; portals.enable = false leaves it off. NIXOS_OZONE_WL (#450)
+# is set by default, and not with ozoneWayland.enable = false.
+# gnomeKeyring.enable (#444) turns
 # gnome-keyring on and starts its secrets component, from the wrapper,
 # before the graphical session; without it the module adds neither, and
 # with gnome-keyring forced off the configuration is refused.
@@ -35,6 +39,7 @@ let
   limited = eval { chargeLimit = 85; };
   plain = eval { };
   noPolkit = eval { polkit.enable = false; };
+  noPortals = eval { portals.enable = false; };
   noOzone = eval { ozoneWayland.enable = false; };
   keyring = eval { gnomeKeyring.enable = true; };
   keyringSecrets = keyring.systemd.user.services.gnome-keyring-secrets;
@@ -50,6 +55,17 @@ assert plain.security.polkit.enable;
 assert plain.systemd.sockets ? "polkit-agent-helper";
 assert !noPolkit.security.polkit.enable;
 assert plain.programs.dconf.enable;
+assert plain.xdg.portal.enable;
+assert pkgs.lib.elem "/share/xdg-desktop-portal" plain.environment.pathsToLink;
+assert pkgs.lib.elem "/share/applications" plain.environment.pathsToLink;
+assert pkgs.lib.elem pkgs.xdg-desktop-portal-gtk plain.xdg.portal.extraPortals;
+assert plain.xdg.portal.config == { };
+assert
+  builtins.readFile "${builtins.head plain.xdg.portal.configPackages}/share/xdg-desktop-portal/strata-portals.conf"
+  == "[preferred]\ndefault=hyprland;gtk\n";
+assert !pkgs.lib.any (pkgs.lib.hasInfix "xdg-desktop-portal") plain.warnings;
+assert pkgs.lib.all (a: a.assertion) plain.assertions;
+assert !noPortals.xdg.portal.enable;
 assert plain.environment.sessionVariables.NIXOS_OZONE_WL == "1";
 assert !(noOzone.environment.sessionVariables ? NIXOS_OZONE_WL);
 assert keyring.services.gnome.gnome-keyring.enable;
