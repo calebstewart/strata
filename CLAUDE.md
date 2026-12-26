@@ -89,8 +89,6 @@ every push to main, on GitHub's `ubuntu-latest` runners:
   `formatting` check) and the Rust tests (`strata-tests`).
 - `rust`: `cargo clippy --all-targets -- -D warnings`, then
   `cargo nextest run --workspace`. A clippy warning fails the gate.
-- `ci`: passes only if both did. It is the one check to require in the
-  ruleset for main.
 
 Store paths are cached at https://calebstewart.cachix.org (public; pushes
 use the `CACHIX_AUTH_TOKEN` repository secret). A check whose inputs did
@@ -100,7 +98,8 @@ under `crates/` compiles only the workspace's crates, in `strata` and in
 `Cargo.lock` or a `Cargo.toml` changes. Cargo's `target/` is in the Actions
 cache, saved from main only.
 
-It has no path filters, so the required check always reports. The docs
+It has no path filters, so both jobs always report: they are the checks to
+require in the ruleset for main. The docs
 workflow (`pages.yml`) keeps its filters: it only deploys, from main.
 
 The `conversation` and `design-page` checks are built first, each alone,

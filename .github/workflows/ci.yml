@@ -4,8 +4,8 @@
 # the module checks and the docs site are all checks of the flake. Clippy is
 # not, so it runs beside it, with the Rust tests in the dev profile.
 #
-# No path filters: the `ci` job is the one a ruleset can require, and a
-# required check that a filter skips never reports. A check whose inputs did
+# No path filters: `flake` and `rust` are the checks a ruleset can require,
+# and a required check that a filter skips never reports. A check whose inputs did
 # not change is fetched from the cache rather than built, so a docs-only
 # change is cheap anyway.
 name: CI
@@ -102,18 +102,3 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: ${{ steps.cargo.outputs.cache-primary-key }}
-
-  # The one check to require for merging: it reports whatever the jobs
-  # above did, so they can be split or renamed without touching the ruleset.
-  ci:
-    if: always()
-    needs: [flake, rust]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Every job passed
-        env:
-          FLAKE: ${{ needs.flake.result }}
-          RUST: ${{ needs.rust.result }}
-        run: |
-          echo "flake: $FLAKE, rust: $RUST"
-          [ "$FLAKE" = success ] && [ "$RUST" = success ]
