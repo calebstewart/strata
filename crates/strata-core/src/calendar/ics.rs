@@ -3,7 +3,9 @@
 //! zone's name, and repeats stay rules ([`super::repeat`] expands them).
 //!
 //! Only what the agenda shows is kept: VEVENTs (not to-dos or journals),
-//! their title, location, start, end, repeats and overrides. VTIMEZONEs
+//! their title, location, start, end, repeats and overrides, and what a
+//! row opens (#376): a meeting link, the event's page and a cut-down
+//! description ([`super::links`] checks and cleans them). VTIMEZONEs
 //! give a fixed offset for a zone the system database does not know, from
 //! their STANDARD part, which is right half the year at worst.
 
@@ -12,6 +14,8 @@ use std::collections::HashMap;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::Offset;
 use jiff::Timestamp;
+
+use super::links;
 
 /// The longest title or location kept, in characters.
 const MAX_TEXT_CHARS: usize = 200;
@@ -62,6 +66,12 @@ pub struct Event {
     pub uid: String,
     pub title: String,
     pub location: Option<String>,
+    /// A Meet, Zoom or Teams link ([`links::is_meeting`]).
+    pub meeting: Option<String>,
+    /// The event's own page: its https URL, or Google's event link.
+    pub url: Option<String>,
+    /// Plain text, at most [`links::MAX_DESCRIPTION_CHARS`].
+    pub description: Option<String>,
     pub start: When,
     pub end: Option<When>,
     pub length: Option<Length>,
@@ -174,8 +184,14 @@ fn split_unquoted(s: &str, sep: char) -> Vec<&str> {
     out
 }
 
-/// TEXT values: `\n`, `\,`, `\;` and `\\` escapes.
+/// TEXT values: `\n`, `\,`, `\;` and `\\` escapes, a line break read as
+/// a space.
 fn unescape(s: &str) -> String {
+    unescape_with(s, ' ')
+}
+
+/// TEXT values, a line break read as `newline`.
+fn unescape_with(s: &str, newline: char) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
@@ -184,7 +200,7 @@ fn unescape(s: &str) -> String {
             continue;
         }
         match chars.next() {
-            Some('n' | 'N') => out.push(' '),
+            Some('n' | 'N') => out.push(newline),
             Some(other) => out.push(other),
             None => {}
         }
@@ -318,6 +334,13 @@ struct Draft {
     uid: Option<String>,
     title: Option<String>,
     location: Option<String>,
+    /// The first meeting link from each source, best first: the
+    /// providers' own properties, LOCATION, URL, DESCRIPTION.
+    meetings: [Option<String>; 4],
+    url: Option<String>,
+    /// Google's event page, found in the description.
+    page: Option<String>,
+    description: Option<String>,
     start: Option<When>,
     end: Option<When>,
     length: Option<Length>,
@@ -337,6 +360,29 @@ impl Draft {
             "LOCATION" => {
                 let l = one_line(line.value, MAX_TEXT_CHARS);
                 self.location = (!l.is_empty()).then_some(l);
+                self.meetings[1] = links::meeting_in(&unescape(line.value));
+            }
+            "X-GOOGLE-CONFERENCE"
+            | "X-MICROSOFT-SKYPETEAMSMEETINGURL"
+            | "X-MICROSOFT-ONLINEMEETINGCONFLINK" => {
+                let url = line.value.trim();
+                if self.meetings[0].is_none() && links::is_meeting(url) {
+                    self.meetings[0] = Some(url.to_owned());
+                }
+            }
+            "URL" => {
+                let url = line.value.trim();
+                if links::is_meeting(url) {
+                    self.meetings[2] = Some(url.to_owned());
+                } else {
+                    self.url = links::https(url);
+                }
+            }
+            "DESCRIPTION" => {
+                let text = unescape_with(line.value, '\n');
+                self.meetings[3] = links::meeting_in(&text);
+                self.page = links::event_page_in(&text);
+                self.description = links::description(&text);
             }
             "DTSTART" => self.start = parse_when(line.value, tzid),
             "DTEND" => self.end = parse_when(line.value, tzid),
@@ -361,6 +407,9 @@ impl Draft {
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| "(no title)".to_owned()),
             location: self.location,
+            meeting: self.meetings.into_iter().flatten().next(),
+            url: self.url.or(self.page),
+            description: self.description,
             start,
             end: self.end,
             length: self.length,

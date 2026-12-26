@@ -95,4 +95,35 @@ TestCase {
         // The status line is kept even when the events do not all fit.
         compare(show(Agenda.rows(part([timed("A", 10, 20), timed("B", 30, 40), timed("C", 50, 60)], [], { skipped: 1 }), noon, 4, fmt)), ["# Today", "+10 A", "~ +2 more today", "~ 1 repeating event not shown"]);
     }
+
+    // What a row opens (#376): links only when safe, and when Join shows.
+    function test_safe_links() {
+        verify(Agenda.safeLink("https://meet.google.com/abc-defg-hij"));
+        verify(Agenda.safeLink("https://zoom.us/j/1?pwd=x"));
+        verify(Agenda.safeLink("https://example.com"));
+        for (const bad of ["http://meet.google.com/abc-defg-hij", "javascript:alert(1)", "file:///etc/passwd", "https://user@zoom.us/j/1", "https://zoom.us:444/j/1", "https://zoom.us/j/1 x", "https://zoom.us/j/\"1", "https://zoom.us\\@evil/j/1", "", null, undefined, 3, "https://e.org/" + "a".repeat(1024)])
+            verify(!Agenda.safeLink(bad), String(bad));
+    }
+
+    function test_event_rows_carry_what_a_click_opens() {
+        const e = timed("Review", 60, 105);
+        Object.assign(e, { location: "Room 4B", description: "Notes", meeting: "https://meet.google.com/abc-defg-hij", url: "javascript:alert(1)" });
+        const r = Agenda.rows(part([e], []), noon, 4, fmt)[1];
+        compare(r.day, "Today");
+        compare(r.range, "+60 – +105");
+        compare(r.calendar, "Work");
+        compare(r.location, "Room 4B");
+        compare(r.description, "Notes");
+        compare(r.meeting, "https://meet.google.com/abc-defg-hij");
+        // An unsafe link is dropped.
+        compare(r.url, "");
+        compare(Agenda.rows(part([], [allDay("Boxing Day")]), noon, 4, fmt)[2].range, "all day");
+        compare(Agenda.rows(part([], [allDay("Boxing Day")]), noon, 4, fmt)[2].day, "Tomorrow");
+    }
+
+    // Under way, or starting within 15 minutes; never an all-day event.
+    function test_soon() {
+        const rows = Agenda.rows(part([allDay("Eve"), timed("Now", -5, 25), timed("Soon", 15, 30), timed("Later", 16, 30)], []), noon, 8, fmt);
+        compare(rows.filter(r => r.kind === "event").map(r => r.title + ":" + r.soon), ["Eve:false", "Now:true", "Soon:true", "Later:false"]);
+    }
 }

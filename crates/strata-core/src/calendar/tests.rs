@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::agenda::{self, Agenda};
 use super::fetch::{Fetched, Fetcher, Validators};
 use super::ics::{self, When};
+use super::links;
 use super::repeat::{Rule, Unsupported};
 use super::secret::{Secrets, Unreadable};
 use super::*;
@@ -1096,4 +1097,200 @@ async fn calendar_lock_exists_only_when_the_option_is_on() {
         let reply = registry.call("calendar.lock", serde_json::json!({})).await;
         assert_eq!(reply.is_ok(), there, "{level:?}");
     }
+}
+
+// ---- What a row opens (#376) ----
+
+#[test]
+fn recognises_meet_zoom_and_teams_links() {
+    for url in [
+        "https://meet.google.com/abc-defg-hij",
+        "https://meet.google.com/abc-defg-hij?authuser=0",
+        "https://zoom.us/j/123456789",
+        "https://us02web.zoom.us/j/85512345678?pwd=abcDEF.1",
+        "https://example.zoom.us/my/dana.s",
+        "https://acme.zoomgov.com/j/1612345678",
+        "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=%7b%7d",
+        "https://teams.microsoft.com/meet/2345678901234?p=abc",
+        "https://teams.live.com/meet/9876543210",
+        "HTTPS://MEET.GOOGLE.COM/abc-defg-hij",
+    ] {
+        assert!(links::is_meeting(url), "{url}");
+    }
+}
+
+#[test]
+fn refuses_look_alike_and_unsafe_meeting_links() {
+    for url in [
+        "http://meet.google.com/abc-defg-hij",
+        "https://meet.google.com.evil.example/abc-defg-hij",
+        "https://evilmeet.google.com/abc-defg-hij",
+        "https://meet.google.com/landing",
+        "https://meet.google.com/abc-defg-hij/extra",
+        "https://user@meet.google.com/abc-defg-hij",
+        "https://meet.google.com:8443/abc-defg-hij",
+        "https://notzoom.us/j/123",
+        "https://zoom.us.evil.example/j/123",
+        "https://zoom.us/j/12a3",
+        "https://zoom.us/signin",
+        "https://teams.microsoft.com/",
+        "https://teams.microsoft.com/l/meetup-join/",
+        "https://teams.microsoft.com.evil.example/l/meetup-join/x",
+        "javascript:alert(1)//meet.google.com/abc-defg-hij",
+        "https://meet.google.com/abc-defg-hij\"onclick",
+        "https://meet.google.com\\@evil.example/abc-defg-hij",
+    ] {
+        assert!(!links::is_meeting(url), "{url}");
+    }
+    let long = format!(
+        "https://zoom.us/j/1?pwd={}",
+        "a".repeat(links::MAX_LINK_LEN)
+    );
+    assert!(!links::is_meeting(&long));
+}
+
+#[test]
+fn finds_a_meeting_link_in_free_text_only_on_a_known_service() {
+    assert_eq!(
+        links::meeting_in("Join: <https://teams.microsoft.com/l/meetup-join/19%3a1/0>."),
+        Some("https://teams.microsoft.com/l/meetup-join/19%3a1/0".into())
+    );
+    assert_eq!(
+        links::meeting_in("Room 4B (https://meet.google.com/abc-defg-hij)."),
+        Some("https://meet.google.com/abc-defg-hij".into())
+    );
+    // A booking page or a map is not a meeting, and is not guessed at.
+    assert_eq!(
+        links::meeting_in("https://rooms.example.com/4b https://maps.example/x"),
+        None
+    );
+    // Not run on from a word.
+    assert_eq!(
+        links::meeting_in("xhttps://meet.google.com/abc-defg-hij"),
+        None
+    );
+}
+
+#[test]
+fn takes_the_meeting_from_the_best_source_and_keeps_https_pages() {
+    let text = feed(&event(concat!(
+        "UID:1\nSUMMARY:Review\nDTSTART:20261224T140000Z\n",
+        "DESCRIPTION:Fallback https://zoom.us/j/111\n",
+        "LOCATION:https://zoom.us/j/222\n",
+        "X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\n",
+        "URL:https://calendar.example.com/e/1",
+    )));
+    let e = &ics::parse(&text).unwrap().events[0];
+    assert_eq!(
+        e.meeting.as_deref(),
+        Some("https://meet.google.com/abc-defg-hij")
+    );
+    assert_eq!(e.url.as_deref(), Some("https://calendar.example.com/e/1"));
+
+    let text = feed(&event(concat!(
+        "UID:2\nSUMMARY:Lunch\nDTSTART:20261224T120000Z\n",
+        "DESCRIPTION:Call in at https://zoom.us/j/333\n",
+        "URL:http://calendar.example.com/e/2\n",
+        "X-MICROSOFT-ONLINEMEETINGCONFLINK:conf:sip:someone@example.com",
+    )));
+    let e = &ics::parse(&text).unwrap().events[0];
+    assert_eq!(e.meeting.as_deref(), Some("https://zoom.us/j/333"));
+    // http is never kept.
+    assert_eq!(e.url, None);
+}
+
+#[test]
+fn a_google_description_gives_the_event_page_and_loses_its_boilerplate() {
+    let description = concat!(
+        "Agenda:\\n- the card\\n\\n\\n\\n- the chip<br>Thanks &amp; see you\\n\\n",
+        "-::~:~::~:~:~:~:~:~::~:~::-\\n",
+        "Join with Google Meet: https://meet.google.com/abc-defg-hij\\n",
+        "View your event at https://calendar.google.com/calendar/event?action=VIEW&eid=abc123\\n",
+        "-::~:~::~:~:~:~:~:~::~:~::-"
+    );
+    let text = feed(&event(&format!(
+        "UID:1\nSUMMARY:Review\nDTSTART:20261224T140000Z\nDESCRIPTION:{description}"
+    )));
+    let e = &ics::parse(&text).unwrap().events[0];
+    assert_eq!(
+        e.meeting.as_deref(),
+        Some("https://meet.google.com/abc-defg-hij")
+    );
+    assert_eq!(
+        e.url.as_deref(),
+        Some("https://calendar.google.com/calendar/event?action=VIEW&eid=abc123")
+    );
+    assert_eq!(
+        e.description.as_deref(),
+        Some("Agenda:\n- the card\n\n- the chip\nThanks & see you")
+    );
+}
+
+#[test]
+fn a_description_is_cut_and_nothing_but_breaks_is_none() {
+    let long = "word ".repeat(400);
+    let d = links::description(&long).unwrap();
+    assert!(d.chars().count() <= links::MAX_DESCRIPTION_CHARS);
+    assert!(d.ends_with('…'));
+    assert_eq!(links::description("\n \n<br>\u{7}\n"), None);
+    // Control characters other than line breaks are spaces.
+    assert_eq!(
+        links::description("a\u{1b}[31mb").as_deref(),
+        Some("a [31mb")
+    );
+    // A `<…>` that is not a known tag stays.
+    assert_eq!(
+        links::description("see <https://e.org/x> <script>").as_deref(),
+        Some("see <https://e.org/x> <script>")
+    );
+}
+
+#[tokio::test]
+async fn the_part_carries_the_links_and_the_lock_view_never_does() {
+    let fetcher = Arc::new(FakeFetcher::default());
+    let body = event(concat!(
+        "UID:m\nSUMMARY:Standup\nDTSTART:20261224T140000Z\nDTEND:20261224T143000Z\n",
+        "LOCATION:Room 2\nURL:https://calendar.example.com/e/1\n",
+        "DESCRIPTION:Notes for https://zoom.us/j/123456"
+    ));
+    fetcher
+        .feeds
+        .lock()
+        .unwrap()
+        .insert(URL.into(), Ok(feed(&body)));
+    let r = rig_with(
+        Store::open_in_memory().unwrap(),
+        Arc::new(FakeSecrets::default()),
+        fetcher,
+    );
+    let part = r.service.add(URL).await.unwrap();
+    let e = &part["days"][0]["events"][0];
+    assert_eq!(e["meeting"], "https://zoom.us/j/123456");
+    assert_eq!(e["url"], "https://calendar.example.com/e/1");
+    assert_eq!(e["description"], "Notes for https://zoom.us/j/123456");
+    for level in [LockAgenda::Busy, LockAgenda::Titles] {
+        let text = r.service.lock_view(level).await.to_string();
+        for private in ["zoom", "calendar.example", "Notes"] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+    }
+}
+
+/// A hostile feed's text cannot make reading it slow: '<' with no '>'
+/// (each once rescanned the rest) and an address of trailing ')' (each
+/// once recounted the address). Quadratic, these took hours.
+#[test]
+fn hostile_descriptions_and_locations_are_quick() {
+    let started = std::time::Instant::now();
+    let angles = "<".repeat(2_000_000);
+    assert!(links::description(&angles).is_some());
+    let tags = "<x".repeat(500_000) + ">";
+    assert!(links::description(&tags).is_some());
+    let parens = format!("https://zoom.us/j/1{}", ")".repeat(2_000_000));
+    assert_eq!(links::meeting_in(&parens), None);
+    let text = feed(&event(&format!(
+        "UID:1\nSUMMARY:x\nDTSTART:20261224T140000Z\nLOCATION:{parens}\nDESCRIPTION:{angles}"
+    )));
+    assert!(ics::parse(&text).is_ok());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
