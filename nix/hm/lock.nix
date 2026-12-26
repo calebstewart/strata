@@ -94,6 +94,10 @@ let
     Service = {
       Restart = "always";
       RestartSec = 1;
+      # Nor may an OOM kill of one of its processes stop it (systemd's
+      # default OOMPolicy), and systemd-oomd picks agents' scopes first.
+      OOMPolicy = "continue";
+      ManagedOOMPreference = "avoid";
     };
   };
 in

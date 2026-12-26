@@ -16,6 +16,7 @@ from claude_agent_sdk import (
     CanUseToolShadowedWarning,
     CLIJSONDecodeError,
     PermissionResultAllow,
+    ProcessError,
     PermissionResultDeny,
     SystemMessage,
     ToolPermissionContext,
@@ -288,6 +289,28 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         bad = CLIJSONDecodeError("{not json", ValueError("x"))
         self.assertEqual(read_error(bad), str(bad))
         self.assertEqual(read_error(RuntimeError()), "RuntimeError()")
+
+    def test_a_killed_claude_is_explained(self) -> None:
+        # SIGKILL: what an OOM kill in the agent's scope looks like.
+        for code in (-9, 137):
+            with self.subTest(code):
+                message = read_error(ProcessError("Command failed", exit_code=code))
+                self.assertIn("killed (SIGKILL)", message)
+                self.assertIn("programs.strata.agents.host.memory", message)
+        # Any other exit is passed on as it is.
+        failed = ProcessError("Command failed", exit_code=1)
+        self.assertEqual(read_error(failed), str(failed))
+
+    def test_each_claude_names_its_scope(self) -> None:
+        # The agent launcher names each scope after STRATA_AGENT
+        # (strata_sidecar.scope, nix/hm/agents.nix).
+        ask = Asked({"decision": "deny"})
+        backend = ClaudeBackend("/bin/claude")
+        session = backend.options("f1de1d60-df9d-417d", "/src/x", False, ask)
+        self.assertEqual(session.env["STRATA_AGENT"], "f1de1d60")
+        self.assertEqual(backend.title_options("/src/x").env["STRATA_AGENT"], "title")
+        for options in (session, backend.title_options("/src/x")):
+            self.assertTrue(options.env["CLAUDE_AGENT_SDK_CLIENT_APP"].startswith("strata-sidecar/"))
 
     async def test_the_callback_asks_and_waits(self) -> None:
         ask = Asked({"decision": "deny", "message": "use trash"})

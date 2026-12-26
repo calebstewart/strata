@@ -48,6 +48,7 @@ from claude_agent_sdk import (
     PermissionResult,
     PermissionResultAllow,
     PermissionResultDeny,
+    ProcessError,
     ResultMessage,
     SystemMessage,
     ToolPermissionContext,
@@ -61,7 +62,7 @@ from claude_agent_sdk import (
 # session's file (`plan_file`). Internal, so guarded where used.
 from claude_agent_sdk._internal import sessions
 
-from . import __version__, design, intake, proposals, pull_requests, titles
+from . import __version__, design, intake, proposals, pull_requests, scope, titles
 from .backend import BYPASS, Ask, Design, IntakeTool, SessionTool
 from .commands import described
 from .wire import MAX_STRING, fit, to_wire
@@ -546,7 +547,7 @@ class ClaudeBackend:
             disallowed_tools=disallowed,
             extra_args=extra,
             max_buffer_size=MAX_MESSAGE,
-            env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
+            env=claude_env(session[:8]),
             stderr=lambda line: log.debug("claude %s: %s", session[:8], line.rstrip()),
         )
 
@@ -607,7 +608,7 @@ class ClaudeBackend:
             setting_sources=[],
             extra_args={"no-session-persistence": None},
             max_buffer_size=MAX_MESSAGE,
-            env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
+            env=claude_env("title"),
             stderr=lambda line: log.debug("claude title: %s", line.rstrip()),
         )
 
@@ -635,7 +636,7 @@ class ClaudeBackend:
             setting_sources=[],
             extra_args={"no-session-persistence": None},
             max_buffer_size=MAX_MESSAGE,
-            env={"CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}"},
+            env=claude_env("pr"),
             stderr=lambda line: log.debug("claude pull request: %s", line.rstrip()),
         )
         answer: str | None = None
@@ -654,8 +655,30 @@ class ClaudeBackend:
         return True
 
 
+def claude_env(name: str) -> dict[str, str]:
+    """What a Claude Code is started with besides the sidecar's own
+    environment. `name` names the scope the agent launcher puts it in
+    (strata_sidecar.scope): the session's id, or what the one-shot run is
+    for."""
+    return {
+        "CLAUDE_AGENT_SDK_CLIENT_APP": f"strata-sidecar/{__version__}",
+        scope.AGENT: scope.unit_name(name),
+    }
+
+
+# Claude Code's exit code when it was SIGKILLed: -9 from the SDK, which
+# waits on it directly, 137 through a shell.
+KILLED = (-9, 137)
+
+
 def read_error(err: Exception) -> str:
     """Why reading Claude Code's output stopped, as the user is told it."""
+    if isinstance(err, ProcessError) and err.exit_code in KILLED:
+        return (
+            "Claude Code was killed (SIGKILL), most likely for going over this "
+            "agent's memory limit (programs.strata.agents.host.memory). "
+            "Resume the session to continue."
+        )
     if isinstance(err, CLIJSONDecodeError) and "maximum buffer size" in err.line:
         log.warning("message over the limit: %s", err.original_error)
         return (

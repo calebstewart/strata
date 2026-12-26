@@ -413,6 +413,12 @@ in
           NotifyAccess = "main";
           FileDescriptorStoreMax = 128;
           FileDescriptorStorePreserve = "restart";
+          # The kernel killing one of its processes in an OOM must not stop
+          # the desktop daemon (systemd's default, stop, would), and
+          # systemd-oomd picks an agent's scope before it
+          # (programs.strata.agents.host.memory, hm/agents.nix).
+          OOMPolicy = "continue";
+          ManagedOOMPreference = "avoid";
         };
         Install.WantedBy = [ "strata.target" ];
       };
@@ -440,6 +446,10 @@ in
           # exactly this with Chromium). The palette (#8) should also start
           # apps in their own scopes; this is the safety net.
           KillMode = "process";
+          # An app it launched being OOM-killed (they share its cgroup, see
+          # above) must not stop the UI: systemd's default, stop, would.
+          OOMPolicy = "continue";
+          ManagedOOMPreference = "avoid";
         };
         Install.WantedBy = [ "strata.target" ];
       };
