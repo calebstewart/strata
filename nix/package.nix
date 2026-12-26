@@ -34,6 +34,7 @@ let
       ];
     };
     cargoLock.lockFile = ../Cargo.lock;
+    passthru = { inherit deps; };
 
     # strata-core links the system sqlite (rusqlite without "bundled"), so
     # the database library comes from nixpkgs like everything else.
@@ -75,6 +76,7 @@ let
     dontCargoBuild = true;
     useNextest = true;
     checkType = "nix-check";
+    preCheck = useDeps;
 
     # The notification server tests run against a private dbus-daemon (and
     # skip themselves without one); the worktree tests against scratch git
@@ -97,6 +99,7 @@ let
 
     # The flake's strata-tests check runs them (testsOnly).
     doCheck = false;
+    preBuild = useDeps;
 
     # strata-core's portal backend (#286): the frontend finds it by
     # strata.portal (in NIX_XDG_DESKTOP_PORTAL_DIR, via xdg.portal.extraPortals),
@@ -125,7 +128,7 @@ let
         --fish <($out/bin/strata completions fish)
     '';
 
-    passthru = { inherit rev; };
+    passthru = { inherit deps rev; };
 
     meta = {
       description = "Daemon (strata-core) and CLI (strata) for the strata desktop";
@@ -134,5 +137,94 @@ let
       mainProgram = "strata";
     };
   };
+
+  variant = common // (if testsOnly then tests else package);
+
+  # The workspace's crates, by directory ("crates/strata-core") and by
+  # package name.
+  memberDirs = (lib.importTOML ../Cargo.toml).workspace.members;
+  memberNames = map (dir: (lib.importTOML (../. + "/${dir}/Cargo.toml")).package.name) memberDirs;
+
+  # The dependencies alone, compiled (#453): this variant's own build over
+  # stub sources, with target/ as its output. Its source is the manifests
+  # and Cargo.lock, so it is rebuilt when one of those changes and not on a
+  # code edit, and the build above starts from its target/ (useDeps) and
+  # compiles only the workspace's crates. The same derivation arguments as
+  # the real build (inputs, profile, hooks), so cargo sees the same
+  # environment and flags and finds every dependency fresh. The package and
+  # the tests each have their own: release and nix-check are different
+  # profiles, and the tests add dev-dependencies and their features.
+  deps = rustPlatform.buildRustPackage (
+    variant
+    // {
+      pname = "${variant.pname}-deps";
+
+      src = lib.fileset.toSource {
+        root = ../.;
+        fileset = lib.fileset.unions (
+          [
+            ../Cargo.toml
+            ../Cargo.lock
+          ]
+          ++ map (dir: ../. + "/${dir}/Cargo.toml") memberDirs
+        );
+      };
+
+      # Every crate gets an empty library and an empty binary. Which of
+      # the two the real crate has does not matter: either one builds all
+      # of the crate's dependencies, and installPhase drops what the stubs
+      # themselves produced.
+      postPatch = ''
+        for dir in ${lib.escapeShellArgs memberDirs}; do
+          mkdir -p "$dir/src"
+          touch "$dir/src/lib.rs"
+          echo 'fn main() {}' > "$dir/src/main.rs"
+        done
+      '';
+
+      # The test binaries (of the stubs) are built, which builds the
+      # dev-dependencies, and not run: there are no tests in them.
+      cargoTestFlags = [ "--no-run" ];
+      preBuild = null;
+      preCheck = null;
+      postInstall = null;
+
+      # target/, without the stub crates: their fingerprints, so cargo
+      # builds the real ones whatever the files' times say, and the files
+      # cargo copies beside the profile's deps/ (binaries the install hook
+      # would take for the package's).
+      installPhase = ''
+        runHook preInstall
+        find target -type d -name .fingerprint | while read -r fingerprints; do
+          find "$(dirname "$fingerprints")" -maxdepth 1 -type f -delete
+          for name in ${lib.escapeShellArgs memberNames}; do
+            find "$fingerprints" -maxdepth 1 -regextype posix-extended \
+              -regex ".*/$name-[0-9a-f]{16}" -exec rm -r {} +
+          done
+        done
+        mv target $out
+        runHook postInstall
+      '';
+
+      # Nothing to strip or patch in 1-2 GB of rlibs, and nothing may
+      # change in them.
+      dontFixup = true;
+
+      passthru = { };
+      meta = { };
+    }
+  );
+
+  # Start from the compiled dependencies. Every file gets one time, now:
+  # cargo rebuilds a crate whose dependency's output is newer than its
+  # own, or whose build script watches a file (in the vendored sources,
+  # copied a moment ago) newer than the script's last run, and a plain
+  # copy would leave the times in whatever order it wrote the files.
+  useDeps = ''
+    cp -r --reflink=auto ${deps} target
+    chmod -R u+w target
+    touch target/.strata-deps
+    find target -exec touch -r target/.strata-deps {} +
+  '';
 in
-rustPlatform.buildRustPackage (common // (if testsOnly then tests else package))
+rustPlatform.buildRustPackage variant
