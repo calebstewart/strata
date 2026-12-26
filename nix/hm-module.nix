@@ -36,6 +36,8 @@
 #   hm/polkit.nix    the polkit authentication agent: strata-core's
 #                    `polkit` config and the check against another agent
 #                    (declares its own options)
+#   hm/ozone.nix     Wayland for Electron apps: ELECTRON_OZONE_PLATFORM_HINT
+#                    in the session (declares its own option)
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -70,5 +72,6 @@
     ./hm/portals.nix
     ./hm/polkit.nix
     ./hm/nightlight.nix
+    ./hm/ozone.nix
   ];
 }

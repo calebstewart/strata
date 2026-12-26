@@ -288,6 +288,10 @@ let
   xdgAutostartFiles =
     (hm.extendModules { modules = [ { programs.strata.systemd.xdgAutostart = true; } ]; })
     .config.home-files;
+  # Electron's Wayland hint turned off (#450).
+  noOzoneFiles =
+    (hm.extendModules { modules = [ { programs.strata.ozoneWayland.enable = false; } ]; })
+    .config.home-files;
   noPortalsHm = hm.extendModules { modules = [ { programs.strata.portals.enable = false; } ]; };
   # Secret (#298, #348): on with lock.gnomeKeyring (the standalone hm
   # above has it), or when the system runs gnome-keyring (osConfig, as
@@ -879,6 +883,28 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     test ! -e ${noShareFiles}/.config/hypr/xdph.conf \
       || { echo "sharePicker.enable = false still writes xdph.conf"; exit 1; }
   ''}
+
+  # Wayland for Electron apps (#450): the hint in Hyprland's environment and
+  # in systemd's user environment, where strata-core's launches get it.
+  ${
+    if isLua then
+      ''
+        grep -qF 'hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")' "$hypr" \
+          || { echo "Hyprland's config does not set ELECTRON_OZONE_PLATFORM_HINT"; exit 1; }
+      ''
+    else
+      ''
+        grep -qx 'env=ELECTRON_OZONE_PLATFORM_HINT,auto' "$hypr" \
+          || { echo "Hyprland's config does not set ELECTRON_OZONE_PLATFORM_HINT"; exit 1; }
+      ''
+  }
+  grep -qx 'ELECTRON_OZONE_PLATFORM_HINT=auto' ${files}/.config/environment.d/10-home-manager.conf \
+    || { echo "systemd's user environment lacks ELECTRON_OZONE_PLATFORM_HINT"; exit 1; }
+  if grep -qs 'ELECTRON_OZONE_PLATFORM_HINT' \
+    ${noOzoneFiles}/.config/hypr/${hyprFile} \
+    ${noOzoneFiles}/.config/environment.d/10-home-manager.conf; then
+    echo "ozoneWayland.enable = false still sets ELECTRON_OZONE_PLATFORM_HINT"; exit 1
+  fi
 
   # Portals (#286): strata's routing, read because the session's desktop is
   # strata:Hyprland, and strata's backend in the profile, activated through
