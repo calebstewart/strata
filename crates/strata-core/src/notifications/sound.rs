@@ -456,8 +456,10 @@ pub fn theme_dirs(
 /// A theme's `index.theme`, from the first directory that has one:
 /// `(Inherits, Directories)`; `None` if none has one.
 fn index(theme: &str, dirs: &[PathBuf]) -> Option<(Vec<String>, Vec<String>)> {
+    // Entries are separated by commas or spaces, as libcanberra splits both
+    // keys (cosmic-sound-theme lists its directories with spaces).
     let list = |v: &str, valid: fn(&str) -> bool| -> Vec<String> {
-        v.split(',')
+        v.split([',', ' '])
             .map(str::trim)
             .filter(|s| valid(s))
             .map(str::to_owned)
@@ -1238,6 +1240,54 @@ mod tests {
         let (file, other) = resolve(&names(&["camera-shutter"]), &config("cosmic"));
         assert!(file.is_none());
         assert_eq!(other, None);
+    }
+
+    #[test]
+    fn space_separated_lists() {
+        // The index nixpkgs' cosmic-sound-theme 1.12.0 ships: spaces, no
+        // commas. libcanberra splits both keys on either.
+        let tmp = tempfile::tempdir().unwrap();
+        let sys = tmp.path().to_path_buf();
+        write(
+            &sys.join("COSMIC/index.theme"),
+            "[Sound Theme]\nName=COSMIC\nComment=The COSMIC Sound Theme\n\
+             Directories=stereo/alert stereo/action stereo/notification\n\n\
+             [stereo/alert]\nContext=Alert\nOutputProfile=stereo\n",
+        );
+        write(&sys.join("COSMIC/stereo/notification/message.oga"), "x");
+        write(&sys.join("COSMIC/stereo/action/bell.oga"), "x");
+        write(&sys.join("freedesktop/stereo/message.oga"), "x");
+        let dirs = vec![sys.clone()];
+
+        assert_eq!(
+            index("COSMIC", &dirs).unwrap().1,
+            ["stereo/alert", "stereo/action", "stereo/notification"]
+        );
+        assert_eq!(
+            find("COSMIC", "message-new-instant", &dirs),
+            Some((
+                "COSMIC".into(),
+                sys.join("COSMIC/stereo/notification/message.oga")
+            ))
+        );
+
+        // Mixed separators, in both keys; the hostile entries still go.
+        write(
+            &sys.join("mixed/index.theme"),
+            "[Sound Theme]\nInherits=COSMIC other, third ,../x\n\
+             Directories=stereo, 5.1  stereo/alert ,/etc stereo/../x stereo//x ./x\n",
+        );
+        assert_eq!(
+            index("mixed", &dirs).unwrap(),
+            (
+                vec!["COSMIC".to_owned(), "other".into(), "third".into()],
+                vec!["stereo".to_owned(), "5.1".into(), "stereo/alert".into()]
+            )
+        );
+        assert_eq!(
+            find("mixed", "bell", &dirs),
+            Some(("COSMIC".into(), sys.join("COSMIC/stereo/action/bell.oga")))
+        );
     }
 
     #[test]
