@@ -177,7 +177,9 @@ PanelWindow {
             acceptedButtons: Qt.AllButtons
         }
 
-        FocusScope {
+        TerminalArea {
+            id: area
+
             anchors.fill: parent
             anchors.leftMargin: Theme.spaceL
             anchors.rightMargin: Theme.spaceL
@@ -196,7 +198,10 @@ PanelWindow {
                     required property string name
                     readonly property bool isCurrent: name === root.current
 
-                    anchors.fill: parent
+                    // Not anchors.fill: the area's last real size, kept
+                    // while the window is 0×0 on showing (TerminalArea.qml).
+                    width: area.keptWidth
+                    height: area.keptHeight
                     visible: isCurrent
                     focus: isCurrent
                     font: Theme.terminal
