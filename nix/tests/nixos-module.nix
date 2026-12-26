@@ -3,8 +3,9 @@
 # one the module adds nothing for it. polkit (#359) is on by default, with
 # its agent-helper socket, and stays off with polkit.enable = false. dconf
 # (#418) is always on. Portals (#446): xdg.portal is on by default, with the
-# paths home-manager's xdg.portal asserts, gtk, and no warning or failed
-# assertion of NixOS's own; portals.enable = false leaves it off.
+# paths home-manager's xdg.portal asserts, gtk, the default route as a config
+# package (nothing in /etc/xdg), and no warning or failed assertion of
+# NixOS's own; portals.enable = false leaves it off.
 {
   pkgs,
   nixpkgs,
@@ -45,7 +46,10 @@ assert plain.xdg.portal.enable;
 assert pkgs.lib.elem "/share/xdg-desktop-portal" plain.environment.pathsToLink;
 assert pkgs.lib.elem "/share/applications" plain.environment.pathsToLink;
 assert pkgs.lib.elem pkgs.xdg-desktop-portal-gtk plain.xdg.portal.extraPortals;
-assert plain.xdg.portal.config.strata.default == "hyprland;gtk";
+assert plain.xdg.portal.config == { };
+assert
+  builtins.readFile "${builtins.head plain.xdg.portal.configPackages}/share/xdg-desktop-portal/strata-portals.conf"
+  == "[preferred]\ndefault=hyprland;gtk\n";
 assert !pkgs.lib.any (pkgs.lib.hasInfix "xdg-desktop-portal") plain.warnings;
 assert pkgs.lib.all (a: a.assertion) plain.assertions;
 assert !noPortals.xdg.portal.enable;

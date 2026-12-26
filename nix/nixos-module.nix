@@ -9,9 +9,14 @@
 # linked into the per-user profile (it asserts both). NixOS's
 # xdg.portal.enable links them, so this turns it on. That option in turn
 # asserts a backend and warns without a config: hence gtk, which strata
-# installs in the home anyway, and the home's default route again in
-# /etc/xdg/xdg-desktop-portal/strata-portals.conf, which the frontend reads
-# after the home's. programs.hyprland sets all of this too, with xdph.
+# installs in the home anyway, and the home's default route again as a
+# config package (share/xdg-desktop-portal/strata-portals.conf, a data
+# directory, which the frontend reads last). Not xdg.portal.config.strata:
+# the frontend reads one conf per directory, so a strata-portals.conf in
+# /etc/xdg would hide the routes a system keeps there under `common` or
+# `hyprland`, which the home's file falls through to. In the data directory
+# it stands in only for Hyprland's own conf, which says the same.
+# programs.hyprland sets all of this too, with xdph.
 #
 # dconf is on, not as a default: the home-manager module writes dconf keys
 # (the sound theme, for libcanberra apps), and home-manager's activation
@@ -96,9 +101,13 @@ in
       xdg.portal = {
         enable = lib.mkDefault true;
         extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
-        config.strata.default = lib.mkDefault [
-          "hyprland"
-          "gtk"
+        # mkDefault, as programs.hyprland's is: the two merge, and a list
+        # of the system's own replaces both.
+        configPackages = lib.mkDefault [
+          (pkgs.writeTextDir "share/xdg-desktop-portal/strata-portals.conf" ''
+            [preferred]
+            default=hyprland;gtk
+          '')
         ];
       };
     })
