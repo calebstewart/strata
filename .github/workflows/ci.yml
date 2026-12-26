@@ -1,0 +1,117 @@
+# The full gate (CLAUDE.md, "Before a PR") on every pull request and every
+# push to main. `nix flake check` is most of it: the formatting check, the
+# Rust tests (strata-tests), the sidecar's tests, the offscreen QML checks,
+# the module checks and the docs site are all checks of the flake. Clippy is
+# not, so it runs beside it, with the Rust tests in the dev profile.
+#
+# No path filters: the `ci` job is the one a ruleset can require, and a
+# required check that a filter skips never reports. A check whose inputs did
+# not change is fetched from the cache rather than built, so a docs-only
+# change is cheap anyway.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its run in progress. A run on main
+# is in a group of its own, so none is cancelled or replaced while it
+# waits: each commit gets a result, and each one fills the caches.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  flake:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v32
+
+      # The binary cache, https://calebstewart.cachix.org. It is public, so
+      # reading needs no token; each path built here is pushed as it is
+      # built. A pull request from a fork gets no secrets: it reads the
+      # cache and pushes nothing.
+      - uses: cachix/cachix-action@v18
+        with:
+          name: calebstewart
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+      # The one QML check that is timing-sensitive under load (CLAUDE.md,
+      # "Flaky under load"), built before the rest so that nothing runs
+      # beside it, and tried twice. The flake check below then finds it
+      # built. Nothing else is retried: any other check fails the first
+      # time it fails. (The two timed Rust tests retry in nextest.)
+      - name: The conversation check, alone
+        run: |
+          check=.#checks.x86_64-linux.conversation
+          nix build --no-link -L "$check" || {
+            echo "::warning title=conversation check retried::Its first attempt failed; see the log."
+            nix build --no-link -L "$check"
+          }
+
+      - name: nix flake check
+        run: nix flake check --keep-going -L
+
+  rust:
+    runs-on: ubuntu-latest
+    env:
+      # Nothing here is built twice, and the cache is smaller without it.
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v32
+
+      # Cargo's build directory, which is no store path and so cannot go to
+      # Cachix. The dependencies are the slow part (the dev profile builds
+      # them optimised); the workspace's own crates are rebuilt each run.
+      # Saved from main only: one copy per pull request would crowd the
+      # repository's 10 GB of Actions cache. The key is exact, with no
+      # fallback to an older one: a lock change builds from nothing, so no
+      # cache carries the last lock's artifacts along.
+      - uses: actions/cache/restore@v6
+        id: cargo
+        with:
+          path: |
+            target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+
+      # Warnings fail here: without -D, clippy exits 0 whatever it finds.
+      - name: cargo clippy
+        run: nix develop -c cargo clippy --all-targets -- -D warnings
+
+      - name: cargo nextest
+        run: nix develop -c cargo nextest run --workspace
+
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        with:
+          path: |
+            target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  # The one check to require for merging: it reports whatever the jobs
+  # above did, so they can be split or renamed without touching the ruleset.
+  ci:
+    if: always()
+    needs: [flake, rust]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        env:
+          FLAKE: ${{ needs.flake.result }}
+          RUST: ${{ needs.rust.result }}
+        run: |
+          echo "flake: $FLAKE, rust: $RUST"
+          [ "$FLAKE" = success ] && [ "$RUST" = success ]

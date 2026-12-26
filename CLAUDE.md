@@ -66,13 +66,38 @@ so rebuilding a check after an unrelated edit costs nothing.
 
 ```sh
 nix fmt
-nix develop -c cargo clippy --all-targets
+nix develop -c cargo clippy --all-targets -- -D warnings
 nix develop -c cargo nextest run --workspace
 nix flake check --keep-going
 ```
 
 `--keep-going`: plain `nix flake check` stops at the first failed check and
 hides the rest.
+
+### CI
+
+`.github/workflows/ci.yml` runs the same gate on every pull request and
+every push to main, on GitHub's `ubuntu-latest` runners:
+
+- `flake`: `nix flake check --keep-going`. That covers `nix fmt` (the
+  `formatting` check) and the Rust tests (`strata-tests`).
+- `rust`: `cargo clippy --all-targets -- -D warnings`, then
+  `cargo nextest run --workspace`. A clippy warning fails the gate.
+- `ci`: passes only if both did. It is the one check to require in the
+  ruleset for main.
+
+Store paths are cached at https://calebstewart.cachix.org (public; pushes
+use the `CACHIX_AUTH_TOKEN` repository secret). A check whose inputs did
+not change is fetched, not rebuilt, and a rerun reuses what passed. A change
+under `crates/` still builds `strata` and `strata-tests` from scratch.
+Cargo's `target/` is in the Actions cache, saved from main only.
+
+It has no path filters, so the required check always reports. The docs
+workflow (`pages.yml`) keeps its filters: it only deploys, from main.
+
+The `conversation` check is built first, alone, and tried twice; a
+"conversation check retried" warning on the run means its first attempt
+failed. No other check is retried.
 
 ### Flaky under load
 
@@ -83,6 +108,9 @@ alone:
 - the `conversation` QML check (scroll and follow);
 - `notifications::markup::tests::many_script_tags_stay_fast` and
   `agents::messages::highlight::tests::hostile_input_is_quick` (time limits).
+
+Nextest retries the two time-limit tests by name (`.config/nextest.toml`)
+and reports one that then passed as FLAKY.
 
 If one of these fails on a branch that does not touch it, rerun it alone:
 `nix build -L .#checks.x86_64-linux.<name>`, or
