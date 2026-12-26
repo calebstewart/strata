@@ -415,8 +415,8 @@ in
       description = ''
         Widgets on an empty desktop: while the workspace a monitor shows has
         no windows (Home or a project), {option}`desktop.widgets` sit on the
-        wallpaper, under every window. strata draws no background of its
-        own.
+        wallpaper, under every window. strata draws a background only with
+        {option}`wallpaper.image` set.
       '';
     };
 

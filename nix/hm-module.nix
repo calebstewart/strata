@@ -42,6 +42,8 @@
 #   hm/polkit.nix    the polkit authentication agent: strata-core's
 #                    `polkit` config and the check against another agent
 #                    (declares its own options)
+#   hm/wallpaper.nix  the wallpaper: swaybg's service (declares its own
+#                    options)
 #   hm/ozone.nix     Wayland for Electron apps: ELECTRON_OZONE_PLATFORM_HINT
 #                    in the session (declares its own option)
 #
@@ -81,6 +83,7 @@
     ./hm/portals.nix
     ./hm/polkit.nix
     ./hm/nightlight.nix
+    ./hm/wallpaper.nix
     ./hm/ozone.nix
   ];
 }

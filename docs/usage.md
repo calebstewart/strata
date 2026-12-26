@@ -238,7 +238,7 @@ strata reads the calendar once before keeping it, so a wrong address is refused 
 
 ### The empty desktop
 
-When the workspace a monitor shows has no windows, Home or a project, widgets sit on your wallpaper: a column at each edge of the screen, leaving the middle to the wallpaper. strata draws no background of its own. A window that opens covers them; when you close the last one they fade in after a moment, so closing one window and opening the next does not flash them. Each empty monitor shows its own. Which widgets, and their order, can be [chosen](configuration.md#desktop); by default all of them:
+When the workspace a monitor shows has no windows, Home or a project, widgets sit on your wallpaper: a column at each edge of the screen, leaving the middle to the wallpaper. strata draws a background only when you [set a wallpaper](configuration.md#wallpaper); otherwise the one you run yourself stays. A window that opens covers them; when you close the last one they fade in after a moment, so closing one window and opening the next does not flash them. Each empty monitor shows its own. Which widgets, and their order, can be [chosen](configuration.md#desktop); by default all of them:
 
 - **The clock and date.**
 - **The weather**: the temperature and conditions now, today's high and low, the next six hours, and when rain (or snow) is coming in the next twelve: "Rain from 14:00", "Raining now". Hours with rain are drawn in the accent. Not there until you [turn it on and set your location](configuration.md#weather), and nothing is fetched until then. When it can't be updated for over two hours, it says how old it is: "as of 07:10 · offline". `strata weather` prints the same in a shell, and `strata weather --refresh` fetches it again first.
