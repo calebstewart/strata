@@ -1,7 +1,8 @@
 // strata's Quickshell entry point: the 3px status line on every screen,
 // the held-key overlay, the palette, notification toasts and the
 // notification centre, the volume and brightness pill, the agent windows,
-// the agent inbox, the system monitor, the scratch terminal's click-outside layer,
+// the agent inbox, the system monitor, the scratch terminal's click-outside layer
+// (or the scratch terminal itself, as a panel),
 // and the widgets on an empty desktop.
 import Quickshell
 import QtQuick
@@ -50,6 +51,14 @@ ShellRoot {
     // Click-outside for the scratch terminal (#258), mapped while one is
     // shown.
     ScratchCatcher {}
+
+    // The scratch terminal drawn by the shell, with the panel backend
+    // only. By path, and no path without it: a LazyLoader compiles its
+    // source at once, and the file imports the terminal plugin.
+    LazyLoader {
+        active: ShellConfig.scratchPanel
+        source: ShellConfig.scratchPanel ? "scratch/ScratchPanel.qml" : ""
+    }
 
     // Remote access's setup dialog (#260): opened by a session's Remote
     // chip or the palette.

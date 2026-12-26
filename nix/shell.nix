@@ -5,7 +5,7 @@
 #
 # The palette, scale and font families are override arguments
 # (`themePalette`, `uiScale`, `uiFonts`, `uiReducedMotion`, `suspendCommand`, `idle`,
-# `overlayTiles`, `overlaySliders`, `overlayHoldDelay`, `trayHidden`, `desktopWidgets`; not `palette`, which callPackage
+# `overlayTiles`, `overlaySliders`, `overlayHoldDelay`, `trayHidden`, `desktopWidgets`, `scratchPanel`; not `palette`, which callPackage
 # would fill with the nixpkgs package of that name), so the home-manager
 # module recolours the shell with `.override { themePalette = ...; }` and
 # only this runCommand is rebuilt. `uiFonts` holds family names only
@@ -64,6 +64,13 @@
     "system"
     "media"
   ],
+  # programs.strata.scratch.backend = "panel": the scratch terminal drawn by
+  # the shell (shell/scratch/ScratchPanel.qml). null: not at all, and the
+  # shell is what it is without it. Otherwise
+  #   { plugin = <nix/qmltermwidget.nix>; tmux = [ "tmux" "-L" … ]; }
+  # the terminal item, built against Quickshell's Qt, and the tmux command
+  # line its sessions are attached with (strata-core's `scratch.tmux`).
+  scratchPanel ? null,
 }:
 let
   theme = import ./theme.nix { inherit lib; };
@@ -124,11 +131,19 @@ runCommand "strata-shell-0.1.0"
           // programs.strata.desktop.widgets: the widgets on an empty
           // desktop, in order; [] when the desktop is off.
           readonly property var desktopWidgets: ${builtins.toJSON desktopWidgets}
+          // programs.strata.scratch.backend: whether the shell draws the
+          // scratch terminal, and the tmux command line it attaches with.
+          readonly property bool scratchPanel: ${lib.boolToString (scratchPanel != null)}
+          readonly property var scratchTmux: ${
+            builtins.toJSON (if scratchPanel == null then [ ] else scratchPanel.tmux)
+          }
       }
     '';
+    termColorScheme = theme.mkTermColorScheme themePalette;
     passAsFile = [
       "themeQml"
       "shellConfigQml"
+      "termColorScheme"
     ];
 
     passthru = {
@@ -144,6 +159,7 @@ runCommand "strata-shell-0.1.0"
         overlayHoldDelay
         trayHidden
         desktopWidgets
+        scratchPanel
         ;
     };
 
@@ -153,10 +169,28 @@ runCommand "strata-shell-0.1.0"
       platforms = lib.platforms.linux;
     };
   }
-  ''
-    dir=$out/share/strata/shell
-    mkdir -p "$dir"
-    cp -r ${src}/. "$dir"
-    cp "$themeQmlPath" "$dir/Theme.qml"
-    cp "$shellConfigQmlPath" "$dir/ShellConfig.qml"
-  ''
+  (
+    ''
+        dir=$out/share/strata/shell
+      mkdir -p "$dir"
+      cp -r ${src}/. "$dir"
+      cp "$themeQmlPath" "$dir/Theme.qml"
+      cp "$shellConfigQmlPath" "$dir/ShellConfig.qml"
+    ''
+    # The scratch panel: Quickshell reads `//@ pragma Env` lines at the top of
+    # shell.qml and sets them before Qt starts, so the terminal plugin is on
+    # the import path and finds the palette's colour scheme (the plugin keeps
+    # a COLORSCHEMES_DIR that is already set, nix/qmltermwidget.nix) without
+    # strata-shell.service knowing about either. Without the panel shell.qml
+    # is untouched, and nothing imports the plugin.
+    + lib.optionalString (scratchPanel != null) ''
+      chmod u+w "$dir/scratch"
+      install -Dm644 "$termColorSchemePath" "$dir/scratch/color-schemes/Strata.colorscheme"
+      chmod u+w "$dir/shell.qml"
+      {
+        echo "//@ pragma Env QML_IMPORT_PATH = ${scratchPanel.plugin}/lib/qt-6/qml"
+        echo "//@ pragma Env COLORSCHEMES_DIR = $dir/scratch/color-schemes"
+        cat ${src}/shell.qml
+      } > "$dir/shell.qml"
+    ''
+  )

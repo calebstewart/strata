@@ -34,6 +34,16 @@ let
       overlayHoldDelay = cfg.overlay.holdDelay;
       trayHidden = cfg.tray.hidden;
       desktopWidgets = if cfg.desktop.enable then cfg.desktop.widgets else [ ];
+      # The scratch as a panel (scratch.nix): the terminal item and the
+      # tmux its sessions are attached with.
+      scratchPanel =
+        if cfg.scratch.enable && cfg.scratch.backend == "panel" then
+          {
+            plugin = cfg.scratch.panel.package;
+            inherit (cfg.scratch.panel) tmux;
+          }
+        else
+          null;
     }
   }/share/strata/shell";
 
@@ -232,9 +242,16 @@ let
         };
       }
       # The scratch terminal (hm/scratch.nix): its class, which the window
-      # rules match, and the glass it is started with.
+      # rules match, and the glass it is started with. As a panel, the tmux
+      # that holds its shells instead.
       // lib.optionalAttrs cfg.scratch.enable {
-        scratch = { inherit (cfg.scratch) class args; };
+        scratch = {
+          inherit (cfg.scratch) class args;
+        }
+        // lib.optionalAttrs (cfg.scratch.backend == "panel") {
+          backend = "panel";
+          inherit (cfg.scratch.panel) tmux;
+        };
       }
       # Design mode (hm/design.nix): the viewer, which strata-core starts
       # through `terminal.launcher` while a design is open, and what a

@@ -106,6 +106,10 @@ let
   };
 
   files = hm.config.home-files;
+  # The scratch terminal as a panel (scratch.nix), away from its default.
+  panelFiles =
+    (hm.extendModules { modules = [ { programs.strata.scratch.backend = "panel"; } ]; })
+    .config.home-files;
   noEscapeFiles =
     (hm.extendModules { modules = [ { programs.strata.spaces.escape = false; } ]; }).config.home-files;
   # A second home with settings away from their defaults: a suspend command
@@ -1110,6 +1114,49 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","external"]' "$noNightShell/ShellConfig.qml" \
       || { echo "night light's tile stays with night light off"; cat "$noNightShell/ShellConfig.qml"; exit 1; }
   ''}
+
+  # The scratch terminal as a panel (scratch.nix). By default nothing of it
+  # is there: no backend for strata-core, a shell.qml as written, and the
+  # window rules (checked with the rest of the Hyprland config). With it,
+  # strata-core and the shell get one tmux command line, on strata's own
+  # socket and config; the shell finds the terminal plugin and the
+  # palette's colour scheme through shell.qml's pragmas; the panel's
+  # namespace is blurred; and no window rule is left.
+  ${pkgs.lib.getExe pkgs.jq} -e '.scratch | has("backend") or has("tmux") | not' "$core" >/dev/null \
+    || { echo "strata-core is given a scratch backend by default"; cat "$core"; exit 1; }
+  windowShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' "$units/strata-shell.service" | head -n1)
+  grep -qF 'scratchPanel: false' "$windowShell/ShellConfig.qml" && ! grep -q '^//@ pragma' "$windowShell/shell.qml" \
+    || { echo "the default shell is set up for the scratch panel"; head -n3 "$windowShell/shell.qml"; exit 1; }
+  panelUnits=${panelFiles}/.config/systemd/user
+  panelCore=$(grep -o -- '--config /nix/store/[^ ]*' "$panelUnits/strata-core.service" | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '
+    .scratch.backend == "panel"
+    and (.scratch.tmux[0] | test("^/nix/store/[^/]*-tmux-[^/]*/bin/tmux$"))
+    and .scratch.tmux[1:4] == ["-L", "strata-scratch", "-f"]
+    and (.scratch.tmux[4] | test("^/nix/store/[^/]*-strata-scratch-tmux.conf$"))
+  ' "$panelCore" >/dev/null || { echo "the scratch panel does not reach strata-core:"; cat "$panelCore"; exit 1; }
+  panelShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' "$panelUnits/strata-shell.service" | head -n1)
+  panelTmux=$(${pkgs.lib.getExe pkgs.jq} -c '.scratch.tmux' "$panelCore")
+  grep -qF 'scratchPanel: true' "$panelShell/ShellConfig.qml" \
+    && grep -qF "scratchTmux: $panelTmux" "$panelShell/ShellConfig.qml" \
+    || { echo "the shell and strata-core disagree about the scratch panel's tmux"; cat "$panelShell/ShellConfig.qml"; exit 1; }
+  sed -n '1,2p' "$panelShell/shell.qml" > panel-pragmas
+  grep -qE '^//@ pragma Env QML_IMPORT_PATH = /nix/store/[^/]*-qmltermwidget-[^/]*/lib/qt-6/qml$' panel-pragmas \
+    && grep -qxF "//@ pragma Env COLORSCHEMES_DIR = $panelShell/scratch/color-schemes" panel-pragmas \
+    && test -e "$panelShell/scratch/color-schemes/Strata.colorscheme" \
+    && test -e "$(sed -n 's|^//@ pragma Env QML_IMPORT_PATH = ||p' panel-pragmas)/QMLTermWidget/qmldir" \
+    || { echo "the panel shell does not find its terminal or colour scheme"; cat panel-pragmas; exit 1; }
+  panelConf=$(${pkgs.lib.getExe pkgs.jq} -r '.scratch.tmux[4]' "$panelCore")
+  grep -qx 'set -g status off' "$panelConf" && grep -qx 'set -g prefix None' "$panelConf" \
+    && grep -q '^set -s copy-command .*/bin/wl-copy' "$panelConf" \
+    || { echo "the scratch panel's tmux is not made invisible:"; cat "$panelConf"; exit 1; }
+  panelHypr=${panelFiles}/.config/hypr/${hyprFile}
+  grep -qF 'desktop|scratch)$' "$panelHypr" \
+    || { echo "the scratch panel's layer is not blurred"; exit 1; }
+  ! grep -qE 'stay_focused|dim_around' "$panelHypr" \
+    || { echo "the scratch window's rules stay with the panel backend"; grep -nE 'stay_focused|dim_around' "$panelHypr"; exit 1; }
+  grep -q 'scratch toggle' "$panelHypr" \
+    || { echo "the scratch key is gone with the panel backend"; exit 1; }
 
   # Remote access: off by default (no unit, nothing in the config above);
   # on, the bridge runs under strata.target and strata-core offers setup.

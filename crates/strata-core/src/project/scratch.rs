@@ -17,6 +17,11 @@
 //!   front: a workspace or project switch, a special workspace closing, or
 //!   its project closing.
 //! - Nothing is saved: after a reboot the first toggle starts a fresh one.
+//!
+//! With `scratch.backend = "panel"` a scratch is not a window but a panel
+//! of the shell's, its shell in a tmux session ([`super::scratch_panel`]).
+//! Which scratch a key shows and when a shown one hides are decided here
+//! for both.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -28,7 +33,7 @@ use strata_ipc::RpcError;
 use super::store::{self, ProjectRow};
 use super::terminal::ProcFs;
 use super::{db_err, Inner, ProjectService, LAUNCH_TIMEOUT};
-use crate::config::Config;
+use crate::config::{Config, ScratchBackend};
 use crate::hypr::{self, Dispatch};
 
 /// Where hidden scratches wait. Never shown.
@@ -38,7 +43,7 @@ pub const TITLE_PREFIX: &str = "strata-scratch:";
 
 /// How far up from a process `scratch.reveal` looks for a scratch's
 /// terminal.
-const REVEAL_GENERATIONS: usize = 8;
+pub(super) const REVEAL_GENERATIONS: usize = 8;
 
 /// How long a scratch whose process is still running is waited for, past
 /// `LAUNCH_TIMEOUT` (a slow launcher, a cold start).
@@ -114,6 +119,17 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Where a scratch's shell starts: its project's directory, or `$HOME` for
+/// the shared one and for a project whose directory is gone.
+pub(super) fn scratch_cwd(project: Option<&ProjectRow>) -> PathBuf {
+    let cwd = project.map(|p| PathBuf::from(&p.path)).unwrap_or_else(home);
+    if cwd.is_dir() {
+        cwd
+    } else {
+        home()
+    }
+}
+
 impl ProjectService {
     /// `scratch.toggle`: hides the shown scratch, or shows the one for
     /// where the user is (the focused project's, or the shared one when no
@@ -122,6 +138,9 @@ impl ProjectService {
         let mut inner = self.inner.lock().await;
         self.refresh(&mut inner).await?;
         let projects = store::list(&self.store.conn()).map_err(db_err)?;
+        if self.panel() {
+            return self.toggle_panel(&mut inner, &projects).await;
+        }
 
         if let Some(project) = self.shown_scratch(&inner, &projects) {
             self.hide_shown(&mut inner).await?;
@@ -133,19 +152,8 @@ impl ProjectService {
             });
         }
 
-        let special = self.focused_special().await?;
-        // Over comms or research, outside any project, and in Home (on any
-        // numbered workspace; its directory is the shared one's): the
-        // shared one.
-        let project = if special.is_some() {
-            None
-        } else {
-            projects
-                .iter()
-                .find(|p| !p.is_home() && p.workspace == inner.active_workspace)
-        };
+        let (project, target) = self.scratch_place(&inner, &projects).await?;
         let key = project.map(|p| p.workspace.as_str()).unwrap_or("");
-        let target = special.unwrap_or_else(|| inner.active_workspace.clone());
 
         let existing = inner
             .windows
@@ -162,8 +170,7 @@ impl ProjectService {
         {
             // A new window maps on the focused workspace (the special one,
             // if shown) and takes focus: nothing to move.
-            let cwd = project.map(|p| PathBuf::from(&p.path)).unwrap_or_else(home);
-            let cwd = if cwd.is_dir() { cwd } else { home() };
+            let cwd = scratch_cwd(project);
             let argv = scratch_argv(&self.config, key, &cwd);
             let pid = self.spawner.spawn(&argv, &cwd).map_err(|e| {
                 RpcError::internal(format!("cannot start the scratch terminal: {e}"))
@@ -181,6 +188,34 @@ impl ProjectService {
             project: project.map(|p| p.id),
             started,
         })
+    }
+
+    /// Whether scratches are panels of the shell's, not windows.
+    pub(super) fn panel(&self) -> bool {
+        self.config.scratch.backend == ScratchBackend::Panel
+    }
+
+    /// Whose scratch the key shows where the user is, and the workspace it
+    /// shows over: the focused project's on its workspace, or the shared
+    /// one (`None`).
+    pub(super) async fn scratch_place<'a>(
+        &self,
+        inner: &Inner,
+        projects: &'a [ProjectRow],
+    ) -> Result<(Option<&'a ProjectRow>, String), RpcError> {
+        let special = self.focused_special().await?;
+        // Over comms or research, outside any project, and in Home (on any
+        // numbered workspace; its directory is the shared one's): the
+        // shared one.
+        let project = if special.is_some() {
+            None
+        } else {
+            projects
+                .iter()
+                .find(|p| !p.is_home() && p.workspace == inner.active_workspace)
+        };
+        let target = special.unwrap_or_else(|| inner.active_workspace.clone());
+        Ok((project, target))
     }
 
     /// Whether the scratch `key` (a project's workspace) has a window, or
@@ -202,7 +237,7 @@ impl ProjectService {
     pub async fn hide_scratch(&self) -> Result<(), RpcError> {
         let mut inner = self.inner.lock().await;
         self.refresh(&mut inner).await?;
-        if self.hide_shown(&mut inner).await? {
+        if self.hide_panel(&mut inner) | self.hide_shown(&mut inner).await? {
             self.publish(&inner);
         }
         Ok(())
@@ -269,6 +304,9 @@ impl ProjectService {
     /// agent's process, when the user jumps to it), opening its project.
     /// Returns false when `pid` is in no scratch.
     pub async fn reveal_scratch(&self, pid: i64) -> Result<bool, RpcError> {
+        if self.panel() {
+            return self.reveal_panel(pid).await;
+        }
         let scratches: Vec<(String, i64)> = {
             let mut inner = self.inner.lock().await;
             self.refresh(&mut inner).await?;
@@ -362,7 +400,7 @@ impl ProjectService {
     }
 
     /// The special workspace shown on the focused monitor, if any.
-    async fn focused_special(&self) -> Result<Option<String>, RpcError> {
+    pub(super) async fn focused_special(&self) -> Result<Option<String>, RpcError> {
         let monitors = self.hypr.monitors().await?;
         Ok(monitors
             .iter()
@@ -389,6 +427,13 @@ impl ProjectService {
                     .values()
                     .any(|c| scratch_key(config, c) == Some(l.key.as_str()))
         });
+        if inner.panel_scratch.is_some() {
+            let front = match self.focused_special().await? {
+                Some(special) => special,
+                None => inner.active_workspace.clone(),
+            };
+            self.stray_panel(inner, &front);
+        }
         let shown: Vec<(&String, &hypr::Client)> = inner
             .windows
             .iter()
@@ -425,6 +470,9 @@ impl ProjectService {
     /// The `scratch` part: whether one is shown, whose, and its box in
     /// layout coordinates (what the shell's click-outside layer cuts out).
     pub(super) fn scratch_part(&self, inner: &Inner, projects: &[ProjectRow]) -> Value {
+        if self.panel() {
+            return self.panel_part(inner, projects);
+        }
         let shown = inner
             .windows
             .iter()

@@ -69,6 +69,31 @@ impl Fixture {
         self.service_opening(home, Some(vec![Opener::TERMINAL]))
     }
 
+    /// The same, with the scratch as a panel (`scratch.backend`), its
+    /// sessions kept by the stand-in `tmux`. No launcher: the session is
+    /// made by running the command, not through the recording spawner.
+    fn service_panel(&self, tmux: &Path) -> Arc<ProjectService> {
+        let mut config = Config::default();
+        config.projects.first_open = vec![Opener::TERMINAL];
+        config.terminal.command = vec!["alacritty".into()];
+        // Not the default, systemd-run: the tests run what they are given.
+        config.terminal.launcher = Vec::new();
+        config.scratch.backend = crate::config::ScratchBackend::Panel;
+        config.scratch.tmux = vec![
+            tmux.to_string_lossy().into_owned(),
+            "-L".into(),
+            "strata-scratch".into(),
+        ];
+        ProjectService::new(
+            config,
+            crate::store::Store::open(&self.db.path().join("core.sqlite")).unwrap(),
+            Hypr::new(Locator::Dir(self.hypr.path()), DispatchSyntax::Lua),
+            self.hub.clone(),
+            self.spawner.clone(),
+            ProcFs::new(self.proc_root.path()),
+        )
+    }
+
     /// The same, with a project with nothing in it opening with
     /// `first_open` (`None`: the daemon's default, the agent window).
     fn service_opening(
@@ -1191,6 +1216,154 @@ async fn an_agent_in_a_hidden_scratch_is_revealed_and_notifies_as_its_project() 
         f.hypr.state.lock().unwrap().active_window.as_deref(),
         Some("0x5c")
     );
+}
+
+/// A stand-in tmux for the panel scratch: its sessions are files in `s/`
+/// beside it, each holding the directory it was made in; `pids/<session>`
+/// is the pid `list-panes` gives its shell.
+fn fake_tmux(dir: &Path) -> PathBuf {
+    let path = dir.join("tmux");
+    crate::test_support::write_executable(
+        &path,
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -L|-f) shift 2 ;;
+    *) break ;;
+  esac
+done
+command=$1
+shift
+case "$command" in
+  has-session)
+    [ -e "$dir/s/${2#=}" ]
+    ;;
+  new-session)
+    # -d -s <session> -c <cwd>
+    mkdir -p "$dir/s"
+    printf '%s' "$5" > "$dir/s/$3"
+    ;;
+  list-panes)
+    for session in "$dir"/s/*; do
+      [ -e "$session" ] || continue
+      name=$(basename "$session")
+      echo "$name $(cat "$dir/pids/$name" 2>/dev/null || echo 0)"
+    done
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"#,
+    );
+    path
+}
+
+#[tokio::test]
+async fn a_panel_scratch_is_a_tmux_session_the_shell_is_told_to_show() {
+    let f = Fixture::new().await;
+    let tools = tempfile::tempdir().unwrap();
+    let service = f.service_panel(&fake_tmux(tools.path()));
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    let ws = project.workspace.clone();
+    let session = scratch_panel::session_name(&ws);
+    f.spawner.take();
+    assert_eq!(f.hub.snapshot().parts["scratch"], json!({"shown": false}));
+
+    // The first toggle makes the session at the project's root, and the
+    // part tells the shell to show it. No window is started or moved.
+    let dispatches = f.hypr.dispatches().len();
+    let result = service.toggle_scratch().await.unwrap();
+    assert_eq!(
+        result,
+        scratch::ToggleResult {
+            shown: true,
+            project: Some(project.id),
+            started: true
+        }
+    );
+    let made_in = |session: &str| std::fs::read_to_string(tools.path().join("s").join(session));
+    assert_eq!(made_in(&session).unwrap(), f.repo_path().to_string_lossy());
+    assert_eq!(
+        f.hub.snapshot().parts["scratch"],
+        json!({
+            "shown": true, "panel": true, "session": session,
+            "project": project.id, "workspace": ws,
+        })
+    );
+    assert!(f.spawner.take().is_empty());
+    assert_eq!(f.hypr.dispatches().len(), dispatches);
+
+    // Toggling hides it and leaves the session; toggling again shows the
+    // same one.
+    let result = service.toggle_scratch().await.unwrap();
+    assert!(!result.shown && result.project == Some(project.id));
+    assert_eq!(f.hub.snapshot().parts["scratch"], json!({"shown": false}));
+    assert!(service.panel_has_scratch(&ws).await);
+    std::fs::write(tools.path().join("s").join(&session), "kept").unwrap();
+    let result = service.toggle_scratch().await.unwrap();
+    assert!(result.shown && !result.started);
+    assert_eq!(made_in(&session).unwrap(), "kept");
+
+    // Switching workspace hides it.
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+    service.refresh_logged().await;
+    assert_eq!(f.hub.snapshot().parts["scratch"], json!({"shown": false}));
+
+    // Outside a project the shared one shows, in $HOME; `scratch.hide`
+    // hides it.
+    let result = service.toggle_scratch().await.unwrap();
+    assert!(result.shown && result.started && result.project.is_none());
+    assert!(made_in("shared").is_ok());
+    let part = f.hub.snapshot().parts["scratch"].clone();
+    assert_eq!(part["session"], json!("shared"));
+    assert_eq!(part["workspace"], json!("1"));
+    service.hide_scratch().await.unwrap();
+    assert_eq!(f.hub.snapshot().parts["scratch"], json!({"shown": false}));
+
+    // Its session keeps the project from being forgotten, as a scratch
+    // window does.
+    let id = project.id.to_string();
+    service.close(Some(&id)).await.unwrap();
+    let err = service.forget(&id).await.unwrap_err();
+    assert!(err.message.contains("scratch terminal"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn an_agent_in_a_panel_scratch_is_revealed_over_its_project() {
+    let f = Fixture::new().await;
+    let tools = tempfile::tempdir().unwrap();
+    let service = f.service_panel(&fake_tmux(tools.path()));
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    let ws = project.workspace.clone();
+    let session = scratch_panel::session_name(&ws);
+    service.toggle_scratch().await.unwrap();
+    service.toggle_scratch().await.unwrap();
+    // tmux's server (4242), the session's shell (4243) and an agent in it.
+    fake_terminal_proc(
+        f.proc_root.path(),
+        4242,
+        4243,
+        &f.repo_path(),
+        Some((4300, &["claude"])),
+    );
+    std::fs::create_dir_all(tools.path().join("pids")).unwrap();
+    std::fs::write(tools.path().join("pids").join(&session), "4243").unwrap();
+    f.hypr.state.lock().unwrap().active_workspace = "1".into();
+    service.refresh_logged().await;
+
+    // A process in no scratch reveals nothing.
+    assert!(!service.reveal_scratch(9999).await.unwrap());
+    assert_eq!(f.hub.snapshot().parts["scratch"], json!({"shown": false}));
+
+    // The agent's pid brings its project to front and the scratch over it.
+    assert!(service.reveal_scratch(4300).await.unwrap());
+    assert_eq!(f.hypr.active_workspace(), ws);
+    let part = f.hub.snapshot().parts["scratch"].clone();
+    assert_eq!(part["session"], json!(session));
+    assert_eq!(part["project"], json!(project.id));
+    assert_eq!(part["workspace"], json!(ws));
 }
 
 #[tokio::test]
