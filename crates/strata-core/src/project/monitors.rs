@@ -48,6 +48,8 @@ pub(super) struct Screen {
     pub focused: bool,
     /// The (regular) workspace it shows.
     pub workspace: String,
+    /// The special workspace shown over it (`special:comms`), if any.
+    pub special: Option<String>,
 }
 
 /// What a monitor is remembered by: make, model and serial, which stay
@@ -89,6 +91,11 @@ pub(super) fn screens(monitors: &[hypr::Monitor]) -> Vec<Screen> {
             key: key(m),
             focused: m.focused,
             workspace: m.active_workspace().to_owned(),
+            special: m
+                .special_workspace
+                .as_ref()
+                .map(|w| w.key().to_owned())
+                .filter(|w| !w.is_empty()),
         })
         .collect();
     out.sort_by_key(|s| s.id);
@@ -553,7 +560,10 @@ impl ProjectService {
     }
 
     /// `project.previous`: back to the project the focused monitor showed
-    /// before (`Mod+Tab`). None when it has shown no other.
+    /// before (`Mod+Tab`). None when it has shown no other. While a special
+    /// workspace (comms, research) is shown over the project, it only hides
+    /// it, back to that project (`hidden` names it). History holds projects
+    /// alone, so it never goes to a special workspace.
     pub async fn previous(&self) -> Result<Option<OpenResult>, RpcError> {
         let prev = {
             let mut inner = self.inner.lock().await;
@@ -562,6 +572,32 @@ impl ProjectService {
             let Some(screen) = focused_screen(&inner).cloned() else {
                 return Ok(None);
             };
+            if let Some(special) = &screen.special {
+                // Toggling also shows a space: read it again just before, so
+                // one closed meanwhile (Esc) is not opened instead. (The
+                // refresh above makes many calls; this is one.)
+                self.read_screens(&mut inner).await?;
+                let still = screen_by_name(&inner, &screen.name)
+                    .is_some_and(|s| s.special.as_ref() == Some(special));
+                if still {
+                    let name = special.strip_prefix("special:").unwrap_or(special);
+                    self.hypr
+                        .dispatch(&Dispatch::ToggleSpecial { name: name.into() })
+                        .await?;
+                    self.read_screens(&mut inner).await?;
+                }
+                let Some(project) = project_on(&projects, &screen.workspace) else {
+                    // Over a workspace no project owns: nothing to name.
+                    return Ok(None);
+                };
+                return Ok(Some(OpenResult {
+                    project: self.info(&inner, project.id)?,
+                    shown: 0,
+                    launched: 0,
+                    agents: false,
+                    hidden: Some(special.clone()),
+                }));
+            }
             previous_on(&inner, &projects, &screen, &[]).cloned()
         };
         match prev {

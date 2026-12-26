@@ -46,7 +46,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+Q` | `close-window` | Close the window |
 | `Mod+Shift+F` | `fullscreen` | Fullscreen |
 | `Mod+Shift+Space` | `toggle-floating` | Float or tile the window |
-| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before |
+| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before; over comms or research, leaves the space instead |
 | `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to that project, and follow it |
 | `Mod+O` | `move-project-to-monitor` | Move the project to the [other monitor](#two-monitors) |
 | `Mod+Shift+O` | `move-window-to-monitor` | Send the window to the project on the other monitor |
@@ -487,7 +487,7 @@ Two spaces that belong to no project slide over the current one, on the focused 
 - **Comms** (`Mod+C`) holds Signal and Discord clients side by side. The classes are set by `spaces.comms.classes`. Apps in `spaces.comms.apps` start at login.
 - **Research** (`Mod+R`) is Chromium with its own profile, kept across reboots. If the browser was closed, the key starts it again.
 
-While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`.
+While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`. `Mod+Tab` closes it too, on any config, and never opens one: from a project it goes to the previous project.
 
 ## Scratch terminal
 

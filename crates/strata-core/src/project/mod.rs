@@ -181,6 +181,10 @@ pub struct OpenResult {
     /// The project opened with nothing in it and its agent window was asked
     /// for (the `agent.window.open` event).
     pub agents: bool,
+    /// `project.previous` only hid this special workspace (`special:comms`)
+    /// shown over the project, which it went back to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<String>,
 }
 
 /// A terminal start, ready to hand to the spawner.
@@ -1107,6 +1111,7 @@ impl ProjectService {
             shown: parked.len(),
             launched,
             agents,
+            hidden: None,
         })
     }
 
