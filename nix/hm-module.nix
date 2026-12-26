@@ -42,6 +42,9 @@
 #   hm/polkit.nix    the polkit authentication agent: strata-core's
 #                    `polkit` config and the check against another agent
 #                    (declares its own options)
+#   hm/bluetooth.nix the Bluetooth pairing agent: strata-core's `bluetooth`
+#                    config and the check against blueman's applet
+#                    (declares its own option)
 #   hm/wallpaper.nix  the wallpaper: swaybg's service (declares its own
 #                    options)
 #   hm/ozone.nix     Wayland for Electron apps: ELECTRON_OZONE_PLATFORM_HINT
@@ -82,6 +85,7 @@
     ./hm/dialogs.nix
     ./hm/portals.nix
     ./hm/polkit.nix
+    ./hm/bluetooth.nix
     ./hm/nightlight.nix
     ./hm/wallpaper.nix
     ./hm/ozone.nix

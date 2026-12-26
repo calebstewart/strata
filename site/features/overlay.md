@@ -36,7 +36,7 @@ The volume, mute, mic-mute and brightness keys, and `Shift` with the volume keys
 
 ## What it leaves to a settings app
 
-The overlay only shows saved networks and paired devices. It never scans, pairs or asks for a Wi-Fi password, because that needs typing into the shade. A tile whose service is down reads `--`, and a device that isn't there (no backlight, no Bluetooth adapter) has no tile.
+The overlay only shows saved networks and paired devices, and never asks for a Wi-Fi password, because that needs typing into the shade. To pair a new Bluetooth device, the list's last row opens the [palette](palette.md#pair-a-bluetooth-device). A tile whose service is down reads `--`, and a device that isn't there (no backlight, no Bluetooth adapter) has no tile.
 
 ## In the documentation
 

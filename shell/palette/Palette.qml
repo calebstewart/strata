@@ -123,6 +123,18 @@
 // a name that exists takes a second Enter. strata-core reads the disk
 // (portal.files.*) and checks the answer; closing without one cancels.
 //
+// Pairing a Bluetooth device (#438) is a mode too: "Pair a Bluetooth
+// device…" (there while the adapter is on and strata-core's pairing agent
+// is registered), or `palette bluetooth`. The palette's SystemInfo scans
+// while it is up (BluetoothInfo `scanning`) and the rows are the devices
+// found that are not paired (bluetooth.js). Enter calls `bluetooth.pair`,
+// held open until strata-core has paired, trusted and connected the
+// device; then the palette closes. A code to confirm or a PIN to type is
+// the pairing card's (shell/bluetooth/PairCard.qml), over the palette.
+// While pairing, Esc cancels it (`bluetooth.cancel`); a failure stays on
+// its row. Leaving the mode, closing the palette or locking the screen
+// cancels a pairing in progress and stops the scan.
+//
 // The system tray (#343): every tray item is an entry (Enter activates it,
 // `tray.activate`), and one with a menu has "<app> menu…" too. A tray menu
 // is a mode of its own (`trayMenu`), entered from that entry or from the
@@ -149,10 +161,12 @@ import "designs.js" as Designs
 import "conversations.js" as Conversations
 import "share.js" as Share
 import "permissions.js" as Permissions
+import "bluetooth.js" as Bt
 import "chooser.js" as Chooser
 import "files.js" as Files
 import "firstopen.js" as FirstOpen
 import "../tray"
+import "../bluetooth"
 import "../tray/tray.js" as Tray
 import "../portal/shortcuts.js" as Shortcuts
 import "../notifications/centre.js" as Centre
@@ -236,6 +250,22 @@ PanelWindow {
     // footer says about the change just made, while that row is selected
     // (`gone`, revoked: until the selection moves).
     property bool listingPermissions: false
+    // Pairing a Bluetooth device (#438): while set, the list is the devices
+    // nearby and Enter pairs one. `devicesFrom` is how it was entered, as
+    // `clipsFrom`. `pairingAddress` is the device a `bluetooth.pair` call
+    // is out for ("" for none), `pairSeq` that call's, `pairCancelled` set
+    // when Esc called it off (its error then says nothing), `pairErrors`
+    // what each address's last try failed with.
+    property bool listingDevices: false
+    property string devicesFrom: "palette"
+    property string pairingAddress: ""
+    property int pairSeq: 0
+    property bool pairCancelled: false
+    property var pairErrors: ({})
+    readonly property var btAgent: StrataState.connected ? (StrataState.parts.bluetooth?.agent ?? "") : ""
+    readonly property bool locked: StrataState.parts.notifications?.locked === true
+    onLockedChanged: if (locked && listingDevices)
+        close()
     property var grants: []
     property bool grantsLoading: false
     property bool grantsError: false
@@ -354,6 +384,18 @@ PanelWindow {
         scanner: false
     }
 
+    // Scanning for devices while the Bluetooth mode is up.
+    Binding {
+        target: system.bluetooth
+        property: "scanning"
+        value: root.open && root.listingDevices
+    }
+
+    // The rows change as the scan finds devices and names them.
+    readonly property string deviceRows: listingDevices ? deviceEntries().map(e => e.key + "\t" + e.label + "\t" + e.hint).join("\n") : ""
+    onDeviceRowsChanged: if (open && listingDevices)
+        refresh(false)
+
     // A mute toggle sent and not yet reported back: { entry, what, muted }.
     // The palette stays open until PipeWire reports the new value, since
     // closing stops tracking the device the write went to.
@@ -407,7 +449,7 @@ PanelWindow {
                 untilHint: focusHint(Centre.focusUntil(notes, project))
             } : null,
             wifi: { present: system.hasNetworkManager && system.hasWifi, enabled: system.wifiEnabled, pending: system.wifiPending },
-            bluetooth: { present: bt.present, enabled: bt.enabled, pending: bt.pending ?? "", blocked: bt.power === "blocked" },
+            bluetooth: { present: bt.present, enabled: bt.enabled, pending: bt.pending ?? "", blocked: bt.power === "blocked", agent: btAgent },
             output: { present: system.hasVolume, muted: system.muted },
             mic: { present: system.hasMic, muted: system.micMuted }
         };
@@ -430,7 +472,7 @@ PanelWindow {
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
             refresh(false);
     }
 
@@ -488,6 +530,11 @@ PanelWindow {
             root.open && root.clipping ? root.close() : root.showClipboard("bind");
         }
 
+        // Pairing a Bluetooth device, or closed if it is what is open.
+        function bluetooth(): void {
+            root.open && root.listingDevices ? root.close() : root.showDevices("bind");
+        }
+
         // The conversation search, or closed if it is what is open.
         function conversations(): void {
             root.open && root.searchingHistory ? root.close() : root.showConversations("bind");
@@ -520,7 +567,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !choosing && !filing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !searchingHistory && !trayMenu) {
+        if (!sending && !sharing && !choosing && !filing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !searchingHistory && !trayMenu) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -697,6 +744,7 @@ PanelWindow {
         designs = [];
         endKeysState();
         endPermissionsState();
+        endDevicesState();
         endTrayMenuState();
         focusFor = null;
         opensFor = null;
@@ -1152,11 +1200,11 @@ PanelWindow {
             refreshOpeners(resetSelection);
             return;
         }
-        if (focusFor && !clipping && !listingDesigns && !listingKeys && !listingPermissions) {
+        if (focusFor && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices) {
             refreshFocus(resetSelection);
             return;
         }
-        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : listingPermissions ? permissionEntries() : entries();
+        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : listingPermissions ? permissionEntries() : listingDevices ? deviceEntries() : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
         resetOnRank = resetOnRank || resetSelection;
@@ -1165,13 +1213,13 @@ PanelWindow {
         const selected = results[current] ? results[current].entry : null;
         const was = current;
         const head = [];
-        const path = clipping || listingDesigns || listingKeys || listingPermissions ? "" : pathQuery();
+        const path = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices ? "" : pathQuery();
         if (path)
             head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
         // Every clip can be listed (strata-core keeps 100 by default).
-        const limit = clipping || listingDesigns || listingKeys || listingPermissions ? 200 : 50;
+        const limit = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices ? 200 : 50;
         StrataState.call("palette.rank", { query: query, items: items, limit: limit }, (err, ranked) => {
             if (seq !== rankSeq)
                 return;
@@ -1251,6 +1299,10 @@ PanelWindow {
             activateFile(entry, false);
         } else if (opensFor && entry.opener !== undefined) {
             saveOpeners(entry);
+        } else if (entry.pairDevice) {
+            pairDevice(entry.pairDevice);
+        } else if (entry.bluetoothPair) {
+            showDevices("palette");
         } else if (entry.share) {
             chooseShare(entry.share);
         } else if (entry.chooseApp && choosing) {
@@ -1583,7 +1635,7 @@ PanelWindow {
     // A menu, from "<app> menu…" (`from` "palette") or the overlay's chips
     // (`from` "overlay"). `target` is { id, name, stop }: TrayMenus.show's.
     function showTrayMenu(target, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         trayMenu = {
             id: target.id ?? "",
@@ -1738,7 +1790,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -1834,6 +1886,109 @@ PanelWindow {
             else
                 status = "";
         });
+    }
+
+    // --- pairing a Bluetooth device (#438) ---------------------------------
+
+    function deviceEntries() {
+        const icons = {};
+        for (const d of system.bluetooth.nearbyDevices)
+            if (d.icon && !(d.icon in icons))
+                icons[d.icon] = iconFor(d.icon);
+        const pairing = pairingAddress ? { address: pairingAddress } : null;
+        return Bt.entries(system.bluetooth.nearbyDevices, pairing, pairErrors, icons);
+    }
+
+    // "Pair a Bluetooth device…" (`from` "palette": Esc goes back to the
+    // search) or `palette bluetooth` (`from` "bind": Esc closes).
+    function showDevices(from) {
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+            close();
+        listingDevices = true;
+        devicesFrom = from;
+        pairErrors = {};
+        if (open) {
+            focusFor = null;
+            opensFor = null;
+            query = "";
+            input.text = "";
+            status = "";
+            confirming = -1;
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+    }
+
+    // Enter on a device: pairs it, and closes once it is paired. A call
+    // already out waits for its answer.
+    function pairDevice(address) {
+        if (pairingAddress !== "" || !address)
+            return;
+        const seq = ++pairSeq;
+        pairingAddress = address;
+        pairCancelled = false;
+        const errors = Object.assign({}, pairErrors);
+        delete errors[address];
+        pairErrors = errors;
+        StrataState.call("bluetooth.pair", { address: address }, err => {
+            if (seq !== pairSeq)
+                return;
+            pairingAddress = "";
+            if (!err) {
+                close();
+                return;
+            }
+            const why = Bt.failure(err, pairCancelled);
+            pairCancelled = false;
+            if (why !== "") {
+                const next = Object.assign({}, pairErrors);
+                next[address] = why;
+                pairErrors = next;
+            }
+        });
+    }
+
+    // Esc while pairing, or leaving the mode with a pairing out.
+    function cancelPairing() {
+        if (pairingAddress === "")
+            return;
+        pairCancelled = true;
+        StrataState.call("bluetooth.cancel", {}, err => {
+            if (err)
+                console.warn("strata: bluetooth.cancel failed:", JSON.stringify(err));
+        });
+    }
+
+    // What leaving the mode clears: a pairing still out is cancelled, and
+    // its answer, when it comes, is for nobody.
+    function endDevicesState() {
+        if (listingDevices)
+            cancelPairing();
+        listingDevices = false;
+        pairingAddress = "";
+        pairSeq++;
+        pairCancelled = false;
+        pairErrors = {};
+    }
+
+    // Esc: cancels the pairing in progress; else back to the search, or
+    // closed when the IPC call opened it.
+    function endDevices() {
+        if (pairingAddress !== "") {
+            cancelPairing();
+            return;
+        }
+        if (devicesFrom !== "palette") {
+            close();
+            return;
+        }
+        endDevicesState();
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
     }
 
     // --- permissions -------------------------------------------------------
@@ -2037,7 +2192,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || clipping || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || focusFor || opensFor || trayMenu))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -2189,7 +2344,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         clipping = true;
         clipsFrom = from;
@@ -2276,6 +2431,7 @@ PanelWindow {
         designs = [];
         endKeysState();
         endPermissionsState();
+        endDevicesState();
         endTrayMenuState();
         focusFor = null;
         opensFor = null;
@@ -3148,6 +3304,15 @@ PanelWindow {
         }
     }
 
+    // The overlay's Bluetooth list opens the pairing mode here (#438).
+    Connections {
+        target: BluetoothPairing
+
+        function onWanted() {
+            root.showDevices("overlay");
+        }
+    }
+
     // The overlay's chips open a menu here.
     Connections {
         target: TrayMenus
@@ -3336,9 +3501,9 @@ PanelWindow {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: (!!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && input.text === ""
+                        visible: (!!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -3411,6 +3576,8 @@ PanelWindow {
                                 root.endKeys();
                             else if (root.listingPermissions)
                                 root.endPermissions();
+                            else if (root.listingDevices)
+                                root.endDevices();
                             else if (root.focusFor)
                                 root.endFocusDurations();
                             else if (root.opensFor)
@@ -3427,7 +3594,7 @@ PanelWindow {
                             root.removeShortcut();
                         } else if (root.listingPermissions && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.changePermission("remove");
-                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.searchingHistory && !root.trayMenu && !root.opensFor && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.listingDevices && !root.searchingHistory && !root.trayMenu && !root.opensFor && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -3666,7 +3833,7 @@ PanelWindow {
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: row.confirming ? root.confirmHint(row.modelData.entry) : row.selected && root.canBringHere(row.modelData.entry) ? row.modelData.entry.hint + "  -  Shift+Enter here" : row.selected && row.modelData.entry.selectedHint ? row.modelData.entry.selectedHint : (row.modelData.entry.hint || "")
-                            color: row.confirming ? Theme.background : Theme.text3
+                            color: row.confirming ? Theme.background : row.modelData.entry.failed ? Theme.error : Theme.text3
                             font: Theme.hint
                         }
 
@@ -3789,6 +3956,10 @@ PanelWindow {
                     error: root.grantsError,
                     loading: root.grantsLoading,
                     query: root.query
+                }) : root.listingDevices ? Bt.emptyText({
+                    enabled: system.bluetooth.enabled,
+                    agent: root.btAgent,
+                    query: root.query
                 }) : root.listingKeys ? (root.query !== "" ? "No matches" : root.keysApp ? "This app has no shortcuts" : "No app has asked for a shortcut") : root.searchingHistory ? Conversations.emptyText({
                     error: root.historyError,
                     loading: root.historyLoading || root.rankPending,
@@ -3797,7 +3968,7 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.filing ? (root.fileError !== "" ? root.fileError : root.fileListing === null || root.rankPending ? "" : root.query === "" ? "Nothing here" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
+                visible: root.status !== "" || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -4208,6 +4379,23 @@ PanelWindow {
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 text: (root.results.length > 0 ? "↑↓ choose  -  Enter open  -  " : "") + (tab ? tab + "  -  " : "") + "Esc " + (root.historyFrom === "palette" ? "back" : "close")
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            // Pairing a Bluetooth device: the keys.
+            Text {
+                visible: root.listingDevices
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: Bt.keys({
+                    pairing: root.pairingAddress !== "",
+                    rows: root.results.length,
+                    from: root.devicesFrom
+                })
                 color: Theme.text3
                 font: Theme.hint
             }

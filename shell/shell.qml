@@ -14,6 +14,7 @@ import "agents"
 import "inbox"
 import "scratch"
 import "polkit"
+import "bluetooth"
 import "portal"
 import "sysmon"
 import "desktop"
@@ -73,6 +74,8 @@ ShellRoot {
     PortalDialogs {}
     // The polkit agent's "Authentication required" card (#359).
     PolkitCard {}
+    // The Bluetooth pairing card (#438): a code to confirm or a PIN.
+    PairCard {}
 
     // The widgets on an empty desktop (#403): under every window, on each
     // screen whose workspace has none. Now playing shares the overlay's

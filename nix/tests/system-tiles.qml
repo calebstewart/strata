@@ -248,6 +248,13 @@ Rectangle {
         ]
     }
 
+    SignalSpy {
+        id: pairSpy
+
+        target: block
+        signalName: "pairWanted"
+    }
+
     // A tile on its own, for what every tile does.
     Tile {
         id: bareTile
@@ -397,6 +404,8 @@ Rectangle {
             bt.pending = "";
             bt.devices = pairedDevices;
             bt.calls = [];
+            block.canPair = false;
+            pairSpy.clear();
             block.power = { profiles: null, charge: null };
             block.nightLight = null;
             block.nightLightOff = false;
@@ -1495,6 +1504,23 @@ Rectangle {
             compare(block.openList, "");
             verify(!list.visible);
             verify(!host.calls.includes("pin"));
+        }
+
+        // While strata can pair (#438), the list ends with "Pair a new
+        // device…", which closes the shade and asks for the palette's mode.
+        function test_the_bluetooth_list_offers_pairing() {
+            showBluetooth();
+            block.toggleList("bluetooth");
+            compare(rowsOf(openedList()).indexOf("Pair a new device…"), -1);
+            block.canPair = true;
+            const list = openedList();
+            compare(rowsOf(list)[rowsOf(list).length - 1], "Pair a new device…");
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            host.calls = [];
+            mouseClick(row("Pair a new device…"));
+            compare(pairSpy.count, 1);
+            verify(host.calls.includes("close"));
+            compare(bt.calls, []);
         }
 
         function test_bluetooth_rows_pending_and_failed() {

@@ -53,6 +53,7 @@ pub struct Config {
     pub share: ShareConfig,
     pub capture: CaptureConfig,
     pub polkit: PolkitConfig,
+    pub bluetooth: BluetoothConfig,
     pub projects: ProjectsConfig,
     pub tiles: TilesConfig,
     /// The Home project's directory (every numbered workspace is Home).
@@ -95,6 +96,7 @@ impl Default for Config {
             share: ShareConfig::default(),
             capture: CaptureConfig::default(),
             polkit: PolkitConfig::default(),
+            bluetooth: BluetoothConfig::default(),
             projects: ProjectsConfig::default(),
             tiles: TilesConfig::default(),
             home: None,
@@ -510,6 +512,17 @@ impl Default for PolkitConfig {
             ],
         }
     }
+}
+
+/// The BlueZ pairing agent (crate::bluetooth, #438).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct BluetoothConfig {
+    /// Register as BlueZ's default agent, so the palette can pair devices.
+    /// Off without the home-manager module (whose
+    /// `programs.strata.bluetooth.enable` is on by default), so a
+    /// strata-core run by hand does not take the agent from another.
+    pub enable: bool,
 }
 
 /// The screen-share picker (crate::share).

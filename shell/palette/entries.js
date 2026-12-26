@@ -47,12 +47,15 @@ function sessions(agents) {
 //              focused, or no strata-core); `untilHint` ("on until 15:30 ·
 //              42 min left") while a timed focus mode runs
 //   wifi:      { present, enabled, pending } (pending "on", "off" or "")
-//   bluetooth: { present, enabled, pending, blocked }
+//   bluetooth: { present, enabled, pending, blocked, agent } (`agent`, the
+//              `bluetooth` part's: "registered" when strata can pair)
 //   output:    { present, muted }
 //   mic:       { present, muted }
 //
 // A toggle with nothing to toggle (no adapter, no device, not tracked yet),
 // already switching, or blocked (rfkill: BlueZ would refuse it) is left out. `toggle` is what Palette.qml runs.
+// "Pair a Bluetooth device…" (#438) is here too: there while the adapter
+// is on and strata-core's pairing agent is registered.
 function toggles(s) {
     const out = [];
     const f = s.focus;
@@ -82,6 +85,18 @@ function toggles(s) {
     };
     radio("toggle:wifi", "wifi", "Wi-Fi", s.wifi, "wifi wireless network radio wlan internet");
     radio("toggle:bluetooth", "bluetooth", "Bluetooth", s.bluetooth, "bluetooth bt radio adapter");
+    const bt = s.bluetooth;
+    if (bt?.present && bt.enabled && (bt.pending ?? "") === "" && bt.agent === "registered") {
+        out.push({
+            kind: "action",
+            key: "bluetooth-pair",
+            glyph: "+",
+            label: "Pair a Bluetooth device…",
+            extra: "bluetooth bt pair new device add scan headset headphones earbuds keyboard mouse speaker",
+            hint: "scans nearby",
+            bluetoothPair: true
+        });
+    }
     const mute = (key, what, title, d, extra) => {
         if (!d?.present)
             return;

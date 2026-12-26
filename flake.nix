@@ -264,6 +264,14 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The Bluetooth pairing card (#438): shown once and never while
+          # locked, Enter only once armed, a PIN sent once valid, Esc
+          # cancels, it waits behind the polkit and portal cards, offscreen.
+          pair-card = import ./nix/tests/pair-card.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The Access card (#291): Enter only once armed, Esc denies, Tab
           # to Deny, choices sent, one dialog at a time, offscreen.
           access-card = import ./nix/tests/access-card.nix {
@@ -328,6 +336,13 @@
 
           # The palette's design list rows, offscreen.
           palette-designs = import ./nix/tests/palette-designs.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
+          # The palette's Bluetooth pairing rows (#438): the order, what
+          # each row says while pairing or after a failure, offscreen.
+          palette-bluetooth = import ./nix/tests/palette-bluetooth.nix {
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;
           };
