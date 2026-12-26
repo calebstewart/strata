@@ -730,6 +730,9 @@ Rectangle {
             verify(v.dragging);
             mouseMove(v, volumeX(v, 0.84), y);
             compare(sys.calls, [["volume", 0.3], ["volume", 0.84]]);
+            // Each move tells strata-core, which plays the volume sound
+            // once after the last (#477).
+            compare(daemon.calls, [["sound.volumeChanged", {}], ["sound.volumeChanged", {}]]);
             // The value follows in the accent, the knob on the track.
             compare(texts(v, [])[2], "84%");
             const value = find(v, Text, []).find(t => t.text === "84%");

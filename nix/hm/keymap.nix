@@ -114,8 +114,8 @@ let
     ''} ${step}";
 
   # strata's own sound level and mute (#425): `strata sound` changes it in
-  # strata-core (which plays one preview shortly after the last press) and
-  # reports the result, which goes to the "sounds" pill as a percent and
+  # strata-core (which plays a preview at each press, a held key's kept
+  # apart as the volume keys' sound is, #477) and reports the result, which goes to the "sounds" pill as a percent and
   # the mute, as brightness does: the lock process has no strata-core
   # connection to read it from.
   soundsWithOsd =

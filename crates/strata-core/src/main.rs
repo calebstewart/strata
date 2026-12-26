@@ -209,8 +209,8 @@ async fn run(config: Config) -> Result<(), String> {
     let sound = &config.notifications.sound;
     notifications.set_sound(notifications::sound::Settings::from_config(sound));
     // The sound level and mute (#425), set while running; the player reads
-    // it at each sound, and a change plays one preview through the
-    // feedback checks.
+    // it at each sound, and a change plays a preview through the feedback
+    // checks (at each key press, or once after a drag of the slider).
     let sound_level = notifications::level::Level::new(
         Some(store.clone()),
         hub.clone(),
@@ -234,7 +234,7 @@ async fn run(config: Config) -> Result<(), String> {
     // `events.volume` is on; the feedback checks decide the rest.
     let volume_sound = {
         let notes = Arc::downgrade(&notifications);
-        notifications::volume::Volume::new(Arc::new(move || {
+        notifications::volume::Paced::new(Arc::new(move || {
             if let Some(notes) = notes.upgrade() {
                 notes.feedback(notifications::sound::Event::Volume);
             }

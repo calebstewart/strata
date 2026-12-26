@@ -13,24 +13,32 @@
 //! the row is written only on a change, so a host that never touches the
 //! slider follows its Nix option.
 //!
-//! A level change (or unmuting) plays one preview, [`PREVIEW_DELAY`] after
-//! the last one: a held key or a dragged slider gives one sound, at the
-//! final level, and no caller has to wait for the others.
-
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+//! A level change (or unmuting) plays a preview at the new level. How
+//! often depends on who asks (#477):
+//!
+//! - A key (`press` in the call: the Shift+Volume keys, `strata sound`)
+//!   sounds at once, as the plain volume keys do, and through the same
+//!   pacing ([`super::volume::Paced`]): a held key sounds every
+//!   [`super::volume::VOLUME_GAP`], and once more after the last press, so
+//!   the last sound is at the final level.
+//! - The slider (no `press`) plays one,
+//!   [`super::volume::DRAG_DELAY`] after its last change: a drag sends
+//!   many changes a second, and gives one sound at the final level. The
+//!   overlay's volume slider does the same.
+//!
+//! No caller waits for a sound, and the player reads the level as each
+//! one starts, so none plays at an older level.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::sync::{Arc, Mutex, OnceLock};
 use strata_ipc::RpcError;
 use tokio::sync::watch;
 
+use super::volume::Paced;
 use crate::rpc::Registry;
 use crate::state::StateHub;
 use crate::store::Store;
-
-/// How long after the last change the preview plays.
-pub const PREVIEW_DELAY: Duration = Duration::from_millis(350);
 
 /// The level and the mute.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -51,11 +59,14 @@ pub struct Change {
     pub step: Option<f64>,
     pub muted: Option<bool>,
     pub toggle_mute: bool,
+    /// A key press: its preview plays at once (a held key's kept apart),
+    /// not once after the changes stop.
+    pub press: bool,
 }
 
 /// What plays the preview: `Notifications::feedback` for
 /// [`super::sound::Event::Preview`], which knows the lock and screencasts.
-pub type Preview = Arc<dyn Fn() + Send + Sync>;
+pub type Preview = super::volume::Play;
 
 pub struct Level {
     store: Option<Store>,
@@ -66,8 +77,8 @@ pub struct Level {
     tx: watch::Sender<Setting>,
     /// Serialises changes, so a step reads the level the last one left.
     change: Mutex<()>,
-    preview: OnceLock<Preview>,
-    timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The preview, paced as the volume keys' and slider's sound is.
+    preview: OnceLock<Arc<Paced>>,
 }
 
 /// A level clamped to 0..1 and rounded to a hundredth; 1 if not a number.
@@ -93,7 +104,6 @@ impl Level {
             tx: watch::channel(setting).0,
             change: Mutex::new(()),
             preview: OnceLock::new(),
-            timer: Mutex::new(None),
         });
         level.publish();
         level
@@ -110,13 +120,14 @@ impl Level {
 
     /// Installs what plays the preview. Only the first call counts.
     pub fn on_preview(&self, preview: Preview) {
-        let _ = self.preview.set(preview);
+        let _ = self.preview.set(Paced::new(preview));
     }
 
     /// Applies `c` and returns the result. A new level unmutes, as
     /// dragging the volume tile does; `muted` or `toggle_mute` in the same
     /// call wins. A level asked for (even the one already set: a key held
-    /// at 100%) or an unmute plays the preview, unless the result is muted.
+    /// at 100%) or an unmute plays the preview, unless the result is muted:
+    /// now for a `press`, else once the changes stop.
     pub fn change(&self, c: Change) -> Result<Setting, RpcError> {
         if c.level.is_some() && c.step.is_some() {
             return Err(RpcError::invalid_params(
@@ -154,27 +165,13 @@ impl Level {
             self.publish();
         }
         if !new.muted && (asked.is_some() || old.muted) {
-            self.schedule_preview();
+            match self.preview.get() {
+                Some(preview) if c.press => preview.changed(),
+                Some(preview) => preview.dragged(),
+                None => {}
+            }
         }
         Ok(new)
-    }
-
-    /// (Re)starts the preview timer.
-    fn schedule_preview(&self) {
-        let Some(preview) = self.preview.get().cloned() else {
-            return;
-        };
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let mut timer = self.timer.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = timer.take() {
-            old.abort();
-        }
-        *timer = Some(runtime.spawn(async move {
-            tokio::time::sleep(PREVIEW_DELAY).await;
-            preview();
-        }));
     }
 
     fn publish(&self) {
@@ -236,8 +233,10 @@ pub fn register(registry: &mut Registry, service: Arc<Level>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notifications::volume::DRAG_DELAY as PREVIEW_DELAY;
     use serde_json::Value;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     fn change(level: Option<f64>, step: Option<f64>, muted: Option<bool>, toggle: bool) -> Change {
         Change {
@@ -245,7 +244,27 @@ mod tests {
             step,
             muted,
             toggle_mute: toggle,
+            press: false,
         }
+    }
+
+    /// A key's step: `strata sound level +5`.
+    fn press(step: f64) -> Change {
+        Change {
+            step: Some(step),
+            press: true,
+            ..Change::default()
+        }
+    }
+
+    fn counted(start: f64) -> (Arc<Level>, Arc<AtomicUsize>) {
+        let level = Level::new(None, Arc::new(StateHub::new()), start, true);
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = count.clone();
+        level.on_preview(Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        }));
+        (level, count)
     }
 
     fn part(hub: &StateHub) -> Value {
@@ -344,18 +363,16 @@ mod tests {
         let c: Change = serde_json::from_value(json!({"step": -0.05, "toggleMute": true})).unwrap();
         assert_eq!(c.step, Some(-0.05));
         assert!(c.toggle_mute);
+        assert!(!c.press);
+        let c: Change = serde_json::from_value(json!({"step": 0.05, "press": true})).unwrap();
+        assert!(c.press);
         assert!(serde_json::from_value::<Change>(json!({"volume": 1})).is_err());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn one_preview_after_the_last_change() {
-        let level = Level::new(None, Arc::new(StateHub::new()), 0.5, true);
-        let count = Arc::new(AtomicUsize::new(0));
-        let c = count.clone();
-        level.on_preview(Arc::new(move || {
-            c.fetch_add(1, Ordering::SeqCst);
-        }));
-        // A held key: a step every 40 ms, then let go.
+    async fn the_slider_gets_one_preview_after_its_last_change() {
+        let (level, count) = counted(0.5);
+        // A drag: a change every 40 ms, then let go.
         for _ in 0..10 {
             level.change(change(None, Some(0.05), None, false)).unwrap();
             tokio::time::sleep(Duration::from_millis(40)).await;
@@ -383,5 +400,84 @@ mod tests {
             .unwrap();
         tokio::time::sleep(PREVIEW_DELAY * 2).await;
         assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_press_is_heard_at_once() {
+        let (level, count) = counted(0.5);
+        let heard = || count.load(Ordering::SeqCst);
+
+        // A tap: at once, and nothing follows it.
+        level.change(press(0.05)).unwrap();
+        assert_eq!(heard(), 1);
+        tokio::time::sleep(PREVIEW_DELAY * 2).await;
+        assert_eq!(heard(), 1);
+
+        // At the top already: a press there is heard too.
+        level.change(change(Some(1.0), None, None, false)).unwrap();
+        tokio::time::sleep(PREVIEW_DELAY * 2).await;
+        assert_eq!(heard(), 2);
+        level.change(press(0.05)).unwrap();
+        assert_eq!(heard(), 3);
+        tokio::time::sleep(PREVIEW_DELAY * 2).await;
+
+        // The mute key: muting plays nothing, unmuting plays at once.
+        let toggle = || Change {
+            toggle_mute: true,
+            press: true,
+            ..Change::default()
+        };
+        level.change(toggle()).unwrap();
+        tokio::time::sleep(PREVIEW_DELAY * 2).await;
+        assert_eq!(heard(), 3);
+        level.change(toggle()).unwrap();
+        assert_eq!(heard(), 4);
+        tokio::time::sleep(PREVIEW_DELAY * 2).await;
+        assert_eq!(heard(), 4);
+
+        // A press while the slider's preview is still due: the press is
+        // the sound, and no second one trails it.
+        level.change(change(Some(0.4), None, None, false)).unwrap();
+        tokio::time::sleep(PREVIEW_DELAY / 2).await;
+        level.change(press(0.05)).unwrap();
+        assert_eq!(heard(), 5);
+        tokio::time::sleep(PREVIEW_DELAY * 2).await;
+        assert_eq!(heard(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_key_sounds_at_each_gap_and_after_the_last_press() {
+        use crate::notifications::volume::VOLUME_GAP;
+        use tokio::time::Instant;
+        // What each sound would play at: the level as it starts, as the
+        // player reads it.
+        let level = Level::new(None, Arc::new(StateHub::new()), 1.0, true);
+        let start = Instant::now();
+        let heard: Arc<Mutex<Vec<(Duration, f64)>>> = Arc::default();
+        let (h, rx) = (heard.clone(), level.subscribe());
+        level.on_preview(Arc::new(move || {
+            h.lock().unwrap().push((start.elapsed(), rx.borrow().level));
+        }));
+
+        // Held down from 100%: a step every 40 ms for 600 ms.
+        for _ in 0..15 {
+            level.change(press(-0.05)).unwrap();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let last_press = start.elapsed() - Duration::from_millis(40);
+        tokio::time::sleep(VOLUME_GAP * 3).await;
+        let heard = heard.lock().unwrap().clone();
+
+        // The first at once, at the level it set; then one at each gap,
+        // never closer, each at a lower level than the one before.
+        assert_eq!(heard.first(), Some(&(Duration::ZERO, 0.95)));
+        assert!(heard.windows(2).all(|w| w[1].0 - w[0].0 >= VOLUME_GAP));
+        assert!(heard.windows(2).all(|w| w[1].1 < w[0].1), "{heard:?}");
+        assert!((3..=4).contains(&heard.len()), "{heard:?}");
+        // The last one follows the last press, at the level it left.
+        let (at, played) = *heard.last().unwrap();
+        assert!(at >= last_press && at <= last_press + VOLUME_GAP);
+        assert_eq!(played, 0.25);
+        assert_eq!(level.get().level, 0.25);
     }
 }

@@ -262,9 +262,10 @@ pub struct SoundEvents {
     pub power_unplug: EventSound,
     pub battery_low: EventSound,
     pub battery_critical: EventSound,
-    /// The sound level changed (#425): one sound at the new level.
+    /// The sound level changed (#425): a sound at the new level.
     pub preview: EventSound,
-    /// The volume keys changed the system volume (#422).
+    /// The volume keys or the overlay's slider changed the system volume
+    /// (#422).
     pub volume: EventSound,
     /// A hosted agent's long turn ended well, or failed, while the user was
     /// elsewhere (#421).

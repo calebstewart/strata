@@ -1194,11 +1194,13 @@ Column {
             chevron: block.hasOutputList
             open: block.openList === "output"
             // A new level unmutes, so dragging a muted tile brings the
-            // sound back.
+            // sound back. strata-core plays the volume keys' sound once,
+            // shortly after the last move (#477), if that sound is on.
             onMoved: level => {
                 block.system.setVolume(level);
                 if (block.system.muted)
                     block.system.setMuted(false);
+                block.daemon?.call("sound.volumeChanged", {});
             }
             onIconClicked: block.system.setMuted(!block.system.muted)
             onChevronClicked: block.toggleList("output")
@@ -1206,7 +1208,8 @@ Column {
 
         // strata's own sounds (#425): a pw-play stream volume, so under the
         // output's. Each move goes to strata-core, which plays one preview
-        // shortly after the last; a new level unmutes there.
+        // shortly after the last (the keys' are heard at each press,
+        // #477); a new level unmutes there.
         SliderTile {
             id: sounds
 

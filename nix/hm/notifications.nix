@@ -333,10 +333,10 @@ in
         powerUnplug = eventSound "power-unplug" "Power unplugged (feedback). Not on the first reading after starting, nor for the first change after waking (a cable changed while asleep).";
         batteryLow = eventSound "battery-low" "The low battery warning (a notification sound; falls back to `normal`'s). Off: no sound at all.";
         batteryCritical = eventSound "battery-caution" "The critical battery warning (a notification sound; falls back to `critical`'s). Off: no sound at all.";
-        preview = eventSound "audio-volume-change" "Feedback at the new level, once, after the Sounds slider or Shift+volume keys stop changing it.";
+        preview = eventSound "audio-volume-change" "Feedback at the new level when strata's own sound level changes: at once for a press of the Shift+volume keys, about five a second while one is held, and once more after the last press. The Sounds slider plays it once, after the drag.";
         # The volume keys' script calls strata-core only with this on
         # (#422; keymap.nix).
-        volume = eventSound "audio-volume-change" "Feedback when the volume keys change the output's volume, so you hear the new level: at once for a press, about five a second while a key is held, and once more after the last press. On the default output, so the mute key is heard when it unmutes. Not for the mic or brightness keys, nor for `preview`, which is strata's own level.";
+        volume = eventSound "audio-volume-change" "Feedback when the volume keys change the output's volume, so you hear the new level: at once for a press, about five a second while a key is held, and once more after the last press. The overlay's volume slider plays it once, after the drag. On the default output, so the mute key is heard when it unmutes. Not for the mic or brightness keys, nor for `preview`, which is strata's own level.";
         agentDone = eventSound "complete" "A hosted agent's turn that ran at least `longTurn` finished while you were not in its agent window (or behind the lock). In focus mode, only the focused project's agents.";
         agentFailed = eventSound "dialog-error" "As `agentDone`, for a turn that failed (an error, or the agent exited mid-turn). Not for one a usage limit ended: that one toasts.";
       };

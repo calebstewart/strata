@@ -234,11 +234,12 @@ pub enum Event {
     /// The battery warnings: notification sounds, named ([`Settings::named`]).
     BatteryLow,
     BatteryCritical,
-    /// The sound level changed (#425): one sound at the new level, shortly
-    /// after the last change (feedback; [`super::level`]).
+    /// The sound level changed (#425): a sound at the new level, at each
+    /// key press or once after a drag (feedback; [`super::level`]).
     Preview,
-    /// The volume keys changed the system volume (#422): a sound at each
-    /// press, a held key's kept apart (feedback; [`super::volume`]).
+    /// The system volume changed (#422): a sound at each press of the
+    /// volume keys, a held key's kept apart, or once after a drag of the
+    /// overlay's slider (feedback; [`super::volume`]).
     Volume,
     /// A hosted agent's long turn ended well, or failed, while the user was
     /// elsewhere (#421; [`turn`]).
