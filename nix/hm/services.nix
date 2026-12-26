@@ -8,6 +8,10 @@
 }:
 let
   cfg = config.programs.strata;
+  # The keys just pressed (#495) come from strata's binds in the Lua config
+  # (hyprland.nix): without it, the picker offers no Keys chip.
+  keysSent =
+    cfg.hyprland.enable && (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua";
   theme = import ../theme.nix { inherit lib; };
 
   # The shell config with this home's palette, scale and fonts baked into
@@ -195,14 +199,24 @@ let
         # gpu-screen-recorder through the ScreenCast portal, whose picker
         # is strata's share picker below.
         recordings = {
-          inherit (cfg.recordings) audio dir maxMinutes;
+          inherit (cfg.recordings)
+            audio
+            dir
+            maxMinutes
+            showKeys
+            ;
           # Only strata's share picker can ask what to record.
           enable = cfg.sharePicker.enable;
           recorder = lib.getExe pkgs.gpu-screen-recorder;
         };
         # The screen-share picker (crates/strata-core/src/share.rs): a
         # region to share is drawn with slurp.
-        share.slurp = lib.getExe pkgs.slurp;
+        share = {
+          slurp = lib.getExe pkgs.slurp;
+          # Where an app's pick starts its Keys chip (#495).
+          inherit (cfg.sharePicker) showKeys;
+          offerKeys = keysSent;
+        };
         # Capture in use (crates/strata-core/src/capture): PipeWire's graph
         # is followed with pw-dump --monitor.
         capture.pwDump = lib.getExe' pkgs.pipewire "pw-dump";

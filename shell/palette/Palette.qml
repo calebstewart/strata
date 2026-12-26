@@ -46,7 +46,10 @@
 // again" (xdph's restore token), and closing any other way cancels the
 // share (`share.cancel`). `share.closed` closes it when the share went away.
 // A screen recording's pick (#434, `recording: true`) is the same list,
-// asking what to record, with no "don't ask again". "Record the screen…"
+// asking what to record, with no "don't ask again". Both can offer the Keys
+// chip (#495, `keys` in the event): show strata's binds pressed while it
+// runs (crates/strata-core/src/keys.rs). Tab flips it in a recording's,
+// Ctrl+S in either. "Record the screen…"
 // (`recording.start`) starts one, and "Stop recording" stops it
 // (entries.js, `recording`).
 //
@@ -362,9 +365,11 @@ PanelWindow {
     property var sending: null
     // The share being picked (`share.pick`): { id, offer, app }. While
     // set, the list is what can be shared, and closing without a choice
-    // cancels the share. `shareRemember`: "don't ask again".
+    // cancels the share. `shareRemember`: "don't ask again". `shareKeys`:
+    // the Keys chip (#495), offered when `sharing.keys` is.
     property var sharing: null
     property bool shareRemember: false
+    property bool shareKeys: false
     // The app chooser being answered (an `appChooser` portal dialog):
     // { id, body }. While set, the list is the apps, and closing without
     // a choice answers cancelled. `chooseAlways`: "Always use this".
@@ -2997,8 +3002,9 @@ PanelWindow {
         // A recording's pick (#434): what to record, and nothing to
         // remember (strata-core gives it no restore token).
         const recording = params.recording === true;
-        sharing = { id: params.id, offer: params, app: recording ? "" : app, recording: recording };
+        sharing = { id: params.id, offer: params, app: recording ? "" : app, recording: recording, keys: Share.keysOffered(params) };
         shareRemember = !recording && params.allowToken === true;
+        shareKeys = params.keys === true;
         show();
         // strata-core cancels the share if no shell says it is showing it.
         StrataState.call("share.shown", { id: params.id }, err => {
@@ -3021,10 +3027,11 @@ PanelWindow {
     function chooseShare(target) {
         const id = sharing.id;
         const remember = shareRemember;
+        const keys = sharing.keys && shareKeys;
         // Chosen: closing is no cancel. A region is drawn once it closes.
         sharing = null;
         close();
-        StrataState.call("share.choose", Object.assign({ id: id, remember: remember }, target), err => {
+        StrataState.call("share.choose", Object.assign({ id: id, remember: remember, keys: keys }, target), err => {
             if (err)
                 console.warn("strata: share not chosen:", err.message);
         });
@@ -4096,9 +4103,14 @@ PanelWindow {
                                 return;
                         } else if (root.filing && root.fileKey(event)) {
                             // The file chooser's own keys (fileKey).
+                        } else if (root.sharing && ctrl && event.key === Qt.Key_S) {
+                            if (root.sharing.keys)
+                                root.shareKeys = !root.shareKeys;
                         } else if (root.sharing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             if (!root.sharing.recording)
                                 root.shareRemember = !root.shareRemember;
+                            else if (root.sharing.keys)
+                                root.shareKeys = !root.shareKeys;
                         } else if (root.choosing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             if (Chooser.alwaysLabel(root.choosing.body) !== "")
                                 root.chooseAlways = !root.chooseAlways;
@@ -4808,8 +4820,8 @@ PanelWindow {
                 }
             }
 
-            // Sharing the screen: "don't ask again"; opening a file:
-            // "always use this". And the keys.
+            // Sharing the screen: "don't ask again" and the Keys chip
+            // (#495); opening a file: "always use this". And the keys.
             Item {
                 id: footer
 
@@ -4852,7 +4864,7 @@ PanelWindow {
                 Text {
                     anchors.left: rememberBox.right
                     anchors.leftMargin: Theme.spaceS
-                    anchors.right: shareKeys.left
+                    anchors.right: keysChip.visible ? keysChip.left : shareKeys.left
                     anchors.rightMargin: Theme.spaceM
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
@@ -4863,6 +4875,43 @@ PanelWindow {
                     font: Theme.body
                 }
 
+                // The Keys chip (#495): the accent while on, an outline off.
+                // First in a recording's footer, which has nothing to
+                // remember; else before the keys.
+                Rectangle {
+                    id: keysChip
+
+                    readonly property bool on: root.shareKeys
+
+                    visible: !root.choosing && !!root.sharing?.keys
+                    // Over the footer's own MouseArea: a click on the chip
+                    // flips it, not "don't ask again".
+                    z: 1
+                    x: rememberBox.visible ? shareKeys.x - Theme.spaceM - width : Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: keysText.implicitWidth + 2 * Theme.spaceM
+                    height: keysText.implicitHeight + Theme.spaceXs * 2
+                    radius: height / 2
+                    color: on ? Qt.alpha(Theme.accent, 0.18) : "transparent"
+                    border.width: Theme.hairline
+                    border.color: on ? Qt.alpha(Theme.accent, 0.45) : Theme.subtle
+
+                    Text {
+                        id: keysText
+
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: "⌨ " + Share.keysLabel(keysChip.on)
+                        color: keysChip.on ? Theme.accent : Theme.text3
+                        font: Theme.hint
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: root.shareKeys = !root.shareKeys
+                    }
+                }
+
                 Text {
                     id: shareKeys
 
@@ -4870,7 +4919,7 @@ PanelWindow {
                     anchors.rightMargin: Theme.spaceL + Theme.spaceXs
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: root.choosing ? "Tab toggle  -  Enter open  -  Esc cancel" : root.sharing?.recording ? "Enter record  -  Esc cancel" : "Tab toggle  -  Enter share  -  Esc cancel"
+                    text: root.choosing ? "Tab toggle  -  Enter open  -  Esc cancel" : Share.footerKeys(!!root.sharing?.recording, !!root.sharing?.keys)
                     color: Theme.text3
                     font: Theme.hint
                 }

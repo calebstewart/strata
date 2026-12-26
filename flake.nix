@@ -466,6 +466,11 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          keys-osd = import ./nix/tests/keys-osd.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Focus mode in the overlay's Notifications box, offscreen.
           overlay-focus = import ./nix/tests/overlay-focus.nix {
             inherit pkgs;

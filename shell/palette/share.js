@@ -137,3 +137,22 @@ function preselected(list, query) {
 function rememberLabel(app) {
     return "Let " + (app || "this app") + " share this again without asking";
 }
+
+// The Keys chip (#495): whether this pick offers it (strata-core sends
+// `keys`, where it starts, only with the keys service), and its words.
+function keysOffered(offer) {
+    return typeof offer?.keys === "boolean";
+}
+
+function keysLabel(on) {
+    return on ? "Keys shown" : "Keys hidden";
+}
+
+// The footer's keys. A recording's pick has nothing to remember, so Tab
+// is the Keys chip's there; an app's keeps Tab for "don't ask again" and
+// gives the chip Ctrl+S (which works in both).
+function footerKeys(recording, keys) {
+    if (recording)
+        return (keys ? "Tab keys  -  " : "") + "Enter record  -  Esc cancel";
+    return "Tab toggle  -  " + (keys ? "Ctrl+S keys  -  " : "") + "Enter share  -  Esc cancel";
+}

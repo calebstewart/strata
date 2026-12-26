@@ -1007,6 +1007,20 @@ in
           256 MiB left.
         '';
       };
+
+      showKeys = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        example = false;
+        description = ''
+          Whether a recording's pick starts with its Keys chip on: while the
+          recording runs, each of strata's binds pressed (one with Super,
+          Alt or Ctrl, never plain typing) shows for a moment in a corner
+          of what is recorded. Tab in the pick flips it for that recording.
+          Never for a window, whose capture has no room for it, and never
+          on the lock screen. Lua config only.
+        '';
+      };
     };
 
     # Clipboard history (crates/strata-core/src/clipboard): the palette's

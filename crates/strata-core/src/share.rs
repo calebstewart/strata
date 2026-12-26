@@ -46,6 +46,13 @@
 //! failed; a cancelled pick drops its answer. It can end its pick too
 //! ([`Shares::cancel_recording`]), when the recording is stopped first.
 //!
+//! The picker's Keys chip (#495) asks to show the keys pressed while the
+//! share runs. The event says where it starts (`keys`: the recording's or
+//! the share's default, null when nothing shows keys); `share.choose`
+//! answers with `keys`. A screen, a project or a region chosen with it on
+//! goes to the keys service (crate::keys), placed there; a window never
+//! does, since the pill is not in a window's capture.
+//!
 //! xdph does not say which app asks, so an app's share asked for in the
 //! moment between the recorder starting and asking is taken for the
 //! recording's: the palette asks what to record, and the app gets what is
@@ -359,6 +366,19 @@ pub struct Shares {
     regions: Arc<dyn Regions>,
     inner: Mutex<Inner>,
     listener: Mutex<Option<PickListener>>,
+    keys: Mutex<Option<KeysHook>>,
+}
+
+/// Told where a pick chose to show the keys (crate::keys::Place), and
+/// whether it is a recording's.
+pub type KeysSink = Arc<dyn Fn(Value, bool) + Send + Sync>;
+
+/// The keys service, with where the picker's Keys chip starts.
+#[derive(Clone)]
+struct KeysHook {
+    sink: KeysSink,
+    recording: bool,
+    share: bool,
 }
 
 #[derive(Default)]
@@ -392,6 +412,7 @@ impl Shares {
             regions,
             inner: Mutex::new(Inner::default()),
             listener: Mutex::new(None),
+            keys: Mutex::new(None),
         })
     }
 
@@ -560,6 +581,8 @@ impl Shares {
                 "id": id,
                 "recording": recording,
                 "allowToken": request.allow_token && !recording,
+                // Where the Keys chip starts; null: no chip.
+                "keys": self.keys_hook().map(|k| if recording { k.recording } else { k.share }),
                 "requester": focused.map(|(class, _)| json!({ "class": class })),
                 "screens": screens,
                 "projects": project_rows,
@@ -651,6 +674,7 @@ impl Shares {
         id: u64,
         target: Option<Target>,
         remember: bool,
+        keys: bool,
     ) -> Result<(), RpcError> {
         // A recording's pick never gives a restore token: the next
         // recording asks again.
@@ -658,7 +682,7 @@ impl Shares {
         match target {
             Some(target) => {
                 let answer = self.answer_for(id, Some(&target))?;
-                self.picked(id, &target);
+                self.picked(id, &target, keys);
                 let _ = answer.send(Some(selection(&target, remember)));
             }
             None => {
@@ -668,7 +692,7 @@ impl Shares {
                     tokio::time::sleep(PALETTE_FADE).await;
                     let line = match shares.regions.draw().await {
                         Ok(Some(region)) => shares.region_offered(id, &region).then(|| {
-                            shares.picked(id, &region);
+                            shares.picked(id, &region, keys);
                             selection(&region, remember)
                         }),
                         Ok(None) => None,
@@ -682,6 +706,21 @@ impl Shares {
             }
         }
         Ok(())
+    }
+
+    /// Offers the Keys chip from now on, starting on as `recording` says
+    /// for a recording's pick and `share` for an app's, and tells `sink`
+    /// where a pick chose to show them.
+    pub fn on_keys(&self, sink: KeysSink, recording: bool, share: bool) {
+        *self.keys.lock().unwrap_or_else(|e| e.into_inner()) = Some(KeysHook {
+            sink,
+            recording,
+            share,
+        });
+    }
+
+    fn keys_hook(&self) -> Option<KeysHook> {
+        self.keys.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Tells `listener` of each choice from now on (crate::capture names
@@ -722,16 +761,42 @@ impl Shares {
             .is_some_and(|p| p.id == id && p.recording.is_some())
     }
 
+    /// Where `target` of pick `id` shows the keys (crate::keys::Place):
+    /// nowhere for a window, whose capture has no pill.
+    fn keys_place(p: &Pending, target: &Target) -> Option<Value> {
+        match target {
+            Target::Screen(name) => Some(json!({ "screen": name })),
+            Target::Window(_) => None,
+            Target::Workspace(ws) => {
+                let (_, project) = p.workspace_projects.iter().find(|(w, _)| w == ws)?;
+                Some(json!({ "project": project }))
+            }
+            Target::Region {
+                output,
+                x,
+                y,
+                width,
+                height,
+            } => Some(json!({
+                "screen": output, "x": x, "y": y, "width": width, "height": height,
+            })),
+        }
+    }
+
     /// Tells the listener what pick `id` chose, or the recorder for a
-    /// recording's.
-    fn picked(&self, id: u64, target: &Target) {
-        let (described, recording) = {
+    /// recording's; with `keys`, the keys service where to show them.
+    fn picked(&self, id: u64, target: &Target, keys: bool) {
+        let (described, recording, place) = {
             let mut inner = self.inner();
             let Some(p) = inner.pending.as_mut().filter(|p| p.id == id) else {
                 return;
             };
-            (Self::describe(p, target), p.recording.take())
+            let place = Self::keys_place(p, target).filter(|_| keys);
+            (Self::describe(p, target), p.recording.take(), place)
         };
+        if let (Some(place), Some(hook)) = (place, self.keys_hook()) {
+            (hook.sink)(place, recording.is_some());
+        }
         let Some((what, requester)) = described else {
             return;
         };
@@ -821,6 +886,9 @@ struct ChooseParams {
     region: bool,
     #[serde(default)]
     remember: bool,
+    /// The Keys chip (#495): show the keys pressed while it runs.
+    #[serde(default)]
+    keys: bool,
 }
 
 impl ChooseParams {
@@ -878,7 +946,7 @@ pub fn register(registry: &mut Registry, service: Arc<Shares>, desktop: Arc<dyn 
         let s = s.clone();
         async move {
             let target = p.target()?;
-            s.choose(p.id, target, p.remember)?;
+            s.choose(p.id, target, p.remember, p.keys)?;
             Ok::<Value, RpcError>(Value::Null)
         }
     });

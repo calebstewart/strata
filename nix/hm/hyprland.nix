@@ -150,12 +150,44 @@ let
   };
 
   luaCombo = bind: lib.concatStringsSep " + " (bind.mods ++ [ bind.key ]);
+  # The keys just pressed (#495, crates/strata-core/src/keys.rs): a bind
+  # with Super, Alt or Ctrl first sends Hyprland's `event` dispatcher, which
+  # Hyprland writes to its event socket as
+  # `custom>>strata-key>>ALT+SHIFT+H>>move-column-left`, and strata-core
+  # shows it while a recording or share asked for the keys. Plain typing
+  # never reaches a bind; a bind with no such modifier (the volume and
+  # media keys, Shift with them) sends nothing. Nor does an `autoConsuming`
+  # one, whose callback's own result decides whether the key is consumed.
+  chordMods = [
+    "SUPER"
+    "MOD4"
+    "WIN"
+    "LOGO"
+    "ALT"
+    "MOD1"
+    "CTRL"
+    "CONTROL"
+  ];
+  showsKeys =
+    bind:
+    lib.any (m: lib.elem (lib.toUpper m) chordMods) bind.mods && !(lib.elem "autoConsuming" bind.flags);
+  keyEvent =
+    bind:
+    "strata-key>>${lib.concatStringsSep "+" (map lib.toUpper bind.mods ++ [ bind.key ])}>>${bind.name}";
+  luaDispatcher =
+    bind:
+    if showsKeys bind then
+      # A bind's `lua` may be a callback itself: it is run, so what it
+      # returns (`{ pass_event = true }`) still counts; else dispatched.
+      "function() hl.dispatch(hl.dsp.event(${builtins.toJSON (keyEvent bind)})) local d = (${bind.lua}) if type(d) == \"function\" then return d() end return hl.dispatch(d) end"
+    else
+      bind.lua;
   # Each bind is described as `strata:<name>`, so `hyprctl binds` and the
   # GlobalShortcuts approval card (#293) can say which named bind has a key.
   luaBind = bind: {
     _args = [
       (luaCombo bind)
-      (lib.generators.mkLuaInline bind.lua)
+      (lib.generators.mkLuaInline (luaDispatcher bind))
       (lib.generators.mkLuaInline "{ ${
         lib.concatStringsSep ", " (
           map (flag: "${luaOptionNames.${flag}} = true") (lib.unique bind.flags)

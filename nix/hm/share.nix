@@ -37,6 +37,19 @@ in
       '';
     };
 
+    showKeys = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        Whether an app's share pick starts with its Keys chip on, as a
+        recording's does with {option}`programs.strata.recordings.showKeys`:
+        while the share runs, strata's binds pressed show in a corner of
+        what is shared. A share the app was let do again without asking
+        skips the picker, so it never shows the keys.
+      '';
+    };
+
     rememberByDefault = lib.mkOption {
       type = lib.types.bool;
       default = false;
