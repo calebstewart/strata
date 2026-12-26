@@ -64,6 +64,9 @@ const MAX_CALENDARS: usize = 16;
 const COLORS: u32 = 5;
 /// The most events `calendar.lock` sends.
 pub const LOCK_EVENTS: usize = 3;
+/// The most of them that are all-day events, so a day of birthdays and
+/// holidays cannot push the next meeting off the lock screen.
+pub const LOCK_ALL_DAY: usize = 1;
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 pub type Zone = Arc<dyn Fn() -> TimeZone + Send + Sync>;
@@ -424,7 +427,7 @@ impl Calendar {
     /// [`LOCK_EVENTS`] events that have not ended, today's then
     /// tomorrow's, with only what `level` shows: at `Busy`, times and the
     /// calendar's name and no all-day events; at `Titles`, times and the
-    /// title, all-day events first. Never a location, an error or anything
+    /// title, all-day events first (at most [`LOCK_ALL_DAY`] of them). Never a location, an error or anything
     /// else in the part. `Off` sends nothing (it is not registered then).
     pub async fn lock_view(&self, level: LockAgenda) -> Value {
         if level == LockAgenda::Off {
@@ -434,6 +437,7 @@ impl Calendar {
         let (read, found) = self.agenda(&inner);
         let now = (self.parts.clock)();
         let mut events = Vec::new();
+        let mut all_day = 0;
         for (index, day) in found.days.iter().enumerate() {
             let label = if index == 0 { "today" } else { "tomorrow" };
             for item in &day.items {
@@ -444,7 +448,11 @@ impl Calendar {
                 }
                 let mut e = match (item.all_day, item.start, item.end) {
                     (true, _, _) if level == LockAgenda::Busy => continue,
-                    (true, _, _) => json!({ "day": label, "allDay": true }),
+                    (true, _, _) if all_day >= LOCK_ALL_DAY => continue,
+                    (true, _, _) => {
+                        all_day += 1;
+                        json!({ "day": label, "allDay": true })
+                    }
                     (false, Some(start), Some(end)) => {
                         let ended = if end > start { end <= now } else { start < now };
                         if ended {

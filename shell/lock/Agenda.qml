@@ -33,6 +33,21 @@ Singleton {
 
     readonly property var events: source.events
 
+    // The machine resumed (shell.qml's `wakes`, through each LockAgenda).
+    // Qt's timers stand still through a suspend, so what was shown came
+    // before it: a "tomorrow" that is now today. Drop it and ask again at
+    // once. Each screen's surface reports the same wake; only the first
+    // counts.
+    function resumed(wakes: int): void {
+        if (wakes === source.wakes)
+            return;
+        source.wakes = wakes;
+        source.events = [];
+        // The poller triggers on start: it polls, or connects first.
+        if (active)
+            poller.restart();
+    }
+
     QtObject {
         id: source
 
@@ -41,6 +56,8 @@ Singleton {
         // one unanswered drops the events.
         property int pending: -1
         property int nextId: 1
+        // The last wake resumed() acted on.
+        property int wakes: 0
 
         function handle(line) {
             let msg;
@@ -98,6 +115,8 @@ Singleton {
     // Connects (and reconnects) while active, and polls once connected.
     // The rows follow the clock in between (LockAgenda.qml).
     Timer {
+        id: poller
+
         interval: 30000
         repeat: true
         running: root.active

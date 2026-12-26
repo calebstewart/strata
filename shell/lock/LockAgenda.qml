@@ -13,6 +13,11 @@ Column {
     // From LockSurface: its minute clock, so ended events drop and the time
     // left counts down between polls.
     property date now: new Date()
+    // From LockSurface: how many resumes shell.qml has seen. A new one
+    // makes Agenda drop what it had and ask again.
+    property int wakes: 0
+
+    onWakesChanged: Agenda.resumed(wakes)
 
     readonly property real rowHeight: Math.round(Theme.bodySize * 1.9)
     readonly property var rows: AgendaRows.rows(Agenda.events, now.getTime(), LockConfig.agenda, ms => Qt.formatTime(new Date(ms), Theme.clockFormat))

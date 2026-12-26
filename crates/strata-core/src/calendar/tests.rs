@@ -1011,6 +1011,38 @@ async fn the_titles_lock_view_has_titles_all_day_first_and_no_locations() {
 }
 
 #[tokio::test]
+async fn all_day_events_cannot_push_the_next_meeting_off_the_lock() {
+    let fetcher = Arc::new(FakeFetcher::default());
+    let mut body: String = (0..3)
+        .map(|i| {
+            event(&format!(
+                "UID:d{i}\nSUMMARY:Birthday {i}\nDTSTART;VALUE=DATE:20261224\nDTEND;VALUE=DATE:20261225"
+            ))
+        })
+        .collect();
+    body.push_str(&event(
+        "UID:m\nSUMMARY:Meeting\nDTSTART:20261224T140000Z\nDTEND:20261224T150000Z",
+    ));
+    fetcher
+        .feeds
+        .lock()
+        .unwrap()
+        .insert(URL.into(), Ok(feed(&body)));
+    let r = rig_with(
+        Store::open_in_memory().unwrap(),
+        Arc::new(FakeSecrets::default()),
+        fetcher,
+    );
+    r.service.add(URL).await.unwrap();
+    let events = lock_events(&r.service.lock_view(LockAgenda::Titles).await);
+    let titles: Vec<&str> = events
+        .iter()
+        .map(|e| e["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Birthday 0", "Meeting"]);
+}
+
+#[tokio::test]
 async fn late_in_the_day_the_lock_view_goes_on_to_tomorrow_once_per_event() {
     let r = lock_rig();
     r.service.add(URL).await.unwrap();

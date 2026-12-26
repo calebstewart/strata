@@ -323,7 +323,10 @@ WlSessionLockSurface {
                 y: (1 - Theme.moved(content.entered)) * Theme.spaceM
             }
             source: LockConfig.agenda !== "off" && !LockConfig.safeMode ? "LockAgenda.qml" : ""
-            onLoaded: item.now = Qt.binding(() => clock.date)
+            onLoaded: {
+                item.now = Qt.binding(() => clock.date);
+                item.wakes = Qt.binding(() => surface.wakes);
+            }
         }
 
         // Centred in the space between the date and the footer.

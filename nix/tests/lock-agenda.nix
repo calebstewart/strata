@@ -46,6 +46,8 @@ pkgs.runCommand "strata-lock-agenda-test"
     QtObject {
         property int surfaces: 0
         property var events: []
+        property var woke: []
+        function resumed(wakes) { woke = woke.concat([wakes]); }
     }
     QML
     cat > t/LockConfig.qml <<'QML'

@@ -307,7 +307,7 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 | `lock.gnomeKeyring.lockOnSleep` | `true` | Lock the login keyring before every sleep. The first unlock after a resume needs the password, not a fingerprint. Applies only with `lock.gnomeKeyring.enable` |
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
 | `lock.agenda.enable` | `false` | The next three events at the top right of the lock screen ([calendar](usage.md#calendar)). Anyone at the locked machine can read it |
-| `lock.agenda.show` | `"busy"` | How much the lock screen's agenda shows. `"busy"`: times and the calendar's name, never titles, and no all-day events. `"titles"`: times and titles. strata-core sends the lock only that much |
+| `lock.agenda.show` | `"busy"` | How much the lock screen's agenda shows. `"busy"`: times and the calendar's name, never titles, and no all-day events. `"titles"`: times and titles, with at most one all-day event. strata-core sends the lock only that much |
 | `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Sets Hyprland's `misc:session_lock_xray`: the desktop can show wherever there is no lock surface, e.g. after a lock screen crash |
 | `lock.command` | (read-only) | Locks now. [`session.startLocked`](#session) passes it as Hyprland's `--locked-cmd` to start locked |
 | `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself (see [keep awake](usage.md#lock-and-idle) for the suspend condition) |

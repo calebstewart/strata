@@ -767,7 +767,7 @@ in
             How much of each event the lock screen shows. `busy`: its times
             and its calendar's name and colour (`18:00–20:00 · busy · Family`),
             never its title; all-day events are left out. `titles`: its time,
-            colour and title, all-day events included. Locations never show.
+            colour and title, with at most one all-day event, listed first. Locations never show.
           '';
         };
       };

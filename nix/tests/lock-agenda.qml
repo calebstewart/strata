@@ -121,5 +121,10 @@ Rectangle {
             compare(agenda.rows.length, 1);
             compare(agenda.rows[0].text.indexOf("Dinner"), 0);
         }
+
+        function test_5_a_resume_reaches_agenda() {
+            agenda.wakes = 1;
+            compare(Agenda.woke, [1]);
+        }
     }
 }
