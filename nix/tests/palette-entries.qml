@@ -153,9 +153,9 @@ TestCase {
         compare(list.map(e => e.label), ["Limit charge to 85%"]);
     }
 
-    // Every project can be renamed and set to open with something; only a
-    // closed one with no windows can be forgotten, after a second Enter.
-    // Home is none of these.
+    // Every project can be renamed and set to open with something; an open
+    // one can be closed, at once; only a closed one with no windows can be
+    // forgotten, after a second Enter. Home is none of these.
     function test_project_actions() {
         const list = Entries.projectActions([
             { id: 1, name: "strata", path: "/src/strata", open: true, windows: 2 },
@@ -163,17 +163,38 @@ TestCase {
             { id: 3, name: "parked", path: "/src/parked", open: false, windows: 1 },
             { id: 4, name: "Home", path: "/home/me", open: true, windows: 0, home: true }
         ]);
-        compare(keys(list), ["first-open:/src/strata", "rename:/src/strata", "first-open:/src/gone", "rename:/src/gone", "forget:/src/gone", "first-open:/src/parked", "rename:/src/parked"]);
+        compare(keys(list), ["first-open:/src/strata", "rename:/src/strata", "close:/src/strata", "first-open:/src/gone", "rename:/src/gone", "forget:/src/gone", "first-open:/src/parked", "rename:/src/parked"]);
         // What it opens with (#365), every project but Home.
         compare(list[0].label, "strata opens with…");
         compare(list[0].opensFor.id, 1);
         compare(list[1].label, "Rename strata…");
         compare(list[1].rename.id, 1);
-        compare(list[4].label, "Forget gone");
-        compare(list[4].confirm, true);
-        verify(list[4].confirmHint.indexOf("delete") >= 0);
-        compare(list[4].forget.id, 2);
+        // Closing only hides: no second Enter.
+        compare(list[2].label, "Close strata");
+        compare(list[2].hint, "project.close");
+        compare(list[2].close.id, 1);
+        verify(!list[2].confirm);
+        compare(list[5].label, "Forget gone");
+        compare(list[5].confirm, true);
+        verify(list[5].confirmHint.indexOf("delete") >= 0);
+        compare(list[5].forget.id, 2);
+        // An open project with no windows still holds a slot and a colour.
+        compare(keys(Entries.projectActions([{ id: 5, name: "empty", path: "/src/empty", open: true, windows: 0 }])), ["first-open:/src/empty", "rename:/src/empty", "close:/src/empty"]);
         compare(Entries.projectActions(null), []);
+    }
+
+    // A project row's hint; a closed project says what it still holds,
+    // since closing stops nothing.
+    function test_project_hint() {
+        compare(Entries.projectHint({ id: 1, active: true, open: true, monitor: "DP-1" }, agents), "active");
+        compare(Entries.projectHint({ id: 1, open: true, monitor: "DP-2" }, agents), "on DP-2");
+        compare(Entries.projectHint({ id: 4, home: true, open: true }, agents), "home");
+        compare(Entries.projectHint({ id: 1, open: true, windows: 3 }, agents), "open");
+        // Agents a, b and c are project 1's (c in a terminal); d is its intake.
+        compare(Entries.projectHint({ id: 1, open: false, windows: 4 }, agents), "closed · 4 hidden · 3 agents");
+        compare(Entries.projectHint({ id: 1, open: false, windows: 0 }, [agent("a", "running")]), "closed · 1 agent");
+        compare(Entries.projectHint({ id: 2, open: false, windows: 0 }, agents), "closed");
+        compare(Entries.projectHint({ id: 2, open: false, windows: 1 }, null), "closed · 1 hidden");
     }
 
     // What approving a design asks for (#386): the two settings each
