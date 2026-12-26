@@ -5,6 +5,8 @@
 //! line. `docs/protocol.md` is the reference; this crate is the Rust
 //! spelling of it, shared so the daemon and the CLI cannot drift apart.
 
+pub mod fdstore;
+
 use std::env;
 use std::fmt;
 use std::io::{BufRead, BufReader, Write};
