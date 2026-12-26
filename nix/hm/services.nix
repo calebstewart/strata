@@ -199,6 +199,15 @@ let
           # The Screenshot portal's PickColor (portal/screenshot.rs).
           hyprpicker = lib.getExe pkgs.hyprpicker;
         };
+        # Screen recordings (crates/strata-core/src/recording.rs):
+        # gpu-screen-recorder through the ScreenCast portal, whose picker
+        # is strata's share picker below.
+        recordings = {
+          inherit (cfg.recordings) dir maxMinutes;
+          # Only strata's share picker can ask what to record.
+          enable = cfg.sharePicker.enable;
+          recorder = lib.getExe pkgs.gpu-screen-recorder;
+        };
         # The screen-share picker (crates/strata-core/src/share.rs): a
         # region to share is drawn with slurp.
         share.slurp = lib.getExe pkgs.slurp;

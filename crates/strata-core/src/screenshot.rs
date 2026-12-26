@@ -35,6 +35,15 @@
 //! key, and the picker only the id, never a path, so nothing a client sends
 //! can point these actions at another file.
 //!
+//! Screen recordings (#434, crate::recording) are offered by the same
+//! toast once stopped ([`Screenshots::offer_recording`]), told apart by
+//! their [`Media`]: no preview, their own app name ("Recordings") and save
+//! folder (`recordings.dir`). Copy puts the file on the clipboard as a
+//! `text/uri-list` (what file managers and chat apps paste as an
+//! attachment; next to nothing pastes `video/mp4`), so the temporary file
+//! stays until logout. Send to agent stages it as a `file` attachment: an
+//! agent cannot watch a video, and reads its path.
+//!
 //! A fresh shot plays the `screenshot` feedback sound (#420,
 //! `Notifications::feedback`) and its toast is silent; so is the toast
 //! after Save, which answers a click. The toasts offered again (a send or
@@ -62,12 +71,14 @@ use crate::state::StateHub;
 
 /// The `app` of every screenshot notification.
 const APP: &str = "Screenshots";
+/// The `app` of a recording's.
+const RECORDINGS_APP: &str = "Recordings";
 /// How long `wl-copy` may take to take the image and fork.
 const COPY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the file manager may take to answer `ShowItems`.
 const SHOW_TIMEOUT: Duration = Duration::from_secs(5);
 /// The body of a shot's first toast.
-const TAKEN_BODY: &str = "Not saved: it is kept until you log out.";
+pub const TAKEN_BODY: &str = "Not saved: it is kept until you log out.";
 /// The most names tried for one file (`Screenshot … (2).png`, …).
 const NAME_TRIES: u32 = 100;
 
@@ -95,6 +106,52 @@ impl Target {
     }
 }
 
+/// What a capture is: a still, or a recording (#434).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Media {
+    Screenshot,
+    Recording,
+}
+
+impl Media {
+    /// For people, and the start of its file names.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Screenshot => "Screenshot",
+            Self::Recording => "Recording",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Screenshot => "png",
+            Self::Recording => "mp4",
+        }
+    }
+
+    fn app(self) -> &'static str {
+        match self {
+            Self::Screenshot => APP,
+            Self::Recording => RECORDINGS_APP,
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Screenshot => "camera-photo",
+            Self::Recording => "media-record",
+        }
+    }
+
+    /// The toast's preview: a screenshot is its own.
+    fn image(self, path: &Path) -> Option<String> {
+        match self {
+            Self::Screenshot => image::file_url(path),
+            Self::Recording => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Captured {
     Taken,
@@ -113,6 +170,9 @@ pub trait Tools: Send + Sync {
     /// Puts the PNG at `path` on the clipboard. Done once the clipboard
     /// owns a copy: `path` may go.
     fn copy<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>>;
+    /// Puts the file at `path` on the clipboard as a `text/uri-list`: the
+    /// file itself must stay.
+    fn copy_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>>;
     fn open(&self, path: &Path) -> Result<(), String>;
     fn show_in_folder<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>>;
 }
@@ -128,10 +188,11 @@ pub enum SendTo {
 
 /// Where Send to agent goes: the agent service in the daemon.
 pub trait Agents: Send + Sync {
-    /// Stages the image at `path` and opens the agent window `to` names
-    /// with it attached. Blocking (it reads the file). The error says why,
-    /// for the user (an image too big to stage at all, say).
-    fn send(&self, to: &SendTo, path: &Path) -> Result<(), String>;
+    /// Stages the capture at `path` and opens the agent window `to` names
+    /// with it attached: a screenshot as an image, a recording as a file
+    /// (its path). Blocking (it reads the file). The error says why, for
+    /// the user (an image too big to stage at all, say).
+    fn send(&self, to: &SendTo, path: &Path, media: Media) -> Result<(), String>;
 }
 
 /// What a notification of ours is about.
@@ -142,15 +203,17 @@ enum Shot {
     Taken {
         path: PathBuf,
         project: Option<String>,
+        media: Media,
     },
     /// Its toast's Send to… was chosen: it waits for the picker's choice
     /// (`screenshot.send`) or its cancel. Its notification is closed.
     Picking {
         path: PathBuf,
         project: Option<String>,
+        media: Media,
     },
-    /// Saved to the screenshots folder.
-    Saved { path: PathBuf },
+    /// Saved to the screenshots (or recordings) folder.
+    Saved { path: PathBuf, media: Media },
 }
 
 pub struct Screenshots {
@@ -158,6 +221,8 @@ pub struct Screenshots {
     temp: PathBuf,
     /// `screenshots.dir`.
     save_dir: PathBuf,
+    /// `recordings.dir`, once set ([`Screenshots::set_recordings_dir`]).
+    recordings_dir: std::sync::OnceLock<PathBuf>,
     router: Arc<Notifications>,
     /// For the `screenshot.pick` event.
     hub: Arc<StateHub>,
@@ -184,6 +249,7 @@ impl Screenshots {
         let this = Arc::new(Self {
             temp,
             save_dir,
+            recordings_dir: std::sync::OnceLock::new(),
             router,
             hub,
             tools,
@@ -199,6 +265,49 @@ impl Screenshots {
     pub fn default_temp() -> Option<PathBuf> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty())?;
         Some(PathBuf::from(runtime).join("strata").join("screenshots"))
+    }
+
+    /// Where Save puts a recording (`recordings.dir`); unset,
+    /// `~/Videos/Recordings`.
+    pub fn set_recordings_dir(&self, dir: PathBuf) {
+        let _ = self.recordings_dir.set(dir);
+    }
+
+    fn dir_for(&self, media: Media) -> PathBuf {
+        match media {
+            Media::Screenshot => self.save_dir.clone(),
+            Media::Recording => self
+                .recordings_dir
+                .get()
+                .cloned()
+                .unwrap_or_else(|| recordings_dir(None)),
+        }
+    }
+
+    /// A stopped recording (crate::recording), offered as a screenshot is:
+    /// Send to agent, Send to…, Save, Copy. `project` was focused when it
+    /// started; `summary` says how long it ran, `body` anything to add.
+    pub fn offer_recording(
+        &self,
+        path: PathBuf,
+        project: Option<String>,
+        summary: &str,
+        body: &str,
+    ) {
+        self.offer_with(
+            path,
+            project,
+            Media::Recording,
+            summary,
+            body,
+            true,
+            sound::Hint::Unset,
+        );
+    }
+
+    /// A recording that could not be made, or stopped badly.
+    pub fn fail_recording(&self, summary: &str, body: &str) {
+        self.fail_as(Media::Recording, summary, body);
     }
 
     fn shots(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Shot>> {
@@ -234,7 +343,7 @@ impl Screenshots {
         }
         let _busy = Busy(&self.busy);
         let path = prepare_temp(&self.temp)
-            .and_then(|()| free_name(&self.temp, &stamp()))
+            .and_then(|()| free_name(&self.temp, Media::Screenshot, &stamp()))
             .map_err(|err| format!("{}: {err}", self.temp.display()))?;
         let mut left = Left(Some(path.clone()));
         let captured = self.tools.capture(target, &path).await?;
@@ -251,7 +360,9 @@ impl Screenshots {
 
     async fn capture(&self, target: Target) {
         let project = self.router.current_project();
-        let path = match prepare_temp(&self.temp).and_then(|()| free_name(&self.temp, &stamp())) {
+        let path = match prepare_temp(&self.temp)
+            .and_then(|()| free_name(&self.temp, Media::Screenshot, &stamp()))
+        {
             Ok(path) => path,
             Err(err) => {
                 self.fail(
@@ -267,7 +378,15 @@ impl Screenshots {
                 // The shutter is feedback (#420), apart from the toast: it
                 // sounds in focus mode too, and the toast itself is silent.
                 self.router.feedback(sound::Event::Screenshot);
-                self.offer_silent(path, project, "Screenshot taken", TAKEN_BODY, true);
+                self.offer_with(
+                    path,
+                    project,
+                    Media::Screenshot,
+                    "Screenshot taken",
+                    TAKEN_BODY,
+                    true,
+                    sound::Hint::Silent,
+                );
             }
             Ok(Captured::Taken) => {
                 let _ = std::fs::remove_file(&path);
@@ -289,29 +408,28 @@ impl Screenshots {
         &self,
         path: PathBuf,
         project: Option<String>,
+        media: Media,
         summary: &str,
         body: &str,
         agent: bool,
     ) {
-        self.offer_with(path, project, summary, body, agent, sound::Hint::Unset);
+        self.offer_with(
+            path,
+            project,
+            media,
+            summary,
+            body,
+            agent,
+            sound::Hint::Unset,
+        );
     }
 
-    /// [`Self::offer`] without a sound: the shutter played already.
-    fn offer_silent(
-        &self,
-        path: PathBuf,
-        project: Option<String>,
-        summary: &str,
-        body: &str,
-        agent: bool,
-    ) {
-        self.offer_with(path, project, summary, body, agent, sound::Hint::Silent);
-    }
-
+    #[allow(clippy::too_many_arguments)]
     fn offer_with(
         &self,
         path: PathBuf,
         project: Option<String>,
+        media: Media,
         summary: &str,
         body: &str,
         agent: bool,
@@ -325,18 +443,25 @@ impl Screenshots {
         actions.push(action("save", "Save"));
         actions.push(action("copy", "Copy"));
         let n = Incoming {
-            app: APP.into(),
+            app: media.app().into(),
             summary: summary.into(),
             body: body.into(),
             source: Source::System,
             project: self.router.current_project(),
             actions,
-            image: image::file_url(&path),
-            app_icon: Some("camera-photo".into()),
+            image: media.image(&path),
+            app_icon: Some(media.icon().into()),
             sound,
             ..Incoming::default()
         };
-        self.post(n, Shot::Taken { path, project });
+        self.post(
+            n,
+            Shot::Taken {
+                path,
+                project,
+                media,
+            },
+        );
     }
 
     /// Notifies, and remembers what the notification is about. The map is
@@ -352,9 +477,13 @@ impl Screenshots {
     }
 
     fn fail(&self, summary: &str, body: &str) {
+        self.fail_as(Media::Screenshot, summary, body);
+    }
+
+    fn fail_as(&self, media: Media, summary: &str, body: &str) {
         tracing::warn!("{summary}: {body}");
         let n = Incoming {
-            app: APP.into(),
+            app: media.app().into(),
             summary: summary.into(),
             body: body.into(),
             source: Source::System,
@@ -395,28 +524,62 @@ impl Screenshots {
 
     async fn act(self: Arc<Self>, id: u32, shot: Shot, key: &str) {
         match (shot, key) {
-            (Shot::Taken { path, project }, "copy") => match self.tools.copy(&path).await {
-                Ok(()) => remove(&path),
-                Err(err) => self.offer(path, project, "Screenshot not copied", &kept(&err), true),
-            },
-            (Shot::Taken { path, project }, "save") => {
-                let dir = self.save_dir.clone();
+            (
+                Shot::Taken {
+                    path,
+                    project,
+                    media,
+                },
+                "copy",
+            ) => {
+                let copied = match media {
+                    Media::Screenshot => self.tools.copy(&path).await,
+                    Media::Recording => self.tools.copy_file(&path).await,
+                };
+                match copied {
+                    // The clipboard has the image: nothing stays on disk.
+                    // A recording's names the file, which stays.
+                    Ok(()) if media == Media::Screenshot => remove(&path),
+                    Ok(()) => {}
+                    Err(err) => {
+                        let summary = format!("{} not copied", media.noun());
+                        self.offer(path, project, media, &summary, &kept(&err), true)
+                    }
+                }
+            }
+            (
+                Shot::Taken {
+                    path,
+                    project,
+                    media,
+                },
+                "save",
+            ) => {
+                let dir = self.dir_for(media);
                 let src = path.clone();
-                let saved = tokio::task::spawn_blocking(move || save_to(&src, &dir))
+                let saved = tokio::task::spawn_blocking(move || save_to(&src, &dir, media))
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
                 match saved {
                     Ok(dest) => {
                         remove(&path);
-                        tracing::info!("screenshot saved to {}", dest.display());
-                        self.saved(dest);
+                        tracing::info!("{} saved to {}", media.noun(), dest.display());
+                        self.saved(dest, media);
                     }
                     Err(err) => {
-                        self.offer(path, project, "Screenshot not saved", &kept(&err), true)
+                        let summary = format!("{} not saved", media.noun());
+                        self.offer(path, project, media, &summary, &kept(&err), true)
                     }
                 }
             }
-            (Shot::Taken { path, project }, "agent") => {
+            (
+                Shot::Taken {
+                    path,
+                    project,
+                    media,
+                },
+                "agent",
+            ) => {
                 // The project focused now (the toast was clicked there),
                 // else the one focused when it was taken.
                 let target = self
@@ -426,20 +589,32 @@ impl Screenshots {
                     .and_then(|p| p.parse::<i64>().ok());
                 let Some(target) = target else {
                     let err = "No project is focused.";
-                    self.offer(path, project, "Screenshot not sent", &kept(err), false);
+                    let summary = format!("{} not sent", media.noun());
+                    self.offer(path, project, media, &summary, &kept(err), false);
                     return;
                 };
-                let _ = self.deliver(path, project, SendTo::Project(target)).await;
+                let _ = self
+                    .deliver(path, project, media, SendTo::Project(target))
+                    .await;
             }
-            (Shot::Taken { path, project }, "pick") => self.pick(id, path, project),
-            (Shot::Saved { path }, "open") => {
+            (
+                Shot::Taken {
+                    path,
+                    project,
+                    media,
+                },
+                "pick",
+            ) => self.pick(id, path, project, media),
+            (Shot::Saved { path, media }, "open") => {
                 if let Err(err) = self.tools.open(&path) {
-                    self.fail("Cannot open the screenshot", &err);
+                    let what = media.noun().to_lowercase();
+                    self.fail_as(media, &format!("Cannot open the {what}"), &err);
                 }
             }
-            (Shot::Saved { path }, "folder") => {
+            (Shot::Saved { path, media }, "folder") => {
                 if let Err(err) = self.tools.show_in_folder(&path).await {
-                    self.fail("Cannot show the screenshot's folder", &err);
+                    let what = media.noun().to_lowercase();
+                    self.fail_as(media, &format!("Cannot show the {what}'s folder"), &err);
                 }
             }
             (_, key) => tracing::warn!("screenshot toast: no action {key}"),
@@ -452,12 +627,13 @@ impl Screenshots {
         &self,
         path: PathBuf,
         project: Option<String>,
+        media: Media,
         to: SendTo,
     ) -> Result<(), String> {
         let agents = self.agents.clone();
         let src = path.clone();
         let target = to.clone();
-        let sent = tokio::task::spawn_blocking(move || agents.send(&target, &src))
+        let sent = tokio::task::spawn_blocking(move || agents.send(&target, &src, media))
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
         match sent {
@@ -465,11 +641,12 @@ impl Screenshots {
             // gone once the chip is removed or pruned, and nothing has been
             // sent yet.
             Ok(()) => {
-                tracing::info!("screenshot sent to {to:?}");
+                tracing::info!("{} sent to {to:?}", media.noun());
                 Ok(())
             }
             Err(err) => {
-                self.offer(path, project, "Screenshot not sent", &kept(&err), false);
+                let summary = format!("{} not sent", media.noun());
+                self.offer(path, project, media, &summary, &kept(&err), false);
                 Err(err)
             }
         }
@@ -478,10 +655,10 @@ impl Screenshots {
     /// Send to…: the shot waits under `id` (its toast is closed) for the
     /// picker, which `screenshot.pick` opens. One waiting already is
     /// offered again: the picker now shows this one.
-    fn pick(&self, id: u32, path: PathBuf, project: Option<String>) {
+    fn pick(&self, id: u32, path: PathBuf, project: Option<String>, media: Media) {
         let focused = self.router.current_project().or_else(|| project.clone());
-        let image = image::file_url(&path);
-        let earlier: Vec<(PathBuf, Option<String>)> = {
+        let image = media.image(&path);
+        let earlier: Vec<(PathBuf, Option<String>, Media)> = {
             let mut shots = self.shots();
             let waiting: Vec<u32> = shots
                 .iter()
@@ -491,29 +668,49 @@ impl Screenshots {
             let earlier = waiting
                 .into_iter()
                 .filter_map(|id| match shots.remove(&id) {
-                    Some(Shot::Picking { path, project }) => Some((path, project)),
+                    Some(Shot::Picking {
+                        path,
+                        project,
+                        media,
+                    }) => Some((path, project, media)),
                     _ => None,
                 })
                 .collect();
-            shots.insert(id, Shot::Picking { path, project });
+            shots.insert(
+                id,
+                Shot::Picking {
+                    path,
+                    project,
+                    media,
+                },
+            );
             earlier
         };
-        for (path, project) in earlier {
-            self.offer_again(path, project);
+        for (path, project, media) in earlier {
+            self.offer_again(path, project, media);
         }
         let focused = focused.and_then(|p| p.parse::<i64>().ok());
         self.hub.emit(
             "screenshot.pick",
-            json!({"shot": id, "project": focused, "image": image}),
+            json!({
+                "shot": id,
+                "project": focused,
+                "image": image,
+                "recording": media == Media::Recording,
+            }),
         );
     }
 
     /// The shot waiting under `id` for a pick, taken out.
-    fn picked(&self, id: u32) -> Result<(PathBuf, Option<String>), RpcError> {
+    fn picked(&self, id: u32) -> Result<(PathBuf, Option<String>, Media), RpcError> {
         let mut shots = self.shots();
         match shots.get(&id) {
             Some(Shot::Picking { .. }) => match shots.remove(&id) {
-                Some(Shot::Picking { path, project }) => Ok((path, project)),
+                Some(Shot::Picking {
+                    path,
+                    project,
+                    media,
+                }) => Ok((path, project, media)),
                 _ => unreachable!("checked above"),
             },
             _ => Err(RpcError::not_found(format!(
@@ -524,8 +721,8 @@ impl Screenshots {
 
     /// `screenshot.send`: the picker chose where shot `id` goes.
     pub async fn send(&self, id: u32, to: SendTo) -> Result<(), RpcError> {
-        let (path, project) = self.picked(id)?;
-        self.deliver(path, project, to)
+        let (path, project, media) = self.picked(id)?;
+        self.deliver(path, project, media, to)
             .await
             .map_err(RpcError::invalid_params)
     }
@@ -533,31 +730,35 @@ impl Screenshots {
     /// `screenshot.cancel`: the picker closed without a choice; the toast
     /// is offered again.
     pub fn cancel(&self, id: u32) -> Result<(), RpcError> {
-        let (path, project) = self.picked(id)?;
-        self.offer_again(path, project);
+        let (path, project, media) = self.picked(id)?;
+        self.offer_again(path, project, media);
         Ok(())
     }
 
-    fn offer_again(&self, path: PathBuf, project: Option<String>) {
-        self.offer(path, project, "Screenshot taken", TAKEN_BODY, true);
+    fn offer_again(&self, path: PathBuf, project: Option<String>, media: Media) {
+        let summary = match media {
+            Media::Screenshot => "Screenshot taken",
+            Media::Recording => "Recording stopped",
+        };
+        self.offer(path, project, media, summary, TAKEN_BODY, true);
     }
 
     /// The toast after Save: where it went, with Open and Show in folder.
     /// Silent: it answers the click, and the shutter played already.
-    fn saved(&self, path: PathBuf) {
+    fn saved(&self, path: PathBuf, media: Media) {
         let n = Incoming {
-            app: APP.into(),
-            summary: "Screenshot saved".into(),
+            app: media.app().into(),
+            summary: format!("{} saved", media.noun()),
             body: path.display().to_string(),
             source: Source::System,
             project: self.router.current_project(),
             actions: vec![action("open", "Open"), action("folder", "Show in folder")],
-            image: image::file_url(&path),
-            app_icon: Some("camera-photo".into()),
+            image: media.image(&path),
+            app_icon: Some(media.icon().into()),
             sound: sound::Hint::Silent,
             ..Incoming::default()
         };
-        self.post(n, Shot::Saved { path });
+        self.post(n, Shot::Saved { path, media });
     }
 }
 
@@ -622,20 +823,20 @@ fn remove(path: &Path) {
 }
 
 /// Makes the temporary directory, private to the user.
-fn prepare_temp(dir: &Path) -> io::Result<()> {
+pub fn prepare_temp(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
 /// The capture grimblast left at `path`: a regular, non-empty file (not a
 /// link to one elsewhere).
-fn is_capture(path: &Path) -> bool {
+pub fn is_capture(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.len() > 0)
 }
 
 /// Local time as `2026-12-22 14.02.33`, for file names. SQLite knows the
 /// local zone, so no time crate is needed for this.
-fn stamp() -> String {
+pub fn stamp() -> String {
     rusqlite::Connection::open_in_memory()
         .and_then(|c| {
             c.query_row(
@@ -653,19 +854,21 @@ fn stamp() -> String {
         })
 }
 
-/// `name` for the `n`th try: `Screenshot X.png`, `Screenshot X (2).png`, …
-fn numbered(stamp: &str, n: u32) -> String {
+/// `name` for the `n`th try: `Screenshot X.png`, `Screenshot X (2).png`,
+/// … (`Recording X.mp4` for a recording).
+fn numbered(media: Media, stamp: &str, n: u32) -> String {
+    let (noun, ext) = (media.noun(), media.extension());
     if n == 1 {
-        format!("Screenshot {stamp}.png")
+        format!("{noun} {stamp}.{ext}")
     } else {
-        format!("Screenshot {stamp} ({n}).png")
+        format!("{noun} {stamp} ({n}).{ext}")
     }
 }
 
 /// A name in `dir` (the private temporary one) that nothing has yet.
-fn free_name(dir: &Path, stamp: &str) -> io::Result<PathBuf> {
+pub fn free_name(dir: &Path, media: Media, stamp: &str) -> io::Result<PathBuf> {
     (1..=NAME_TRIES)
-        .map(|n| dir.join(numbered(stamp, n)))
+        .map(|n| dir.join(numbered(media, stamp, n)))
         .find(|p| std::fs::symlink_metadata(p).is_err())
         .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "no free file name"))
 }
@@ -674,18 +877,19 @@ fn free_name(dir: &Path, stamp: &str) -> io::Result<PathBuf> {
 /// numbered one when that is taken: an existing file is never overwritten
 /// (each name is opened with `create_new`). Returns where it went; `src` is
 /// left for the caller to remove.
-fn save_to(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+fn save_to(src: &Path, dir: &Path, media: Media) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Cannot make {}: {e}", dir.display()))?;
+    let prefix = format!("{} ", media.noun());
     let name = src
         .file_stem()
         .and_then(|s| s.to_str())
-        .and_then(|s| s.strip_prefix("Screenshot "))
+        .and_then(|s| s.strip_prefix(prefix.as_str()))
         .map(|s| s.to_owned())
         .unwrap_or_else(stamp);
     let mut input =
         std::fs::File::open(src).map_err(|e| format!("Cannot read {}: {e}", src.display()))?;
     for n in 1..=NAME_TRIES {
-        let dest = dir.join(numbered(&name, n));
+        let dest = dir.join(numbered(media, &name, n));
         let mut out = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -703,15 +907,25 @@ fn save_to(src: &Path, dir: &Path) -> Result<PathBuf, String> {
         return Ok(dest);
     }
     Err(format!(
-        "{} has too many screenshots named {}",
+        "{} has too many {}s named {}",
         dir.display(),
-        numbered(&name, 1)
+        media.noun().to_lowercase(),
+        numbered(media, &name, 1)
     ))
 }
 
 /// `screenshots.dir`: `~/` is the home directory, and unset is
 /// `~/Pictures/Screenshots`.
 pub fn save_dir(configured: Option<&str>) -> PathBuf {
+    home_dir(configured, &["Pictures", "Screenshots"])
+}
+
+/// `recordings.dir`, as `screenshots.dir`: unset is `~/Videos/Recordings`.
+pub fn recordings_dir(configured: Option<&str>) -> PathBuf {
+    home_dir(configured, &["Videos", "Recordings"])
+}
+
+fn home_dir(configured: Option<&str>, default: &[&str]) -> PathBuf {
     let home = || {
         std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -723,7 +937,7 @@ pub fn save_dir(configured: Option<&str>) -> PathBuf {
             Some(rest) => home().join(rest),
             None => PathBuf::from(dir),
         },
-        None => home().join("Pictures").join("Screenshots"),
+        None => default.iter().fold(home(), |dir, part| dir.join(part)),
     }
 }
 
@@ -802,7 +1016,7 @@ fn cancelled(stderr: &[u8]) -> bool {
 }
 
 /// The last line a program printed on stderr, or its exit status.
-fn failure(program: &str, status: std::process::ExitStatus, stderr: &[u8]) -> String {
+pub fn failure(program: &str, status: std::process::ExitStatus, stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let line = text.lines().map(str::trim).rfind(|l| !l.is_empty());
     match line {
@@ -870,6 +1084,27 @@ impl Tools for Programs {
             let status = tokio::time::timeout(COPY_TIMEOUT, child.wait())
                 .await
                 .map_err(|_| "wl-copy did not take the image in time".to_owned())?
+                .map_err(|e| format!("wl-copy: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(failure("wl-copy", status, &[]))
+            }
+        })
+    }
+
+    fn copy_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let uri = format!("{}\r\n", file_uri(path));
+            let mut cmd = self.launched(&[&self.copy, "--type", "text/uri-list", &uri]);
+            cmd.kill_on_drop(true);
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Cannot run wl-copy: {e}"))?;
+            // As `copy`: it forks to serve the clipboard once it has it.
+            let status = tokio::time::timeout(COPY_TIMEOUT, child.wait())
+                .await
+                .map_err(|_| "wl-copy did not take the file in time".to_owned())?
                 .map_err(|e| format!("wl-copy: {e}"))?;
             if status.success() {
                 Ok(())

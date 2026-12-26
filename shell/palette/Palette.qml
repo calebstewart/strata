@@ -45,6 +45,10 @@
 // (`share.shown`); Enter answers `share.choose`, Tab flips "don't ask
 // again" (xdph's restore token), and closing any other way cancels the
 // share (`share.cancel`). `share.closed` closes it when the share went away.
+// A screen recording's pick (#434, `recording: true`) is the same list,
+// asking what to record, with no "don't ask again". "Record the screen…"
+// (`recording.start`) starts one, and "Stop recording" stops it
+// (entries.js, `recording`).
 //
 // The clipboard history (#242) is a mode of its own: `palette clipboard`
 // over IPC (the Mod+V bind) or the "Clipboard history" action opens it on
@@ -1144,6 +1148,9 @@ PanelWindow {
         // Night light (nightLight.set, #252).
         const night = StrataState.connected ? (StrataState.parts.nightLight ?? null) : null;
         for (const e of Entries.nightLight(night, NightLight.afterToggle(night, Date.now(), Theme)))
+            out.push(e);
+        // Screen recording (#434): start one, or stop it.
+        for (const e of Entries.recording(StrataState.connected ? (StrataState.parts.recording ?? null) : null, Date.now()))
             out.push(e);
         // Remote access (#260), once its bridge is installed: set it up or
         // change it, and forget it.
@@ -2865,7 +2872,9 @@ PanelWindow {
         sending = {
             shot: params.shot,
             project: typeof params.project === "number" ? params.project : null,
-            image: params.image ?? ""
+            image: params.image ?? "",
+            // A screen recording (#434): no preview.
+            recording: params.recording === true
         };
         spawning = null;
         renaming = null;
@@ -2964,8 +2973,11 @@ PanelWindow {
             close();
         const cls = params.requester?.class ?? "";
         const app = cls ? (DesktopEntries.heuristicLookup(cls)?.name ?? "") : "";
-        sharing = { id: params.id, offer: params, app: app };
-        shareRemember = params.allowToken === true;
+        // A recording's pick (#434): what to record, and nothing to
+        // remember (strata-core gives it no restore token).
+        const recording = params.recording === true;
+        sharing = { id: params.id, offer: params, app: recording ? "" : app, recording: recording };
+        shareRemember = !recording && params.allowToken === true;
         show();
         // strata-core cancels the share if no shell says it is showing it.
         StrataState.call("share.shown", { id: params.id }, err => {
@@ -3849,7 +3861,7 @@ PanelWindow {
                 Image {
                     id: thumb
 
-                    visible: !!root.sending
+                    visible: !!root.sending && root.sending.image !== ""
                     anchors.left: parent.left
                     anchors.leftMargin: Theme.spaceL
                     anchors.verticalCenter: parent.verticalCenter
@@ -3879,7 +3891,7 @@ PanelWindow {
                         id: shareLabel
 
                         anchors.centerIn: parent
-                        text: root.filing ? Files.chip(root.filing.body, root.filePlaces) : root.choosing ? "OPEN WITH" : "SHARE"
+                        text: root.filing ? Files.chip(root.filing.body, root.filePlaces) : root.choosing ? "OPEN WITH" : root.sharing?.recording ? "RECORD" : "SHARE"
                         color: Theme.background
                         font: Theme.eyebrow
                     }
@@ -3912,7 +3924,7 @@ PanelWindow {
                 Text {
                     id: prompt
                     anchors.left: parent.left
-                    anchors.leftMargin: Theme.spaceL + (root.sending ? thumb.width + Theme.spaceS : root.sharing || root.choosing || root.filing ? shareChip.width + Theme.spaceS : root.searchingHistory ? historyChip.width + Theme.spaceS : 0)
+                    anchors.leftMargin: Theme.spaceL + (root.sending ? (thumb.visible ? thumb.width + Theme.spaceS : 0) : root.sharing || root.choosing || root.filing ? shareChip.width + Theme.spaceS : root.searchingHistory ? historyChip.width + Theme.spaceS : 0)
                     anchors.verticalCenter: parent.verticalCenter
                     // Choosing a file: the folder's crumb, its start cut
                     // off when long.
@@ -3962,7 +3974,7 @@ PanelWindow {
                         textFormat: Text.PlainText
                         visible: (!!root.secretFor || root.wifiNaming || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.secretFor ? Wifi.placeholder(root.secretFor.request, root.secretFor.step) : root.wifiNaming ? "Network name" : root.listingWifi ? "Search networks nearby…" : root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.secretFor ? Wifi.placeholder(root.secretFor.request, root.secretFor.step) : root.wifiNaming ? "Network name" : root.listingWifi ? "Search networks nearby…" : root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? (root.sending.recording ? "Send recording to…" : "Send screenshot to…") : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.recording ? "Choose what to record…" : root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -4026,7 +4038,8 @@ PanelWindow {
                         } else if (root.filing && root.fileKey(event)) {
                             // The file chooser's own keys (fileKey).
                         } else if (root.sharing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
-                            root.shareRemember = !root.shareRemember;
+                            if (!root.sharing.recording)
+                                root.shareRemember = !root.shareRemember;
                         } else if (root.choosing && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                             if (Chooser.alwaysLabel(root.choosing.body) !== "")
                                 root.chooseAlways = !root.chooseAlways;
@@ -4755,6 +4768,8 @@ PanelWindow {
                 Rectangle {
                     id: rememberBox
 
+                    // A recording's pick has nothing to remember.
+                    visible: !root.sharing?.recording
                     x: Theme.spaceL + Theme.spaceXs
                     anchors.verticalCenter: parent.verticalCenter
                     width: Theme.dotSize * 2
@@ -4781,6 +4796,7 @@ PanelWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
+                    visible: rememberBox.visible
                     text: footer.label
                     color: Theme.text2
                     font: Theme.body
@@ -4793,7 +4809,7 @@ PanelWindow {
                     anchors.rightMargin: Theme.spaceL + Theme.spaceXs
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: root.choosing ? "Tab toggle  -  Enter open  -  Esc cancel" : "Tab toggle  -  Enter share  -  Esc cancel"
+                    text: root.choosing ? "Tab toggle  -  Enter open  -  Esc cancel" : root.sharing?.recording ? "Enter record  -  Esc cancel" : "Tab toggle  -  Enter share  -  Esc cancel"
                     color: Theme.text3
                     font: Theme.hint
                 }
@@ -4803,7 +4819,7 @@ PanelWindow {
                     onClicked: {
                         if (root.choosing)
                             root.chooseAlways = !root.chooseAlways;
-                        else
+                        else if (!root.sharing?.recording)
                             root.shareRemember = !root.shareRemember;
                     }
                 }

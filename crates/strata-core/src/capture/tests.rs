@@ -302,7 +302,7 @@ async fn run_publishes_the_part() {
         capture().unwrap(),
         json!({
             "uses": [{"kind": "mic", "app": "Firefox", "class": "firefox", "project": 7,
-                      "device": "Built-in", "muted": false, "target": null}],
+                      "device": "Built-in", "muted": false, "target": null, "recording": null}],
             "sources": {"pipewire": true, "cameras": false},
         })
     );
@@ -321,4 +321,80 @@ async fn follow_state_reads_the_share_count() {
     assert!(matches!(rx.recv().await, Some(Input::Windows)));
     hub.set("notifications", json!({"sharing": false}));
     assert!(matches!(rx.recv().await, Some(Input::Sharing(false))));
+}
+
+// --- strata's own recording (#434) ---------------------------------------------
+
+fn recording(pid: u32) -> Recording {
+    Recording {
+        pid: Some(pid),
+        target: Some(json!({"region": "DP-1"})),
+        started: 1_700_000_000_000,
+    }
+}
+
+#[test]
+fn the_recorders_screencast_is_strata_recording() {
+    let mut inputs = Inputs {
+        pipewire: Some(vec![Found {
+            app_name: Some("gpu-screen-recorder".into()),
+            binary: Some("gpu-screen-recorder".into()),
+            ..found(Kind::Screen, 40, false)
+        }]),
+        ..Default::default()
+    };
+    inputs.take(Input::Sharing(true));
+    assert!(inputs.take(Input::Recording(Some(recording(40)))));
+    let list = uses(&inputs, &[], &chain, &terminals());
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0].app.as_deref(), Some("strata"));
+    assert_eq!(list[0].recording, Some(1_700_000_000_000));
+    assert_eq!(list[0].target, Some(json!({"region": "DP-1"})));
+    assert_eq!(list[0].to_json()["recording"], json!(1_700_000_000_000u64));
+}
+
+#[test]
+fn a_recording_pipewire_does_not_show_is_still_listed_once() {
+    let mut inputs = Inputs::default();
+    inputs.take(Input::Recording(Some(recording(40))));
+    let list = uses(&inputs, &[], &chain, &terminals());
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].app.as_deref(), Some("strata"));
+    // Hyprland counts it too: still one, not an unnamed share beside it.
+    inputs.take(Input::Sharing(true));
+    assert_eq!(uses(&inputs, &[], &chain, &terminals()).len(), 1);
+    // Stopped: gone.
+    inputs.take(Input::Sharing(false));
+    inputs.take(Input::Recording(None));
+    assert_eq!(uses(&inputs, &[], &chain, &terminals()), vec![]);
+}
+
+#[test]
+fn an_apps_share_beside_the_recording_keeps_its_own_target() {
+    let mut inputs = Inputs {
+        pipewire: Some(vec![
+            Found {
+                app_name: Some("Chromium".into()),
+                binary: None,
+                ..found(Kind::Screen, 9, false)
+            },
+            found(Kind::Screen, 40, false),
+        ]),
+        ..Default::default()
+    };
+    inputs.take(Input::Sharing(true));
+    inputs.take(Input::Recording(Some(recording(40))));
+    inputs.take(Input::Picked {
+        target: json!({"screen": "DP-2"}),
+        requester: Some("chromium".into()),
+    });
+    let list = uses(&inputs, &[], &chain, &terminals());
+    assert_eq!(list.len(), 2, "{list:?}");
+    let chromium = list
+        .iter()
+        .find(|u| u.app.as_deref() == Some("Chromium"))
+        .unwrap();
+    assert_eq!(chromium.target, Some(json!({"screen": "DP-2"})));
+    let ours = list.iter().find(|u| u.recording.is_some()).unwrap();
+    assert_eq!(ours.target, Some(json!({"region": "DP-1"})));
 }

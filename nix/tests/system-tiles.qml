@@ -1016,6 +1016,26 @@ Rectangle {
             compare(shareRows().length, 0);
         }
 
+        // strata's own recording (#434) can be stopped from its row.
+        function test_the_recordings_row_has_stop() {
+            block.capture = [
+                { kind: "screen", app: "strata", class: null, project: null, device: null, muted: false, target: { region: "DP-1" }, recording: 1000 },
+                { kind: "screen", app: "Firefox", class: "firefox", project: null, device: null, muted: false, target: null, recording: null }
+            ];
+            const rows = shareRows();
+            compare(rows.length, 2);
+            compare(texts(rows[0], []), ["Stop", "Recording", "strata", "a region of DP-1"]);
+            // Another app's share has none: strata cannot stop it.
+            compare(texts(rows[1], []), ["Screen", "Firefox"]);
+            daemon.calls = [];
+            const stop = find(rows[0], Rectangle, []).filter(r => r.objectName === "stopRecording")[0];
+            verify(stop.width > 0 && stop.height > 0);
+            // The rows sit below the test window's edge: click it directly.
+            find(stop, MouseArea, [])[0].clicked(null);
+            compare(daemon.calls, [["recording.stop", {}]]);
+            block.capture = [];
+        }
+
         function test_no_input_device_drops_the_mic() {
             sys.hasSource = false;
             sys.hasMic = false;

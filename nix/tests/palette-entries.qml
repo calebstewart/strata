@@ -265,4 +265,31 @@ TestCase {
         // One key both ways, so frecency follows the toggle.
         compare(list[0].key, "toggle:night-light");
     }
+
+    // Screen recording (#434): start one, cancel its pick, stop it.
+    function test_recording_starts_cancels_and_stops() {
+        compare(Entries.recording(null, 0), []);
+        compare(Entries.recording({ state: "stopping" }, 0), []);
+        let list = Entries.recording({ state: "idle", started: null }, 0);
+        compare(list.length, 1);
+        compare(list[0].label, "Record the screen…");
+        compare(list[0].powerCall, { method: "recording.start", params: {} });
+        list = Entries.recording({ state: "picking", started: null }, 0);
+        compare(list[0].label, "Cancel the recording");
+        compare(list[0].powerCall.method, "recording.stop");
+        list = Entries.recording({ state: "recording", started: 1000 }, 1000 + 62 * 1000);
+        compare(list[0].label, "Stop recording");
+        compare(list[0].hint, "recording · 1:02");
+        compare(list[0].powerCall, { method: "recording.stop", params: {} });
+        // One key every way, as the toggles have.
+        compare(list[0].key, "toggle:recording");
+    }
+
+    function test_elapsed_reads_as_a_clock() {
+        compare(Entries.elapsedText(0), "0:00");
+        compare(Entries.elapsedText(42 * 1000), "0:42");
+        compare(Entries.elapsedText(725 * 1000), "12:05");
+        compare(Entries.elapsedText(3723 * 1000), "1:02:03");
+        compare(Entries.elapsedText(-5), "0:00");
+    }
 }

@@ -1724,7 +1724,8 @@ Column {
     // Screen shares and cameras in use (#288), one line each: the app, and
     // what is shared (a project with its colour) or which camera. Only
     // there while something is; information only, as strata cannot stop
-    // another app's capture.
+    // another app's capture. Its own screen recording (#434) has Stop
+    // (recording.stop).
     Column {
         id: shareRows
 
@@ -1744,16 +1745,53 @@ Column {
 
                 objectName: "shareRow"
                 width: shareRows.width
-                implicitHeight: shareLine.implicitHeight + 2 * Theme.spaceS
+                implicitHeight: Math.max(shareLine.implicitHeight, stopButton.visible ? stopButton.implicitHeight : 0) + 2 * Theme.spaceS
                 radius: Theme.radiusCard
                 color: Qt.alpha(Theme.surfaceHigh, 0.6)
+
+                Rectangle {
+                    id: stopButton
+
+                    objectName: "stopRecording"
+                    visible: shareRow.modelData.recording === true
+                    anchors {
+                        right: parent.right
+                        rightMargin: Theme.spaceM
+                        verticalCenter: parent.verticalCenter
+                    }
+                    implicitWidth: stopLabel.implicitWidth + 2 * Theme.spaceM
+                    implicitHeight: stopLabel.implicitHeight + Theme.spaceXs
+                    radius: Theme.radiusRow
+                    color: stopArea.pressed || stopArea.containsMouse ? Qt.alpha(Theme.error, 0.25) : "transparent"
+                    border.width: Theme.hairline
+                    border.color: Theme.error
+
+                    Text {
+                        id: stopLabel
+
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: "Stop"
+                        font: Theme.label
+                        color: Theme.error
+                    }
+
+                    MouseArea {
+                        id: stopArea
+
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: block.daemon?.call("recording.stop", {})
+                    }
+                }
 
                 Row {
                     id: shareLine
 
                     anchors {
                         left: parent.left
-                        right: parent.right
+                        right: stopButton.visible ? stopButton.left : parent.right
                         leftMargin: Theme.spaceM
                         rightMargin: Theme.spaceM
                         verticalCenter: parent.verticalCenter

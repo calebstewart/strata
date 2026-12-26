@@ -33,6 +33,23 @@
 //! picked at a time: a second `share.pick` meanwhile is refused. The
 //! command going away (xdph gave up) ends the pick, and the `share.closed`
 //! event closes the palette.
+//!
+//! A screen recording (#434, crate::recording) asks through the same
+//! portal: strata-core starts gpu-screen-recorder, which asks xdph, which
+//! runs the picker. The recorder says so first ([`Shares::expect_recording`]),
+//! so the next pick, while the recorder still waits for it, is the
+//! recording's: the event says `recording: true` (the palette asks what to
+//! record), no restore token is ever given (the next recording asks
+//! again), and the choice goes to the recorder instead of the listener.
+//! The recorder hears when its pick starts (it gives up if that takes too
+//! long: another picker may be xdph's), what was chosen, or why the pick
+//! failed; a cancelled pick drops its answer. It can end its pick too
+//! ([`Shares::cancel_recording`]), when the recording is stopped first.
+//!
+//! xdph does not say which app asks, so an app's share asked for in the
+//! moment between the recorder starting and asking is taken for the
+//! recording's: the palette asks what to record, and the app gets what is
+//! chosen, without a restore token.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -54,6 +71,21 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub const SHOWN_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the palette takes to fade out before slurp draws over it.
 const PALETTE_FADE: Duration = Duration::from_millis(250);
+/// What became of a recording's pick (dropped unsent: cancelled).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecordingPick {
+    /// What was chosen, as [`Shares::on_pick`]'s listener would hear it.
+    Chosen(Value),
+    /// The pick failed (no shell showed it): why, for the user.
+    Failed(String),
+}
+
+/// A recording's pick, as [`Shares::expect_recording`] gives it.
+pub struct ExpectedPick {
+    /// Sent when the pick starts (the picker is offered).
+    pub started: oneshot::Receiver<()>,
+    pub chosen: oneshot::Receiver<RecordingPick>,
+}
 
 /// A monitor xdph offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -307,6 +339,9 @@ struct Pending {
     shown: Option<oneshot::Sender<()>>,
     /// Taken by the answer. A region being drawn has taken it.
     answer: Option<oneshot::Sender<Option<String>>>,
+    /// A recording's pick: told what was chosen instead of the listener.
+    /// Dropped unanswered when the pick is cancelled or goes away.
+    recording: Option<oneshot::Sender<RecordingPick>>,
 }
 
 /// Draws a region, for "A region…".
@@ -330,6 +365,8 @@ pub struct Shares {
 struct Inner {
     next: u64,
     pending: Option<Pending>,
+    /// A recording waiting for its pick.
+    recording: Option<(oneshot::Sender<()>, oneshot::Sender<RecordingPick>)>,
 }
 
 /// Ends the pick `id` if the call goes away before it is answered.
@@ -360,6 +397,37 @@ impl Shares {
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A recording is starting: the next pick, while `chosen` is held, is
+    /// its own. `started` hears when it starts; `chosen` what was chosen,
+    /// or why it failed, and is dropped unanswered if the pick is
+    /// cancelled. One expected already is dropped.
+    pub fn expect_recording(&self) -> ExpectedPick {
+        let (started_tx, started) = oneshot::channel();
+        let (chosen_tx, chosen) = oneshot::channel();
+        self.inner().recording = Some((started_tx, chosen_tx));
+        ExpectedPick { started, chosen }
+    }
+
+    /// The recording stopped before its pick was answered: forgets the
+    /// pick expected, and ends the one offered (the palette closes; xdph
+    /// hears it was cancelled).
+    pub fn cancel_recording(&self) {
+        let answer = {
+            let mut inner = self.inner();
+            inner.recording = None;
+            match inner.pending.as_mut() {
+                Some(p) if p.recording.is_some() => {
+                    p.recording = None;
+                    p.answer.take()
+                }
+                _ => None,
+            }
+        };
+        if let Some(answer) = answer {
+            let _ = answer.send(None);
+        }
     }
 
     /// Drops the pick `id`, if it still waits, and closes the palette's.
@@ -432,6 +500,15 @@ impl Shares {
             }
             inner.next += 1;
             let id = inner.next;
+            // The recorder gone (it failed, or gave up): an app's.
+            let recording = inner
+                .recording
+                .take()
+                .filter(|(_, chosen)| !chosen.is_closed())
+                .map(|(started, chosen)| {
+                    let _ = started.send(());
+                    chosen
+                });
             inner.pending = Some(Pending {
                 id,
                 screens: screens.clone(),
@@ -442,9 +519,18 @@ impl Shares {
                 requester: focused.map(|(class, _)| class.clone()),
                 shown: Some(shown_tx),
                 answer: Some(answer_tx),
+                recording,
             });
             id
         };
+        let recording = self
+            .inner()
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.recording.is_some());
+        // strata asks for its own recording: no app to name, and nothing
+        // to remember.
+        let focused = focused.filter(|_| !recording);
         let _ending = Ending { shares: self, id };
 
         let window_rows: Vec<Value> = windows
@@ -472,7 +558,8 @@ impl Shares {
             "share.pick",
             json!({
                 "id": id,
-                "allowToken": request.allow_token,
+                "recording": recording,
+                "allowToken": request.allow_token && !recording,
                 "requester": focused.map(|(class, _)| json!({ "class": class })),
                 "screens": screens,
                 "projects": project_rows,
@@ -484,7 +571,9 @@ impl Shares {
         tokio::select! {
             shown = tokio::time::timeout(SHOWN_TIMEOUT, shown_rx) => {
                 if !matches!(shown, Ok(Ok(()))) {
-                    return Err(unavailable("the strata shell did not show the share picker"));
+                    let why = "the strata shell did not show the share picker";
+                    self.fail_recording(id, why);
+                    return Err(unavailable(why));
                 }
             }
             () = &mut gone => return Ok(None),
@@ -492,6 +581,21 @@ impl Shares {
         tokio::select! {
             answer = answer_rx => Ok(answer.ok().flatten()),
             () = &mut gone => Ok(None),
+        }
+    }
+
+    /// Tells the recorder its pick `id` failed, if it is a recording's.
+    fn fail_recording(&self, id: u64, why: &str) {
+        let recording = {
+            let mut inner = self.inner();
+            inner
+                .pending
+                .as_mut()
+                .filter(|p| p.id == id)
+                .and_then(|p| p.recording.take())
+        };
+        if let Some(recording) = recording {
+            let _ = recording.send(RecordingPick::Failed(why.into()));
         }
     }
 
@@ -548,6 +652,9 @@ impl Shares {
         target: Option<Target>,
         remember: bool,
     ) -> Result<(), RpcError> {
+        // A recording's pick never gives a restore token: the next
+        // recording asks again.
+        let remember = remember && !self.recording(id);
         match target {
             Some(target) => {
                 let answer = self.answer_for(id, Some(&target))?;
@@ -586,9 +693,7 @@ impl Shares {
     /// What `target` of pick `id` shares, for people: `{"screen": NAME}`,
     /// `{"window": TITLE, "class": CLASS, "project": ID|null}`,
     /// `{"project": ID}` or `{"region": OUTPUT}`; and the requester.
-    fn describe(&self, id: u64, target: &Target) -> Option<(Value, Option<String>)> {
-        let inner = self.inner();
-        let p = inner.pending.as_ref().filter(|p| p.id == id)?;
+    fn describe(p: &Pending, target: &Target) -> Option<(Value, Option<String>)> {
         let what = match target {
             Target::Screen(name) => json!({ "screen": name }),
             Target::Window(handle) => {
@@ -609,14 +714,37 @@ impl Shares {
         Some((what, p.requester.clone()))
     }
 
-    /// Tells the listener what pick `id` chose.
+    /// Whether pick `id` is a recording's.
+    fn recording(&self, id: u64) -> bool {
+        self.inner()
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.id == id && p.recording.is_some())
+    }
+
+    /// Tells the listener what pick `id` chose, or the recorder for a
+    /// recording's.
     fn picked(&self, id: u64, target: &Target) {
+        let (described, recording) = {
+            let mut inner = self.inner();
+            let Some(p) = inner.pending.as_mut().filter(|p| p.id == id) else {
+                return;
+            };
+            (Self::describe(p, target), p.recording.take())
+        };
+        let Some((what, requester)) = described else {
+            return;
+        };
+        if let Some(recording) = recording {
+            let _ = recording.send(RecordingPick::Chosen(what));
+            return;
+        }
         let listener = self
             .listener
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let (Some(listener), Some((what, requester))) = (listener, self.describe(id, target)) {
+        if let Some(listener) = listener {
             listener(what, requester);
         }
     }

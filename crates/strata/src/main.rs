@@ -58,6 +58,13 @@ enum Command {
         #[arg(value_enum)]
         target: ScreenshotTarget,
     },
+    /// Record the screen: the share picker asks what (a screen, a window,
+    /// a project or a region); run it again to stop. Once stopped, a toast
+    /// offers Send to agent, Save and Copy.
+    Record {
+        #[arg(value_enum, default_value = "toggle")]
+        action: RecordAction,
+    },
     /// The screen-share picker xdg-desktop-portal-hyprland runs: offers
     /// its screens, projects, windows and a region in the palette and
     /// prints the choice for it. Not for running by hand.
@@ -242,6 +249,16 @@ enum ProjectCommand {
         #[arg(long)]
         since: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RecordAction {
+    /// Start a recording, or stop the one running.
+    Toggle,
+    /// Start a recording.
+    Start,
+    /// Stop the recording running.
+    Stop,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1169,6 +1186,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 "screenshot.take",
                 json!({ "target": target.as_str() }),
             )?;
+        }
+        Command::Record { action } => {
+            let method = match action {
+                RecordAction::Toggle => "recording.toggle",
+                RecordAction::Start => "recording.start",
+                RecordAction::Stop => "recording.stop",
+            };
+            call(&mut client, method, json!({}))?;
         }
         Command::Scratch(ScratchCommand::Hide) => {
             call(&mut client, "scratch.hide", Value::Null)?;

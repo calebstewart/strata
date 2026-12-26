@@ -9677,6 +9677,17 @@ async fn a_screenshot_opens_the_agent_window_attached() {
         .unwrap_err();
     assert!(err.message.contains("not an image"), "{}", err.message);
 
+    // A screen recording (#434) goes as a file: its path, for the agent.
+    let clip = stage_dir.path().join("Recording 2026-12-26 14.02.11.mp4");
+    std::fs::write(&clip, b"\0\0\0\x20ftypisom\0\0\x02\0isom").unwrap();
+    let reply = service
+        .attach_file_to_window(None, Some(3), clip.to_str().unwrap())
+        .unwrap();
+    assert_eq!(reply["attachments"][0]["kind"], "file");
+    assert_eq!(events.try_recv().unwrap().params, reply);
+    let clip_id = reply["attachments"][0]["id"].as_str().unwrap().to_owned();
+    service.attachments().unwrap().remove(&clip_id).unwrap();
+
     // No such project: nothing stays staged either.
     std::fs::write(&shot, b"\x89PNG\r\n\x1a\nmore").unwrap();
     let err = service

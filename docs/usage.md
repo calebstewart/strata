@@ -306,6 +306,7 @@ The red segment at the far right of the status line lights within a second of an
 - **Muted.** If you mute the microphone (the mic-mute key, or the Mic tile), the segment dims and the label says "(muted)". A mute inside the app (its own mute button) is invisible to strata.
 - **A camera** counts while an app holds it open, through PipeWire or directly.
 - **Who.** An app is named from its window: the window of its process or of the nearest parent with one (Discord's audio runs in a child process). A program run in a terminal is named by its binary.
+- **strata's own [recording](#screen-recordings)** reads `Recording 0:42`, counting up, and its row in the overlay has **Stop**.
 
 What strata cannot see: a camera opened and closed again within a fraction of a second. A share already running when strata-core starts lights the segment only if PipeWire shows an app reading it.
 
@@ -493,6 +494,24 @@ The shot is not put on the clipboard. It goes to a temporary file under `$XDG_RU
 The toast shows even in [focus mode](#notifications). Its buttons show when you hover it. A toast you ignore or dismiss leaves the file until you log out, and while the toast is in the [notification centre](#notifications) its buttons still work there. If something fails (Save cannot write, Copy finds no clipboard, the agent you picked has gone), a toast says why and offers the file again.
 
 `strata screenshot region | screen | window` does the same from a script.
+
+## Screen recordings
+
+**Record the screen…** in the [palette](#palette) records a screen, a window, a project or a region. The [share picker](#sharing-the-screen) asks what, headed RECORD: screens, each project's workspace, the windows under their projects, and **A region…**, drawn with the pointer once the palette has closed. `Esc` cancels, and nothing is recorded. There is no "don't ask again": each recording asks. A window recording follows the window, wherever it goes.
+
+While it records, the red [capture segment](#camera-microphone-and-screen-in-use) says **Recording** and counts up in the peek ("Recording 0:42"), and the overlay's row for it has **Stop**. Toasts wait in the notification centre meanwhile, as they do while you share your screen, so none end up in the video.
+
+**Stop recording** in the palette (or Stop in the overlay) ends it. A toast then offers it as a [screenshot](#screenshots) is offered, without the preview:
+
+- **Send to agent** and **Send to…** attach it as a file. An agent cannot watch a video: it gets the file's path, and can pull frames out of it (with ffmpeg) if it needs to.
+- **Save** moves it to `~/Videos/Recordings` (the [`recordings.dir`](configuration.md#general) option) as `Recording 2026-12-26 14.02.11.mp4`, never overwriting a file.
+- **Copy** puts the file itself on the clipboard: paste it into a file manager or a chat to attach it. The temporary file stays until you log out, since the clipboard only names it.
+
+A recording stops by itself after 30 minutes ([`recordings.maxMinutes`](configuration.md#general)), or when `$XDG_RUNTIME_DIR`, which lives in memory, has less than 256 MiB left; the toast says why. It is video only: no sound. It records with gpu-screen-recorder, on the GPU where it can (VA-API or NVENC) and on the CPU otherwise.
+
+Recording needs strata's share picker (`sharePicker.enable`, on by default): without it, the palette does not offer it. Nothing starts when `$XDG_RUNTIME_DIR` is already nearly full; a toast says so. Save the recordings waiting in toasts (Save moves them out), or log out.
+
+`strata record` starts a recording or stops the one running (`strata record start | stop` do one each), for a bind of your own: there is no default key.
 
 **When an app takes a screenshot** through the portal (a screenshot button in Firefox, Flatpak apps, `Print` in a GNOME app), strata takes it the same way: an area picked with the pointer when the app asks you to choose (click a window for just that window, `Esc` to cancel, and the app is told you cancelled), or the focused monitor or window when it asks for one. The image goes to the app, not to a toast. Like any other shot, its file stays under `$XDG_RUNTIME_DIR` until you log out. An app that picks a colour still gets hyprpicker.
 
@@ -687,6 +706,7 @@ The package installs completions for bash, zsh and fish, so `strata <Tab>` compl
 | `strata window list \| focus \| move-monitor \| to-previous` | Windows and their projects |
 | `strata notifications …` | [Notifications](#notifications) |
 | `strata screenshot region \| screen \| window` | [Screenshots](#screenshots) |
+| `strata record [toggle \| start \| stop]` | [Screen recordings](#screen-recordings) |
 | `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
 | `strata shortcuts list \| remove <app> [<id>]` | [App shortcuts](#app-shortcuts): list them, or take one (or all of an app's) back |
 | `strata sound [level 60 \| +5 \| -5]`, `strata sound mute [on \| off \| toggle]` | strata's own [sound level](#sounds) and mute |

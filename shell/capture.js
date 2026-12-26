@@ -3,7 +3,9 @@
 // and for the overlay's mic tile and share row.
 //
 // A use is {kind: "screen" | "camera" | "mic", app, class, project, device,
-// muted, target} (docs/protocol.md). `app` may be null: nothing named it.
+// muted, target, recording} (docs/protocol.md). `app` may be null: nothing
+// named it. `recording` is set (when it started, Unix ms) on strata's own
+// screen recording (#434), which reads "Recording 0:42".
 .pragma library
 
 // Most revealing first.
@@ -39,10 +41,30 @@ function quiet(list) {
     return list.length > 0 && list.every(u => u.kind === "mic" && u.muted);
 }
 
+// strata's own recording among `list`, or null.
+function recording(list) {
+    return list.find(u => u.kind === "screen" && typeof u.recording === "number") || null;
+}
+
+// How long since `started` (Unix ms) at `now`: "0:42", "1:02:03".
+function elapsed(started, now) {
+    const secs = Math.max(0, Math.floor((now - started) / 1000));
+    const h = Math.floor(secs / 3600), m = Math.floor(secs / 60) % 60, s = secs % 60;
+    const two = n => (n < 10 ? "0" : "") + n;
+    return h > 0 ? h + ":" + two(m) + ":" + two(s) : m + ":" + two(s);
+}
+
 // What the red segment says: `Microphone: Discord`, `Camera, mic: Discord`,
 // `Screen: Firefox · Mic: Discord`, `Microphone (muted): Discord`,
-// `Screen shared`. Kinds held by the same apps share one part.
-function label(list) {
+// `Screen shared`. Kinds held by the same apps share one part. strata's
+// recording comes first, `Recording 0:42` (`Recording` without `now`).
+function label(list, now) {
+    const rec = recording(list);
+    if (rec) {
+        const word = typeof now === "number" ? "Recording " + elapsed(rec.recording, now) : "Recording";
+        const rest = label(list.filter(u => u !== rec));
+        return rest ? word + " · " + rest : word;
+    }
     const kinds = ORDER.filter(k => list.some(u => u.kind === k));
     const words = kinds.length === 1 ? LONG : SHORT;
     const groups = [];
@@ -106,7 +128,8 @@ function target(t, projects) {
 }
 
 // The overlay's share row: one line per screen share or camera in use,
-// {kind ("Screen" or "Camera"), app, detail, project}. The mic has its
+// {kind ("Screen", "Camera" or "Recording"), app, detail, project,
+// recording (strata's own: it can be stopped)}. The mic has its
 // own tile.
 function rows(list, projects) {
     return list.filter(u => u.kind === "screen" || u.kind === "camera").sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)).map(u => {
@@ -114,11 +137,14 @@ function rows(list, projects) {
             text: u.device || "",
             project: null
         };
+        const ours = typeof u.recording === "number";
         return {
-            kind: SHORT[u.kind],
-            app: u.app || "An app",
+            kind: ours ? "Recording" : SHORT[u.kind],
+            app: ours ? "strata" : (u.app || "An app"),
             detail: t.text,
-            project: t.project
+            project: t.project,
+            // strata's own: the overlay offers Stop (recording.stop).
+            recording: ours
         };
     });
 }
