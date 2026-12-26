@@ -151,7 +151,9 @@ impl AgentService {
             "get_snapshot" => {
                 // No fetch: a read the agent may call often should not wait
                 // on the network (spawns and intake fetch).
-                let mut snapshot = self.build_snapshot(project, Path::new(&repo), false).await?;
+                let mut snapshot = self
+                    .build_snapshot(project, Path::new(&repo), false)
+                    .await?;
                 {
                     let inner = self.lock();
                     self.settle_snapshot_locked(&inner, project, &mut snapshot);
