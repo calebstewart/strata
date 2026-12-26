@@ -161,6 +161,13 @@
             configType = "hyprlang";
           };
 
+          # strata's Hyprland layout (#442) under a plain Lua with a stub
+          # `hl`: kinds, boxes, the slot and the layout messages.
+          layout = import ./nix/tests/layout.nix {
+            inherit pkgs;
+            layout = ./nix/hm/layout.lua;
+          };
+
           # A NixOS configuration with a charge limit: the hwdb entry.
           nixos-module = import ./nix/tests/nixos-module.nix {
             inherit pkgs nixpkgs nixosModule;
@@ -412,6 +419,13 @@
 
           # The volume and brightness pill: when it shows and what it
           # draws, offscreen.
+          # The slot badge's count, Hyprland's answers and its fade
+          # (#442), offscreen.
+          slot-badge = import ./nix/tests/slot-badge.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           osd = import ./nix/tests/osd.nix {
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;

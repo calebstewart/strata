@@ -74,12 +74,12 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+A` | `inbox` | [Agent inbox](agents.md#inbox) |
 | `Mod+M` | `system-monitor` | [System monitor](#system-monitor) |
 | `Mod+Shift+A` | `agent-window` | The project's [agent window](agents.md#agent-window): open, focus or close it |
-| `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the column to the left / right |
-| `Mod+J` / `Mod+K` | `focus-down` / `focus-up` | Focus the window below / above in the column |
-| `Mod+Shift+H` / `Mod+Shift+L` | `move-column-left` / `-right` | Move the column |
-| `Mod+Shift+J` / `Mod+Shift+K` | `move-window-down` / `-up` | Move the window within its column |
-| `Mod+[` / `Mod+]` | `consume-window` / `expel-window` | Pull the next column's window in / push this window out to its own column |
-| `Mod+-` / `Mod+=` | `column-narrower` / `column-wider` | Step the column width |
+| `Mod+H` / `Mod+L` | `focus-left` / `focus-right` | Focus the main area / the side column ([layout](#layout)); under `scrolling`, the column to the left / right |
+| `Mod+J` / `Mod+K` | `focus-down` / `focus-up` | The next / previous window in the side column, brought into view if it waits; under `scrolling`, the window below / above in the column |
+| `Mod+Shift+H` / `Mod+Shift+L` | `move-column-left` / `-right` | Swap the focused side window with the main one, and back; under `scrolling`, move the column |
+| `Mod+Shift+J` / `Mod+Shift+K` | `move-window-down` / `-up` | Move the window down / up the side column (or within its column) |
+| `Mod+[` / `Mod+]` | `consume-window` / `expel-window` | `scrolling` only: pull the next column's window in / push this window out to its own column |
+| `Mod+-` / `Mod+=` | `column-narrower` / `column-wider` | The main area's share, by 5%; under `scrolling`, step the column width |
 | `Mod+Q` | `close-window` | Close the window |
 | `Mod+Shift+F` | `fullscreen` | Fullscreen |
 | `Mod+Shift+Space` | `toggle-floating` | Float or tile the window |
@@ -161,6 +161,21 @@ Apps that put an icon in a system tray (Discord, Steam, Slack, nm-applet, Syncth
 - `strata tray list` shows every item, and `strata tray activate discord` clicks one.
 
 To keep an item out of the box, list it in [`programs.strata.tray.hidden`](configuration.md#tray). If another tray (waybar, another bar) is already running when strata-core starts, strata has none until it is restarted after the other one quits; `strata tray list` says so.
+
+## Layout
+
+Under the `strata` layout ([`layout`](configuration.md#general), the default with Hyprland's Lua config), a project's windows are placed by kind:
+
+- The **agent window** alone fills the screen. Once anything opens beside it, it keeps the main area on the left, 60% of the width by default (`layoutOptions.ratio`; `Mod+-` and `Mod+=` change it for the project).
+- **Designs**, **terminals** and **other windows** stack in a column on the right, designs first, then terminals, then the rest. `Mod+Shift+J` and `Mod+Shift+K` reorder it.
+- A project with no agent window gives its first window the main area.
+- **Floating windows**, the scratch terminal among them, are not part of it.
+
+`Mod+H` focuses the main area and `Mod+L` the side column. Past either edge they do what Hyprland does, so they still reach the other monitor. `Mod+J` and `Mod+K` move through the side column. `Mod+Shift+H` (or `L`) swaps the focused side window into the main area, and pressing it again puts the agent window back.
+
+On a small screen, `layoutOptions.sideVisible = 1` shows one side window at a time, at full height. The others wait off-screen, and a badge in the top right corner says how many ("+2"). The badge takes no clicks and fades while the pointer is over it. `Mod+J` and `Mod+K` bring the others in, as does anything that focuses one, such as strata opening a design again. A new window takes the slot, unless the window shown there has focus. A design that opens while you type in a terminal waits, and the badge counts it.
+
+Dragging a border does not resize windows under this layout: Hyprland 0.57 tells a Lua layout nothing about the drag. Use `Mod+-` and `Mod+=`.
 
 ## Status line and overlay
 

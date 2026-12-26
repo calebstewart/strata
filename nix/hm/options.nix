@@ -176,19 +176,57 @@ in
 
     layout = lib.mkOption {
       type = lib.types.enum [
+        "strata"
         "scrolling"
         "zones"
       ];
-      default = "scrolling";
+      default =
+        if (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua" then
+          "strata"
+        else
+          "scrolling";
+      defaultText = lib.literalMD ''
+        `"strata"` with Hyprland's Lua config, else `"scrolling"`
+      '';
       description = ''
         How a project's windows are arranged on this machine.
 
+        - `strata`: by kind (#442). The agent window on the left, and its
+          designs, terminals and other windows in a column beside it
+          ({option}`programs.strata.layoutOptions`). A Lua layout
+          (`nix/hm/layout.lua`), so it needs Hyprland's Lua config.
         - `scrolling`: full-height columns in a horizontal strip
-          (Hyprland's built-in scrolling layout). For small screens.
-        - `zones`: agents, terminal and browser side by side. Until
-          strata-core places windows itself, this is Hyprland's master
+          (Hyprland's built-in scrolling layout).
+        - `zones`: the old name of `strata`. With the hyprlang config,
+          which cannot load a Lua layout, it is still Hyprland's master
           layout.
       '';
+    };
+
+    layoutOptions = {
+      ratio = lib.mkOption {
+        type = lib.types.numbers.between 0.2 0.8;
+        default = 0.6;
+        example = 0.55;
+        description = ''
+          The agent window's share of the width once anything is beside it,
+          under the `strata` layout. `Mod+-` and `Mod+=` change it for one
+          project until Hyprland restarts.
+        '';
+      };
+
+      sideVisible = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 0;
+        example = 1;
+        description = ''
+          How many windows the side column shows at once under the `strata`
+          layout. `0` stacks them all. On a small screen, `1` shows one at
+          full height: the newest, unless the one shown has focus. The rest
+          wait off-screen, `Mod+J` and `Mod+K` bring them in, and a badge
+          in the top right corner says how many there are.
+        '';
+      };
     };
 
     terminal = {

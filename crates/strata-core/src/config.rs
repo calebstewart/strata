@@ -9,8 +9,9 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
-    /// `programs.strata.layout`: "scrolling" or "zones". Reported in the
-    /// state stream; the compositor side of it is in the Hyprland config.
+    /// `programs.strata.layout`: "strata" or "scrolling" ("zones" is read as
+    /// "strata"). Reported in the state stream; the compositor side of it is
+    /// in the Hyprland config (nix/hm/layout.lua).
     pub layout: Layout,
     pub hyprland: HyprlandConfig,
     pub terminal: TerminalConfig,
@@ -661,7 +662,9 @@ pub struct CommsConfig {
 #[serde(rename_all = "lowercase")]
 pub enum Layout {
     Scrolling,
-    Zones,
+    /// strata's own layout (#442), which "zones" was a placeholder for.
+    #[serde(alias = "zones")]
+    Strata,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -905,7 +908,8 @@ mod tests {
                 strata_ipc::Opener::command(vec!["firefox".into()])
             ]
         );
-        assert_eq!(config.layout, Layout::Zones);
+        // "zones" is the old name of strata's layout.
+        assert_eq!(config.layout, Layout::Strata);
         assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Hyprlang);
         assert_eq!(config.terminal.restore_commands, vec!["nvim"]);
         // Unset nested fields keep their defaults.
@@ -959,6 +963,19 @@ mod tests {
         let on: Config = serde_json::from_str(r#"{"weather": {"enable": true}}"#).unwrap();
         assert!(on.weather.enable);
         assert!(serde_json::from_str::<Config>(r#"{"weather": {"units": "kelvin"}}"#).is_err());
+    }
+
+    #[test]
+    fn layout_names() {
+        let strata: Config = serde_json::from_str(r#"{"layout": "strata"}"#).unwrap();
+        assert_eq!(strata.layout, Layout::Strata);
+        // Reported in the state stream by its new name, whichever was read.
+        let zones: Config = serde_json::from_str(r#"{"layout": "zones"}"#).unwrap();
+        assert_eq!(serde_json::to_value(zones.layout).unwrap(), "strata");
+        assert_eq!(
+            serde_json::to_value(Layout::Scrolling).unwrap(),
+            "scrolling"
+        );
     }
 
     #[test]

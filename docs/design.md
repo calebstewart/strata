@@ -51,7 +51,12 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 ## Shell
 
 - **Hyprland handles every split.** Plain Alacritty, one window per shell, with no tmux. The daemon restores each terminal's working directory, plus allow-listed programs and the files they had open. Scrollback and other running programs are lost on reboot, and that is accepted.
-- **Layouts per machine.** `scrolling` (full-height columns) on the laptop. `zones` (agents, terminal and browser side by side) on the desktop; until strata-core places windows itself, this is Hyprland's master layout.
+- **Windows placed by kind (#442).** strata's own layout is a Lua one (`nix/hm/layout.lua`, `hl.layout.register`): the agent window in the main area, and designs, terminals and other windows in a column beside it. Kinds are matched by class and the agent window's title, with a `strata-<kind>` tag from a rule of the user's own winning over both. Per machine: the desk monitor stacks the side column, while a small screen (`layoutOptions.sideVisible = 1`) shows one side window at full height, with a badge counting the rest.
+  - **Rejected:** a C++ plugin, which is built against the exact Hyprland version and breaks on most releases. Moving windows after they map, so they visibly jump. Three equal columns, awkward even on a large monitor. Tagging windows with title rules, which in Hyprland 0.57.2 did not tag the agent window even through `initial_title`.
+  - **Hidden side windows wait off-screen**, below the monitor at the slot's size. Of tiled windows in the same box, the one focused last is drawn on top, and `alter_zorder` does not raise a tiled window. A design maps without focus, so stacking could not show it. A focus change brings a hidden window in (`hl.on("window.active")`). A new window takes the slot unless the shown one has focus, so the keys never go to a window you cannot see.
+  - **The badge has no input region**, so it cannot hover. It asks Hyprland for the cursor (`cursorpos` on the request socket) about seven times a second, and only while it shows. It counts the windows far below the monitor in `j/clients`, so it needs no state from the layout.
+  - **Known costs:** dragging a border resizes nothing, because a Lua layout is told nothing about the drag; the ratio is set with keys, per workspace, and lost on a Hyprland restart. The hyprlang config cannot load a Lua layout, so `zones` there is still Hyprland's master layout.
+  - `scrolling` (full-height columns) stays for anyone who prefers it.
 - **No numbered workspaces.** Each project is a named workspace. Closing a project hides its windows on a special workspace instead of killing them, so reopening it is instant.
 - **Project colours are assigned in order** from hues no signal uses (blue, peach, green, flamingo, lavender, then lighter and darker variants of them). A project's colour is freed when it closes. Cyan (unread), mauve (agent needs you), the battery colours and red (capture in use) are reserved, so a project never looks like an alert.
 - **Keys are named binds.** Every key is a `programs.strata.binds.<name>` entry at `mkDefault`, so a host can rebind or drop any one without forking the keymap. The module writes both of home-manager's Hyprland formats. Hyprland 0.57 reads only Lua, so features that need a callback (the space-closing Escape) are Lua-only.
@@ -406,7 +411,6 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 
 - **Chromium integration.** An MV3 extension over native messaging for per-project tab groups, sending a tab from research to a project, and "new project from research". The open risk is that Chromium's tab strip may stay visible, since there is no `userChrome.css`. A prototype comparing an extension-managed window with `--app` windows per tab comes first.
 - **Desktop MCP and CDP for agents.** Agents would read and drive a project's browser views, and research agents would work in the research space without a worktree.
-- **`zones` placing windows itself.** It is Hyprland's master layout until then.
 - **Intake:** `search_history` hits as rows with Resume and Open in the project tab, rather than only as the tool's output.
 
 ## Risks
