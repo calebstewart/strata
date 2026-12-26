@@ -882,6 +882,33 @@ Rectangle {
             compare(find(brief, "briefText").text, "One line.");
         }
 
+        // With its blocks (strata-core's markdown), folded to the first.
+        function test_a_brief_is_markdown() {
+            brief.text = "Goal: **group** by project.\nKnown: a.\n\nWatch: b.";
+            brief.blocks = [
+                { type: "paragraph", markup: "Goal: <b>group</b> by project.<br>Known: a." },
+                { type: "paragraph", markup: "Watch: b." }
+            ];
+            brief.truncated = true;
+            brief.open = false;
+            // Folded: its first line, as typed.
+            compare(find(brief, "briefMarkdown"), null);
+            compare(find(brief, "briefText").text, "Goal: **group** by project.");
+            verify(texts(brief, []).indexOf("… 2 more lines") >= 0, texts(brief, []));
+            compare(find(brief, "briefCut"), null);
+            brief.open = true;
+            const md = find(brief, "briefMarkdown");
+            verify(md !== null);
+            compare(find(brief, "briefText"), null);
+            compare(md.blocks.length, 2);
+            verify(find(brief, "briefCut") !== null);
+            tryVerify(() => md.naturalWidth > 0);
+            verify(brief.width < brief.maxWidth, brief.width);
+            brief.blocks = [];
+            brief.truncated = false;
+            brief.open = false;
+        }
+
         // ---- The tab's menu ----
 
         function test_the_project_tabs_menu_has_close_conversation_and_park() {

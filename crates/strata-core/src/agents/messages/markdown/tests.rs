@@ -685,3 +685,42 @@ fn highlighting_one_reply_is_bounded() {
     let used: usize = out.iter().map(|b| b.kind.size()).sum();
     assert!(used <= MAX_BYTES);
 }
+
+#[test]
+fn a_prompt_keeps_its_line_breaks_and_a_reply_does_not() {
+    let text = "Goal: tidy\nKnown: it is slow\n\nNext.";
+    let prompt = serde_json::to_value(render_prompt(text)).unwrap();
+    assert_eq!(
+        prompt,
+        json!([
+            {"type": "paragraph", "markup": "Goal: tidy<br>Known: it is slow"},
+            {"type": "paragraph", "markup": "Next."}
+        ])
+    );
+    assert_eq!(
+        para(text.split("\n\n").next().unwrap()),
+        "Goal: tidy Known: it is slow"
+    );
+    for b in render_prompt("a\nb\n\n- one\n  two\n\n> q\n> r") {
+        check_block(&b);
+    }
+}
+
+#[test]
+fn a_prompt_is_as_safe_as_a_reply() {
+    let out = serde_json::to_value(render_prompt(
+        "<img src=x onerror=alert(1)> 2 * 3 * 4 and snake_case_name #tag\n![p](https://e.com/p.png)",
+    ))
+    .unwrap();
+    let markup = out[0]["markup"].as_str().unwrap();
+    assert!(
+        markup.starts_with(
+            "&lt;img src=x onerror=alert(1)&gt; 2 * 3 * 4 and snake_case_name #tag<br>"
+        ),
+        "{markup}"
+    );
+    assert!(!markup.contains("<img"), "{markup}");
+    for b in render_prompt("<script>x</script>\n\n[a](javascript:alert(1))") {
+        check_block(&b);
+    }
+}

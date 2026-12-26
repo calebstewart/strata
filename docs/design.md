@@ -398,7 +398,8 @@ strata never answers a terminal agent's prompt, so it never competes with the te
 
 - **The transcript is the source.** The conversation is read from Claude Code's own JSON Lines transcript, for hosted and terminal agents alike, so history survives every restart and nothing is copied into sqlite. Requests, turn results and held messages, which aren't in transcripts, come live from strata-core.
 - **Following is reading what is appended**, from the same byte offset as the history, so nothing falls between them or comes twice.
-- **Markdown is parsed in strata-core** (CommonMark with GitHub's extensions) into blocks that the shell draws. The shell never hands agent text to `RichText` or `MarkdownText`, which read HTML and load images.
+- **Markdown is parsed in strata-core** (CommonMark with GitHub's extensions) into blocks that the shell draws, for replies and for the user's own prompts alike (a prompt's line breaks are kept). The shell never hands agent or user text to `RichText` or `MarkdownText`, which read HTML and load images.
+- **The reply box asks strata-core for code colours** (`code.highlight`) rather than keeping a second grammar, a moment after typing stops and one call at a time, so a key never waits for it. It changes only colours, never the font, so the editor's caret stays on the characters drawn.
 - **Syntax colours are sent as run lengths and role names**, and the shell escapes every character itself, so colouring can never change the text.
 
 ### Untrusted text

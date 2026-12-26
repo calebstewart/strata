@@ -115,6 +115,79 @@ Rectangle {
             }
         }
 
+        // Fenced code: coloured by the highlighter's spans, kept where
+        // the code did not change while typing, and lined up still.
+        function test_fenced_code_is_coloured_by_its_language() {
+            const asked = [];
+            let answer = null;
+            c.highlighter = (blocks, done) => {
+                asked.push(blocks);
+                answer = done;
+            };
+            const code = "fn x() {}";
+            c.text = "Fix:\n```rust\n" + code + "\n```\nafter";
+            // Colours wait for the answer: plain code meanwhile.
+            verify(c.highlighted.some(r => r[1] === "fence" && r[0] === code), JSON.stringify(c.highlighted));
+            tryVerify(() => asked.length === 1, 2000);
+            compare(asked[0], [{lang: "rust", text: code}]);
+            answer(null, {spans: [[[2, "keyword"], [1, ""], [1, "function"], [5, ""]]]});
+            const styles = c.highlighted.map(r => r[1]);
+            verify(styles.indexOf("fence:keyword") >= 0, JSON.stringify(c.highlighted));
+            verify(styles.indexOf("fence:function") >= 0);
+            compare(c.highlighted.find(r => r[1] === "fence:keyword")[0], "fn");
+            // The copy only changes colour: same characters, same places.
+            const [shade, bold, edit] = layers();
+            wait(0);
+            compare(shade.length, edit.length);
+            for (let i = 0; i <= c.text.length; i++) {
+                const want = edit.positionToRectangle(i);
+                const got = shade.positionToRectangle(i);
+                verify(Math.abs(got.x - want.x) < 0.5 && Math.abs(got.y - want.y) < 0.5, "at " + i);
+            }
+            verify(shade.text.indexOf("<i>") < 0, "no italic");
+            // Typing at the end keeps the start's colours until it answers.
+            c.text = "Fix:\n```rust\n" + code + " // more\n```\nafter";
+            compare(c.highlighted.find(r => r[1] === "fence:keyword")[0], "fn");
+            tryVerify(() => asked.length === 2, 2000);
+            // An unknown language is asked once, then plain.
+            answer(null, {spans: [null]});
+            c.text = "```nosuch\nabc\n```";
+            tryVerify(() => asked.length === 3, 2000);
+            answer(null, {spans: [null]});
+            c.text = "```nosuch\nabc\n```\n";
+            wait(300);
+            compare(asked.length, 3);
+            verify(c.highlighted.some(r => r[1] === "fence" && r[0] === "abc"));
+            // Spans that do not fit the code are not used.
+            c.text = "```rust\nlet y = 1;\n```";
+            tryVerify(() => asked.length === 4, 2000);
+            answer(null, {spans: [[[99, "keyword"]]]});
+            verify(!c.highlighted.some(r => r[1].startsWith("fence:")), JSON.stringify(c.highlighted));
+            // More blocks than the cache keeps: once all are coloured, no
+            // more calls.
+            let many = "";
+            for (let i = 0; i < 20; i++)
+                many += "```rust\nlet v" + i + " = 1;\n```\n";
+            answer = null;
+            const before = asked.length;
+            c.text = many;
+            // Sixteen, then the other four.
+            for (let round = 0; round < 2; round++) {
+                tryVerify(() => answer !== null && asked.length === before + 1 + round, 2000);
+                const w = asked[asked.length - 1];
+                const done = answer;
+                answer = null;
+                done(null, {spans: w.map(b => [[b.text.length, ""]])});
+            }
+            compare(asked[before].length, 16);
+            compare(asked[before + 1].length, 4);
+            wait(500);
+            compare(asked.length, before + 2);
+            verify(c.highlighted.filter(r => r[1] === "fence").length === 20, JSON.stringify(c.highlighted.filter(r => r[1] === "fence").length));
+            c.highlighter = null;
+            c.text = "";
+        }
+
         function test_shift_tab_asks_for_the_next_mode() {
             c.text = "half a reply";
             c.forceActiveFocus();
