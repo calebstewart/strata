@@ -259,7 +259,7 @@ programs.strata.gnomeKeyring.enable = true;
 |---|---|---|
 | `gnomeKeyring.enable` | `false` | Turns on `services.gnome.gnome-keyring.enable` (as a default) and adds `gnome-keyring-secrets.service`, a user unit that runs `gnome-keyring-daemon --start --components=secrets` before `graphical-session.target` |
 
-With home-manager as a NixOS module, strata warns when `lock.gnomeKeyring.enable` is on and the system runs no gnome-keyring. Standalone home-manager cannot see the system, so nothing warns there: set the NixOS option yourself, or on another distribution start the secrets component the same way before the session.
+With home-manager as a NixOS module, strata warns when `lock.gnomeKeyring.enable` is on and the system does not set this option, even if it runs gnome-keyring another way. Standalone home-manager cannot see the system, so nothing warns there: set the NixOS option yourself, or on another distribution start the secrets component the same way before the session.
 
 ## Notifications
 

@@ -115,21 +115,23 @@ in
 
     (lib.mkIf (cfg.enable && lockCfg.enable) {
       # pam_gnome_keyring needs the system's daemon, with its secrets
-      # component already up when the first password is typed (#444).
+      # component already up when the first password is typed (#444). Only
+      # strata's NixOS option is known to start it, so anything else warns,
+      # a system that runs gnome-keyring without it included.
       warnings =
         lib.optional
           (
             lockCfg.gnomeKeyring.enable
             && osConfig != null
-            && !(osConfig.services.gnome.gnome-keyring.enable or false)
+            && !(osConfig.programs.strata.gnomeKeyring.enable or false)
           )
           ''
-            programs.strata.lock.gnomeKeyring.enable is on, but the system does
-            not run gnome-keyring, so the lock screen's password cannot unlock
-            the login keyring. Set programs.strata.gnomeKeyring.enable = true
-            in the NixOS configuration (strata's NixOS module): it turns
-            gnome-keyring on and starts its secrets component before the
-            session, without which the first unlock after login is refused.
+            programs.strata.lock.gnomeKeyring.enable is on, but
+            programs.strata.gnomeKeyring.enable is not set in the NixOS
+            configuration (strata's NixOS module). It turns gnome-keyring on
+            and starts its secrets component before the session; without that
+            component the first unlock after login is refused as if the
+            password were wrong.
           '';
 
       systemd.user.services.strata-lock = lib.recursiveUpdate alwaysRestart {
