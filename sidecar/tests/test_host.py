@@ -591,6 +591,20 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["old"] for r in reply["result"]["renamed"]], ["u4", "u3", "u2"])
         self.assertEqual(session.prompts[sent:], ["u4", "u3", "and this\n\n<design-notes/>"])
 
+    async def test_a_move_short_of_the_held_ones_sends_them_again(self) -> None:
+        session, hosted = await self.queue_three()
+        await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u4"})
+        sent, asked = len(session.prompts), len(session.cancelled)
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": "u3", "to": 0})
+        result = reply["result"]
+        self.assertEqual(result["order"], ["u3", "u2", "u4"])
+        # u2 and u3 go again, ahead of u4, which stays held.
+        self.assertEqual(session.cancelled[asked:], ["u3", "u2"])
+        self.assertEqual(session.prompts[sent:], ["u3", "and this\n\n<design-notes/>"])
+        self.assertEqual([r["old"] for r in result["renamed"]], ["u3", "u2"])
+        self.assertEqual(result["uuids"], ["u4"])
+        self.assertEqual(list(hosted.queued)[-1], "u4")
+
     async def test_a_held_message_is_delivered(self) -> None:
         await self.spawn(prompt=None)
         (session,) = self.backend.sessions

@@ -1873,15 +1873,27 @@ FloatingWindow {
     // Moves a queued reply to place `to`, oldest 0 (#389): the agent host
     // sends the replies it passes again, in the new order. Too late (the
     // agent took it, or one it would pass), it stays and says so.
+    // `to` is a place among the rows shown (`queued`), which leave out some
+    // the session still has (one the conversation shows already, one sent
+    // to an idle agent): it goes beside the row it lands next to there.
     function moveQueued(uuid, to) {
         const a = agent;
-        if (!a || handedOff || queuedBusy !== "")
+        if (!a || handedOff || queuedBusy !== "" || !a.live)
+            return;
+        const rows = queued.filter(q => q.uuid !== uuid);
+        const waiting = (a.live.queued ?? []).filter(q => !q.taken && q.uuid !== uuid).map(q => q.uuid);
+        if (rows.length === 0)
+            return;
+        // Before the first row, else after the one above it.
+        const above = to > 0 ? waiting.indexOf(rows[Math.min(to, rows.length) - 1].uuid) : -1;
+        const place = to > 0 ? (above < 0 ? -1 : above + 1) : waiting.indexOf(rows[0].uuid);
+        if (place < 0)
             return;
         queuedBusy = a.id;
         StrataState.call("agent.prompt.move", {
             id: a.id,
             uuid: uuid,
-            to: to
+            to: place
         }, (err, result) => {
             queuedBusy = "";
             if (!(agent && agent.id === a.id))

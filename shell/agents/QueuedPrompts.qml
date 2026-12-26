@@ -127,10 +127,19 @@ FocusScope {
             sent: true
         };
         moveTo(p.uuid, p.to);
+        // The window did not start it (another call was on its way):
+        // nothing comes back to wait for.
+        if (!saving)
+            pending = null;
     }
 
     // The reply `uuid` to place `to` (clamped); `now` for a drop.
     function place(uuid, to, now) {
+        if (pending && !pending.sent && pending.uuid !== uuid) {
+            // Another reply's move waits: it goes first, alone.
+            moveTimer.stop();
+            sendMove();
+        }
         if (!canMove || (pending && pending.sent))
             return;
         const from = prompts.findIndex(q => q.uuid === uuid);
@@ -181,6 +190,11 @@ FocusScope {
     onPromptsChanged: {
         if (pending && !prompts.some(q => q.uuid === pending.uuid))
             pending = null;
+        // Its row is gone with it, and its release with that.
+        if (dragging !== "" && !prompts.some(q => q.uuid === dragging)) {
+            dragging = "";
+            dropAt = -1;
+        }
         if (prompts.length <= maxShown)
             open = false;
         if (current >= prompts.length)
@@ -255,6 +269,11 @@ FocusScope {
     }
 
     function move(delta) {
+        // Focus leaves the reply being moved: its move goes now.
+        if (pending && !pending.sent) {
+            moveTimer.stop();
+            sendMove();
+        }
         const next = current + delta;
         if (next >= ordered.length) {
             leave();

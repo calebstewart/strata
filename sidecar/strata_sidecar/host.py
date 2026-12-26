@@ -589,7 +589,8 @@ class Host:
         from the earlier of the two places on is withdrawn, newest first,
         and sent again in the new order under new uuids. While prompts are
         held (`hold`), those moved are held too, in the new order, and
-        nothing is sent: `release` sends them. Returns `{"moved": true,
+        nothing is sent: `release` sends them (a move short of them sends
+        the ones it moves again, ahead of them). Returns `{"moved": true,
         "order": [...], "renamed": [...], "uuids": [...], "error"?}`:
         `order` the prompts not taken, oldest first, under the uuids they
         had before `renamed`; `uuids` those held. Or `{"moved": false,
@@ -609,10 +610,12 @@ class Host:
             to = min(to, len(waiting) - 1)
             if to == at:
                 return {"moved": True, "order": [e["uuid"] for e in waiting], "renamed": [], "uuids": _held(hosted)}
-            # Held already, the ones moved stay held, to be released.
-            holding = any(e.get("held") for e in waiting)
-            tail = waiting[min(at, to) :]
-            refused = await self._withdraw(hosted, [e for e in tail if not e.get("held")])
+            # Held ones are a tail: one the move reaches stays held, and so
+            # do those moved, to be released. Short of them, the ones
+            # moved go again ahead of them.
+            holding = bool(waiting[max(at, to)].get("held"))
+            sent = [e for e in waiting[min(at, to) :] if not e.get("held")]
+            refused = await self._withdraw(hosted, sent)
             if refused is not None:
                 return {"moved": False, **refused}
             order = [e for e in waiting if e is not waiting[at]]
@@ -622,7 +625,7 @@ class Host:
             if holding:
                 return {**moved, "renamed": [], "uuids": _held(hosted)}
             try:
-                renamed = await self._resend(hosted, order[min(at, to) :])
+                renamed = await self._resend(hosted, [e for e in order if any(e is w for w in sent)])
             except _ResendFailed as failed:
                 return {**moved, "renamed": failed.renamed, "uuids": _held(hosted), "error": failed.message}
             return {**moved, "renamed": renamed, "uuids": _held(hosted)}
