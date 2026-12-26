@@ -327,6 +327,9 @@ Item {
 
         // Where the label may start, from this segment's left edge.
         readonly property real labelLeft: Theme.spaceM - (root.captureCovers === "" ? 0 : x - (root.captureCovers === "battery" ? root.layout.batteryX : root.captureCovers === "agent" ? root.layout.agentX : root.layout.unreadX))
+        // strata's own recording (#434) counts up while the strip shows.
+        readonly property bool recording: Capture.recording(StatusSegments.captureUses) !== null
+        property real now: Date.now()
 
         visible: StatusSegments.capturing
         x: root.layout.captureX
@@ -349,7 +352,15 @@ Item {
             width: Math.min(implicitWidth, captureTab.width - Theme.spaceM - captureTab.labelLeft)
             x: Math.max(captureTab.labelLeft, Math.min(Theme.spaceM, captureTab.width - Theme.spaceM - width))
             color: Theme.error
-            text: Capture.label(StatusSegments.captureUses)
+            text: Capture.label(StatusSegments.captureUses, captureTab.now)
+        }
+
+        Timer {
+            running: captureTab.recording && root.reveal > 0
+            repeat: true
+            triggeredOnStart: true
+            interval: 1000
+            onTriggered: captureTab.now = Date.now()
         }
     }
 

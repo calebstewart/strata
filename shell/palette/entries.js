@@ -200,6 +200,43 @@ function nightLight(part, after) {
         }];
 }
 
+// A clock for how long something ran: "0:42", "12:05", "1:02:03".
+function elapsedText(ms) {
+    const secs = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(secs / 3600), m = Math.floor(secs / 60) % 60, s = secs % 60;
+    const two = n => (n < 10 ? "0" : "") + n;
+    return h > 0 ? h + ":" + two(m) + ":" + two(s) : m + ":" + two(s);
+}
+
+// Screen recording (#434), from strata-core's `recording` part (null
+// without it): "Record the screen…" (the share picker then asks what),
+// "Cancel the recording" while that picker is up, "Stop recording" while
+// one runs. One key whichever way it goes, as the toggles have. `now` is
+// Date.now().
+function recording(part, now) {
+    if (!part || part.state === "stopping")
+        return [];
+    const entry = {
+        kind: "action",
+        key: "toggle:recording",
+        glyph: "●",
+        extra: "record recording video screencast capture screen clip mp4",
+        powerCall: { method: "recording.stop", params: {} }
+    };
+    if (part.state === "recording") {
+        entry.label = "Stop recording";
+        entry.hint = "recording · " + elapsedText(now - (part.started ?? now));
+    } else if (part.state === "picking") {
+        entry.label = "Cancel the recording";
+        entry.hint = "choosing what to record";
+    } else {
+        entry.label = "Record the screen…";
+        entry.hint = "a screen, window, project or region";
+        entry.powerCall = { method: "recording.start", params: {} };
+    }
+    return [entry];
+}
+
 // What approving a design asks for in each project (#386,
 // project.approve): for each follow-up (a pull request, code review), the
 // two settings it does not have of on, off and the default

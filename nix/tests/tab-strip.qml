@@ -89,6 +89,14 @@ Item {
             compare(Capture.label([use("mic", "Discord", { muted: true }), use("mic", "Discord")]), "Microphone: Discord");
             compare(Capture.label([use("mic", "Discord", { muted: true }), use("camera", "Discord")]), "Camera, mic (muted): Discord");
             compare(Capture.label([]), "");
+            // strata's own recording (#434) first, with how long it has run.
+            const rec = use("screen", "strata", { recording: 1000 });
+            compare(Capture.label([rec], 1000 + 42 * 1000), "Recording 0:42");
+            compare(Capture.label([rec]), "Recording");
+            compare(Capture.label([use("mic", "Discord"), rec], 1000 + 3723 * 1000), "Recording 1:02:03 · Microphone: Discord");
+            compare(Capture.rows([rec], [])[0].kind, "Recording");
+            verify(Capture.rows([rec], [])[0].recording);
+            verify(!Capture.rows([use("screen", "Firefox")], [])[0].recording);
         }
 
         function test_captureQuietOnlyForMutedMics() {

@@ -13,6 +13,7 @@ struct Fake {
     capture: StdMutex<Option<Result<Captured, String>>>,
     copy_fails: StdMutex<Option<String>>,
     copied: StdMutex<Vec<Vec<u8>>>,
+    copied_files: StdMutex<Vec<PathBuf>>,
     opened: StdMutex<Vec<PathBuf>>,
     shown: StdMutex<Vec<PathBuf>>,
 }
@@ -49,6 +50,16 @@ impl Tools for Fake {
         })
     }
 
+    fn copy_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Some(err) = self.copy_fails.lock().unwrap().clone() {
+                return Err(err);
+            }
+            self.copied_files.lock().unwrap().push(path.to_owned());
+            Ok(())
+        })
+    }
+
     fn open(&self, path: &Path) -> Result<(), String> {
         self.opened.lock().unwrap().push(path.to_owned());
         Ok(())
@@ -66,10 +77,12 @@ impl Tools for Fake {
 struct FakeAgents {
     refuse: StdMutex<Option<String>>,
     sent: StdMutex<Vec<(SendTo, Vec<u8>)>>,
+    media: StdMutex<Vec<Media>>,
 }
 
 impl Agents for FakeAgents {
-    fn send(&self, to: &SendTo, path: &Path) -> Result<(), String> {
+    fn send(&self, to: &SendTo, path: &Path, media: Media) -> Result<(), String> {
+        self.media.lock().unwrap().push(media);
         if let Some(err) = self.refuse.lock().unwrap().clone() {
             return Err(err);
         }
@@ -405,7 +418,7 @@ async fn send_to_waits_for_the_picker_then_sends_to_the_agent_chosen() {
     assert!(f.history().is_empty());
     assert_eq!(
         picks(&mut events),
-        vec![json!({"shot": n["id"], "project": 1, "image": n["image"]})]
+        vec![json!({"shot": n["id"], "project": 1, "image": n["image"], "recording": false})]
     );
     f.service
         .send(id_of(&n), SendTo::Agent("claude-code:a".into()))
@@ -435,7 +448,7 @@ async fn send_to_is_offered_outside_a_project_and_can_name_one() {
     f.invoke(&n, "pick").await;
     assert_eq!(
         picks(&mut events),
-        vec![json!({"shot": n["id"], "project": null, "image": n["image"]})]
+        vec![json!({"shot": n["id"], "project": null, "image": n["image"], "recording": false})]
     );
     f.service.send(id_of(&n), SendTo::Project(1)).await.unwrap();
     assert_eq!(f.agents.sent.lock().unwrap()[0].0, SendTo::Project(1));
@@ -718,4 +731,95 @@ async fn a_dropped_capture_stops_grimblasts_children() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("grimblast's child outlived the dropped capture");
+}
+
+// --- recordings (#434) ---------------------------------------------------------
+
+impl Fixture {
+    /// A stopped recording at a temporary path, offered.
+    fn offer_recording(&self) -> (PathBuf, Value) {
+        let dir = self._dir.path().join("runtime/strata/recordings");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Recording 2026-12-26 14.02.11.mp4");
+        std::fs::write(&path, b"\0\0\0\x20ftypisom").unwrap();
+        let before = self.history().len();
+        self.service.offer_recording(
+            path.clone(),
+            Some("1".into()),
+            "Recording, 0:42",
+            TAKEN_BODY,
+        );
+        assert_eq!(self.history().len(), before + 1, "a toast");
+        (path, self.newest())
+    }
+}
+
+#[tokio::test]
+async fn a_recording_is_offered_as_a_screenshot_is_without_a_preview() {
+    let f = Fixture::new();
+    f.focus_project(Some(1));
+    let (_path, n) = f.offer_recording();
+    assert_eq!(n["app"], "Recordings");
+    assert_eq!(n["summary"], "Recording, 0:42");
+    assert_eq!(Fixture::action_keys(&n), ["agent", "pick", "save", "copy"]);
+    assert_eq!(n["image"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_recordings_copy_names_the_file_which_stays() {
+    let f = Fixture::new();
+    let (path, n) = f.offer_recording();
+    f.invoke(&n, "copy").await;
+    assert_eq!(*f.tools.copied_files.lock().unwrap(), vec![path.clone()]);
+    assert!(f.tools.copied.lock().unwrap().is_empty());
+    assert!(path.exists());
+}
+
+#[tokio::test]
+async fn a_recording_is_saved_to_the_recordings_folder() {
+    let f = Fixture::new();
+    let videos = f._dir.path().join("Videos/Clips");
+    f.service.set_recordings_dir(videos.clone());
+    let (path, n) = f.offer_recording();
+    f.invoke(&n, "save").await;
+    assert!(!path.exists());
+    assert_eq!(
+        files(&videos),
+        vec![videos.join("Recording 2026-12-26 14.02.11.mp4")]
+    );
+    assert!(files(&f.saves).is_empty());
+    let saved = f.newest();
+    assert_eq!(saved["summary"], "Recording saved");
+    assert_eq!(saved["app"], "Recordings");
+    // Saved again under the same stamp: a number, never an overwrite.
+    let (_, n) = f.offer_recording();
+    f.invoke(&n, "save").await;
+    assert_eq!(files(&videos).len(), 2);
+    assert!(videos
+        .join("Recording 2026-12-26 14.02.11 (2).mp4")
+        .exists());
+}
+
+#[tokio::test]
+async fn a_recording_goes_to_the_agent_as_a_recording() {
+    let f = Fixture::new();
+    f.focus_project(Some(1));
+    let mut events = f.hub.events();
+    let (path, n) = f.offer_recording();
+    f.invoke(&n, "pick").await;
+    assert_eq!(
+        picks(&mut events),
+        vec![json!({"shot": n["id"], "project": 1, "image": null, "recording": true})]
+    );
+    f.service.send(id_of(&n), SendTo::Project(1)).await.unwrap();
+    assert_eq!(*f.agents.media.lock().unwrap(), vec![Media::Recording]);
+    // Sent as its path: the file stays.
+    assert!(path.exists());
+}
+
+#[test]
+fn recordings_dir_defaults_to_videos() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    assert_eq!(recordings_dir(None), home.join("Videos/Recordings"));
+    assert_eq!(recordings_dir(Some("~/Clips")), home.join("Clips"));
 }

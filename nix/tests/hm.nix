@@ -907,6 +907,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .clipboardHistory.maxTotalBytes == 67108864
     and (.clipboardHistory.excludeSources | index("chrome-extension://hdokiejnpimakedhajhdlcegeplioahd/") != null)
     and (.share.slurp | endswith("/bin/slurp"))
+    and (.recordings.recorder | endswith("/bin/gpu-screen-recorder"))
+    and .recordings.dir == "/home/strata/Videos/Recordings"
+    and .recordings.maxMinutes == 30
     and (.capture.pwDump | endswith("/bin/pw-dump"))
     and .polkit == {"enable": true, "maxFailures": 3}
     and .bluetooth == {"enable": true}

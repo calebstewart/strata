@@ -74,6 +74,7 @@ mod polkit;
 mod portal;
 mod power;
 mod project;
+mod recording;
 mod rpc;
 mod screenshot;
 mod secrets;
@@ -334,6 +335,8 @@ async fn run(config: Config) -> Result<(), String> {
                 Arc::new(programs),
                 Arc::new(ScreenshotAgents(agents.clone())),
             );
+            service
+                .set_recordings_dir(screenshot::recordings_dir(config.recordings.dir.as_deref()));
             tokio::spawn(service.clone().run(outcomes));
             Some(service)
         }
@@ -366,6 +369,32 @@ async fn run(config: Config) -> Result<(), String> {
             hypr: hypr.locator().clone(),
         }),
     );
+    // Screen recordings (#434): gpu-screen-recorder through the portal,
+    // whose picker is the share picker above; offered by the screenshot
+    // toast once stopped.
+    let recorder = match (recording::Recorder::default_temp(), screenshots.clone()) {
+        (Some(temp), Some(screenshots)) => {
+            let expect: recording::Expect = {
+                let shares = shares.clone();
+                Arc::new(move || shares.expect_recording())
+            };
+            Some(recording::Recorder::new(
+                temp,
+                std::time::Duration::from_secs(
+                    u64::from(config.recordings.max_minutes.max(1)) * 60,
+                ),
+                hub.clone(),
+                notifications.clone(),
+                Arc::new(recording::Programs {
+                    recorder: config.recordings.recorder.clone(),
+                    hypr: hypr.locator().clone(),
+                }),
+                expect,
+                screenshots,
+            ))
+        }
+        _ => None,
+    };
     let share_hypr = hypr.clone();
     let dialog_hypr = hypr.clone();
     // Capture in use (#288): read once the project service exists, below.
@@ -431,6 +460,12 @@ async fn run(config: Config) -> Result<(), String> {
         tokio::spawn(capture::follow_pipewire(capture_program, tx.clone()));
         tokio::spawn(capture::follow_cameras(tx.clone()));
         tokio::spawn(capture::follow_state(hub.clone(), tx.clone()));
+        if let Some(recorder) = &recorder {
+            let tx = tx.clone();
+            recorder.on_capture(Arc::new(move |r| {
+                let _ = tx.send(capture::Input::Recording(r));
+            }));
+        }
         shares.on_pick(Arc::new(move |target, requester| {
             let _ = tx.send(capture::Input::Picked { target, requester });
         }));
@@ -658,6 +693,9 @@ async fn run(config: Config) -> Result<(), String> {
     agents::rpc::register(&mut registry, agents);
     if let Some(screenshots) = screenshots {
         screenshot::register(&mut registry, screenshots);
+    }
+    if let Some(recorder) = recorder {
+        recording::register(&mut registry, recorder);
     }
     awake::rpc::register(&mut registry, awake.clone());
     timers::rpc::register(&mut registry, timers.clone());
@@ -897,15 +935,23 @@ impl ClipboardSetup {
 struct ScreenshotAgents(Arc<agents::AgentService>);
 
 impl screenshot::Agents for ScreenshotAgents {
-    fn send(&self, to: &screenshot::SendTo, path: &std::path::Path) -> Result<(), String> {
+    fn send(
+        &self,
+        to: &screenshot::SendTo,
+        path: &std::path::Path,
+        media: screenshot::Media,
+    ) -> Result<(), String> {
         let (agent, project) = match to {
             screenshot::SendTo::Agent(id) => (Some(id.as_str()), None),
             screenshot::SendTo::Project(id) => (None, Some(*id)),
         };
-        self.0
-            .attach_to_window(agent, project, &path.to_string_lossy())
-            .map(|_| ())
-            .map_err(|e| e.message)
+        let path = path.to_string_lossy();
+        match media {
+            screenshot::Media::Screenshot => self.0.attach_to_window(agent, project, &path),
+            screenshot::Media::Recording => self.0.attach_file_to_window(agent, project, &path),
+        }
+        .map(|_| ())
+        .map_err(|e| e.message)
     }
 }
 

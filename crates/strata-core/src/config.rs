@@ -51,6 +51,7 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     pub scratch: ScratchConfig,
     pub screenshots: ScreenshotsConfig,
+    pub recordings: RecordingsConfig,
     pub share: ShareConfig,
     pub capture: CaptureConfig,
     pub polkit: PolkitConfig,
@@ -96,6 +97,7 @@ impl Default for Config {
             notifications: NotificationsConfig::default(),
             scratch: ScratchConfig::default(),
             screenshots: ScreenshotsConfig::default(),
+            recordings: RecordingsConfig::default(),
             share: ShareConfig::default(),
             capture: CaptureConfig::default(),
             polkit: PolkitConfig::default(),
@@ -478,6 +480,31 @@ impl Default for ScreenshotsConfig {
             copy: "wl-copy".into(),
             open: "xdg-open".into(),
             hyprpicker: "hyprpicker".into(),
+        }
+    }
+}
+
+/// Screen recordings (crate::recording). Offered, once stopped, by the
+/// screenshot toast, which copies with `screenshots.copy` and opens with
+/// `screenshots.open`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecordingsConfig {
+    /// Where Save puts a recording, made if missing. `~/` is the home
+    /// directory; unset, `~/Videos/Recordings`.
+    pub dir: Option<String>,
+    /// The gpu-screen-recorder that records.
+    pub recorder: String,
+    /// The longest a recording runs before it is stopped for the user.
+    pub max_minutes: u32,
+}
+
+impl Default for RecordingsConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            recorder: "gpu-screen-recorder".into(),
+            max_minutes: 30,
         }
     }
 }
@@ -951,6 +978,7 @@ mod tests {
                 "spend": {"weeklyAlertUsd": 50},
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate", "powerSaver": 15},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
+                "recordings": {"dir": "~/Clips", "recorder": "/bin/gpu-screen-recorder", "maxMinutes": 10},
                 "share": {"slurp": "/bin/slurp"},
                 "capture": {"pwDump": "/bin/pw-dump"},
                 "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]},
@@ -966,6 +994,14 @@ mod tests {
         assert_eq!(config.design.viewer, vec!["/bin/strata-design"]);
         assert_eq!(config.screenshots.dir.as_deref(), Some("/home/u/Shots"));
         assert_eq!(config.share.slurp, "/bin/slurp");
+        assert_eq!(
+            config.recordings,
+            RecordingsConfig {
+                dir: Some("~/Clips".into()),
+                recorder: "/bin/gpu-screen-recorder".into(),
+                max_minutes: 10,
+            }
+        );
         assert_eq!(config.capture.pw_dump, "/bin/pw-dump");
         assert_eq!(config.screenshots.copy, "/bin/wl-copy");
         assert_eq!(config.clipboard_history.max_entries, 20);

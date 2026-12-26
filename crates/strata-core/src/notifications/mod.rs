@@ -884,6 +884,11 @@ impl Notifications {
         self.lock().sound.clone()
     }
 
+    /// Whether a screencast runs (Hyprland's count): toasts are held.
+    pub fn sharing(&self) -> bool {
+        self.lock().screencasts > 0
+    }
+
     /// Plays the feedback sound for something the user just did (#420),
     /// if the sound settings allow it now: the lock and a screencast count
     /// as for notification sounds, focus mode does not ([`sound::feedback`]).

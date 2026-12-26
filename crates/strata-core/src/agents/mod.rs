@@ -1003,6 +1003,29 @@ impl AgentService {
         project: Option<i64>,
         path: &str,
     ) -> Result<Value, RpcError> {
+        self.attach_with(agent, project, path, false)
+    }
+
+    /// [`Self::attach_to_window`] for a screen recording (#434): staged as
+    /// whatever it is, a video as a `file` (its path and size), which the
+    /// agent reads: it cannot watch one.
+    pub fn attach_file_to_window(
+        &self,
+        agent: Option<&str>,
+        project: Option<i64>,
+        path: &str,
+    ) -> Result<Value, RpcError> {
+        self.attach_with(agent, project, path, true)
+    }
+
+    fn attach_with(
+        &self,
+        agent: Option<&str>,
+        project: Option<i64>,
+        path: &str,
+        any_kind: bool,
+    ) -> Result<Value, RpcError> {
+        let what = if any_kind { "a file" } else { "an image" };
         if let Some(id) = agent {
             let mut inner = self.lock();
             let Some(a) = inner.agents.get(id).cloned() else {
@@ -1011,14 +1034,14 @@ impl AgentService {
             let info = self.info(&mut inner, &a);
             if !info.hosted || info.intake {
                 return Err(RpcError::invalid_params(format!(
-                    "{} cannot take an image in strata",
+                    "{} cannot take {what} in strata",
                     info.title
                 )));
             }
         }
         let stage = self.attachments()?;
         let staged = stage.add(path)?;
-        if staged.kind != attachment::Kind::Image {
+        if !any_kind && staged.kind != attachment::Kind::Image {
             let _ = stage.remove(&staged.id);
             return Err(RpcError::invalid_params(format!(
                 "{} is not an image",

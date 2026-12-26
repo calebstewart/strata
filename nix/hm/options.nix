@@ -962,6 +962,35 @@ in
       '';
     };
 
+    # Screen recordings (crates/strata-core/src/recording.rs): the
+    # palette's "Record the screen…", offered by the screenshot toast once
+    # stopped.
+    recordings = {
+      dir = lib.mkOption {
+        type = lib.types.str;
+        default = "${config.home.homeDirectory}/Videos/Recordings";
+        defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/Videos/Recordings"'';
+        example = "~/Videos";
+        description = ''
+          Where a recording's toast Save puts the file. Made if missing; a
+          leading `~/` is the home directory. Save never overwrites a file
+          there: a taken name gets a number. Until saved, a recording is a
+          temporary file under `$XDG_RUNTIME_DIR`, gone at logout.
+        '';
+      };
+
+      maxMinutes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 30;
+        description = ''
+          The longest a recording runs: it is stopped then, and offered, as
+          when the user stops it. It is stopped sooner if the temporary
+          directory (a tmpfs, often a tenth of the memory) has less than
+          256 MiB left.
+        '';
+      };
+    };
+
     # Clipboard history (crates/strata-core/src/clipboard): the palette's
     # Mod+V mode. In memory only, and cleared when the screen locks.
     clipboard = {

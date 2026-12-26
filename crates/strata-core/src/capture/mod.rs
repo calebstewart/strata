@@ -13,6 +13,11 @@
 //!   project.
 //! - The share picker ([`Input::Picked`]): what was chosen, and the app
 //!   that most likely asked.
+//! - strata's own screen recording ([`Input::Recording`], #434): the
+//!   recorder's pid, what it records and since when. gpu-screen-recorder
+//!   has no window (nor has strata-core, its parent), so PipeWire's
+//!   consumer would go unnamed: it is named "strata" and carries the
+//!   recording's start, for the segment's timer.
 //!
 //! An app is named from the window it belongs to: its process, or the
 //! nearest parent with a window (Discord's audio runs in a child of the
@@ -58,6 +63,19 @@ pub enum Input {
     },
     /// Windows may have moved: name the apps again.
     Windows,
+    /// strata's recording, while one runs.
+    Recording(Option<Recording>),
+}
+
+/// strata's own screen recording (crate::recording).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recording {
+    /// gpu-screen-recorder's process.
+    pub pid: Option<u32>,
+    /// What is recorded, as the share picker describes it.
+    pub target: Option<Value>,
+    /// When it started: Unix time in milliseconds.
+    pub started: u64,
 }
 
 /// One capture, named, as the `capture` part lists it.
@@ -74,6 +92,8 @@ pub struct Use {
     pub muted: bool,
     /// What is shared, when the picker knows it (a screen use only).
     pub target: Option<Value>,
+    /// strata's own recording: when it started (Unix milliseconds).
+    pub recording: Option<u64>,
 }
 
 impl Use {
@@ -86,6 +106,7 @@ impl Use {
             "device": self.device,
             "muted": self.muted,
             "target": self.target,
+            "recording": self.recording,
         })
     }
 }
@@ -203,6 +224,24 @@ pub fn name(raw: &Raw, windows: &[WindowInfo], ancestry: &[u32], terminals: &[St
         device: raw.device.clone(),
         muted: raw.muted,
         target: None,
+        recording: None,
+    }
+}
+
+/// The name strata's own captures go by.
+const STRATA: &str = "strata";
+
+/// The recording's use: a screen capture by strata, timed.
+fn recording_use(r: &Recording) -> Use {
+    Use {
+        kind: Kind::Screen,
+        app: Some(STRATA.into()),
+        class: None,
+        project: None,
+        device: None,
+        muted: false,
+        target: r.target.clone(),
+        recording: Some(r.started),
     }
 }
 
@@ -214,6 +253,7 @@ struct Inputs {
     sharing: bool,
     /// The picker's choices since sharing last stopped.
     picks: Vec<(Value, Option<String>)>,
+    recording: Option<Recording>,
 }
 
 impl Inputs {
@@ -251,6 +291,11 @@ impl Inputs {
                 true
             }
             Input::Windows => true,
+            Input::Recording(recording) => {
+                let changed = self.recording != recording;
+                self.recording = recording;
+                changed
+            }
         }
     }
 
@@ -270,9 +315,20 @@ fn uses(
     terminals: &[String],
 ) -> Vec<Use> {
     let mut uses: Vec<Use> = Vec::new();
+    let recorder = inputs.recording.as_ref().and_then(|r| r.pid);
     for raw in inputs.raw() {
         let chain = raw.pid.map(ancestry).unwrap_or_default();
-        let named = name(&raw, windows, &chain, terminals);
+        let ours = recorder.is_some_and(|pid| chain.contains(&pid));
+        let named = match &inputs.recording {
+            Some(r) if ours && raw.kind == Kind::Screen => recording_use(r),
+            _ if ours => Use {
+                app: Some(STRATA.into()),
+                class: None,
+                project: None,
+                ..name(&raw, windows, &chain, terminals)
+            },
+            _ => name(&raw, windows, &chain, terminals),
+        };
         match uses
             .iter_mut()
             .find(|u| u.kind == named.kind && u.app == named.app && u.project == named.project)
@@ -286,6 +342,15 @@ fn uses(
             None => uses.push(named),
         }
     }
+    // Recording, though PipeWire does not show it (yet, or pw-dump is not
+    // running): the recorder knows.
+    if let Some(r) = &inputs.recording {
+        if !uses.iter().any(|u| u.recording.is_some()) {
+            uses.push(recording_use(r));
+        }
+    }
+    // While strata records, a share Hyprland counts but PipeWire does not
+    // name is taken to be the recording.
     let screens = uses.iter().filter(|u| u.kind == Kind::Screen).count();
     if inputs.sharing && screens == 0 {
         // Hyprland says the screen is shared, PipeWire does not say by
@@ -302,14 +367,21 @@ fn uses(
             device: None,
             muted: false,
             target: None,
+            recording: None,
         });
     }
-    // What is shared is known for one share picked once.
-    if let ([(target, _)], 1) = (
-        inputs.picks.as_slice(),
-        screens.max(inputs.sharing as usize),
-    ) {
-        if let Some(screen) = uses.iter_mut().find(|u| u.kind == Kind::Screen) {
+    // What is shared is known for one share picked once. The recording
+    // knows its own, and is not counted.
+    let shares = uses
+        .iter()
+        .filter(|u| u.kind == Kind::Screen && u.recording.is_none())
+        .count();
+    let unseen = inputs.sharing && inputs.recording.is_none();
+    if let ([(target, _)], 1) = (inputs.picks.as_slice(), shares.max(unseen as usize)) {
+        if let Some(screen) = uses
+            .iter_mut()
+            .find(|u| u.kind == Kind::Screen && u.recording.is_none())
+        {
             screen.target = Some(target.clone());
         }
     }
@@ -347,7 +419,7 @@ pub async fn run(
             continue;
         }
         let raw = state.raw();
-        let list = if raw.is_empty() && !state.sharing {
+        let list = if raw.is_empty() && !state.sharing && state.recording.is_none() {
             Vec::new()
         } else {
             let all = windows().await;
