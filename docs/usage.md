@@ -312,6 +312,8 @@ Many chat apps play their own sounds, and strata can't tell when they do. So str
 5. Apps on the built-in list make no sound.
 6. Everything else plays the sound for its urgency. A transient notification (an on-screen display, say) plays none unless it's critical.
 
+KDE apps play their notifications' sounds themselves, so strata turns those off ([`disableKdeSounds`](configuration.md#sounds)) and plays its own for them as for any app. A KDE event that only makes a sound, with no notification, is then silent. To keep KDE's sounds, turn the option off and add the KDE apps you use to `selfSounding`.
+
 If an app you use doubles up (Discord in a browser tab, say), set it to silent with `m` or `strata notifications rule`. If the app's own sound is off and you want strata's, take it off the built-in list ([`selfSounding`](configuration.md#sounds)).
 
 The overlay's **Sounds** slider and `Shift` with the volume keys set how loud strata's sounds are, and mute them, while running; strata keeps the setting across restarts and starts from [`sound.volume`](configuration.md#sounds) until you first change it. It covers only the sounds strata plays. An app on the built-in list plays its own, at its own level: for it to follow the slider, turn the app's own sounds off and take it off the list.

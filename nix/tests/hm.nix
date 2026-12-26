@@ -169,6 +169,13 @@ let
       ];
     }).config;
   soundDconf = soundHm.dconf.settings."org/gnome/desktop/sound".theme-name or null;
+  # KDE apps' own sounds (#423): turned off in kdeglobals by default; with
+  # the option off, only strata's own value is taken back.
+  kdeSoundsOn = hm.config.home.activation.strataKdeSounds.data;
+  kdeSoundsOff =
+    (hm.extendModules {
+      modules = [ { programs.strata.notifications.sound.disableKdeSounds = false; } ];
+    }).config.home.activation.strataKdeSounds.data;
   soundInstalled = builtins.elem soundTheme soundHm.home.packages;
   # A tile or slider listed twice fails evaluation (an assertion, which
   # homeManagerConfiguration throws; the same home without it evaluates).
@@ -669,6 +676,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       || { echo "dconf's sound theme-name is not the sound theme"; exit 1; }
     test ${pkgs.lib.boolToString soundInstalled} = true \
       || { echo "the sound theme package is not installed"; exit 1; }
+    grep -q -- '--group Sounds --key Enable --type bool false' ${pkgs.writeText "kde-on" kdeSoundsOn} \
+      || { echo "KDE apps' own sounds are not turned off"; cat ${pkgs.writeText "kde-on" kdeSoundsOn}; exit 1; }
+    grep -q -- '--group Sounds --key Enable --delete' ${pkgs.writeText "kde-off" kdeSoundsOff} \
+      && ! grep -q -- '--type bool false' ${pkgs.writeText "kde-off" kdeSoundsOff} \
+      || { echo "disableKdeSounds = false still turns KDE sounds off"; cat ${pkgs.writeText "kde-off" kdeSoundsOff}; exit 1; }
     test ${
       builtins.toJSON (hm.config.dconf.settings."org/gnome/desktop/sound".theme-name or null)
     } = freedesktop \
