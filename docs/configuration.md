@@ -383,6 +383,17 @@ Options under `programs.strata.portals`; see [Portals](design.md#portals). They 
 | `enable` | `true` | strata's routing and backend. Off: no `strata-portals.conf`, and `XDG_CURRENT_DESKTOP` is Hyprland's own |
 | `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Settings`, `org.freedesktop.impl.portal.Access`, `org.freedesktop.impl.portal.Notification`, `org.freedesktop.impl.portal.AppChooser` and `org.freedesktop.impl.portal.FileChooser` = `strata`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`; `org.freedesktop.impl.portal.Screenshot` = `strata`; with Hyprland's Lua config, `org.freedesktop.impl.portal.GlobalShortcuts` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
 
+## Electron and Chromium apps
+
+Electron and Chromium apps run under XWayland unless told otherwise, and come out blurry at a fractional scale. strata tells them to use Wayland, in two halves:
+
+| Option | Module | Default | |
+|---|---|---|---|
+| `ozoneWayland.enable` | home-manager | `true` | Sets `ELECTRON_OZONE_PLATFORM_HINT=auto`, which Electron 28 to 37 read (later ones pick Wayland themselves): through Hyprland's `env`, for what Hyprland starts, and in systemd's user environment (`systemd.user.sessionVariables`, as a default), for what strata starts. A value of your own in `systemd.user.sessionVariables` is used for both |
+| `ozoneWayland.enable` | NixOS | `true` | Sets `NIXOS_OZONE_WL=1` (`environment.sessionVariables`, as a default), which nixpkgs' Electron and Chromium wrappers read. Needs strata's NixOS module (`strata.nixosModules.default`) in the system configuration |
+
+Both apply from the next login. A flag for one app (`commandLineArgs`) and the GPU's video drivers stay yours.
+
 ## Polkit
 
 Options under `programs.strata.polkit`; see [Authentication required](usage.md#authentication-required). strata-core registers as the session's polkit authentication agent, so a request for a password (pkexec, a privileged D-Bus action) is strata's card.
