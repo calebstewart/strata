@@ -276,7 +276,7 @@ programs.strata.notifications = {
 | `notifications.sound.critical` | `"dialog-warning"` | For critical ones; `""` for none |
 | `notifications.sound.agent` | `null` | For an agent that needs you; `null` uses `normal`'s |
 | `notifications.sound.volume` | `0.8` | The starting level of strata's sounds, 0 to 1, under the system volume. The overlay's Sounds slider and `Shift`+volume keys change it while running, and strata keeps that instead from then on |
-| `notifications.sound.selfSounding` | Discord (and Vesktop, Equibop, Legcord), Slack, Signal, Telegram, Element, Teams for Linux | Apps that play their own sounds: strata stays quiet for them unless one asks it for a sound. Named as for `mute`. Setting it replaces the list |
+| `notifications.sound.selfSounding` | Discord (and Vesktop, Equibop, Legcord), Slack, Signal, Telegram, Element, Teams for Linux, KTeaTime | Apps that play their own sounds: strata stays quiet for them unless one asks it for a sound. KDE apps need no entry: strata recognises their KNotifications popups. Named as for `mute`. Setting it replaces the list |
 | `notifications.sound.events.screenshot` | `{ enable = true; name = "screen-capture"; }` | The [feedback](usage.md#sounds) sound when a screenshot is taken |
 | `notifications.sound.events.powerPlug` | `{ enable = true; name = "power-plug"; }` | Feedback when power is plugged in. Not when strata starts, nor for a cable changed while the machine slept |
 | `notifications.sound.events.powerUnplug` | `{ enable = true; name = "power-unplug"; }` | Feedback when power is unplugged, as for `powerPlug` |

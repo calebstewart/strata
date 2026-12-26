@@ -171,11 +171,15 @@ in
           "im.riot.Riot"
           "teams-for-linux"
           "com.github.IsmaelMartinez.teams_for_linux"
+          # Its popup comes from its tray icon, without KNotifications'
+          # x-kde-eventId, and the sound from a KNotifications event (#423).
+          "org.kde.kteatime"
         ];
         description = ''
           Apps that play their own notification sounds, so strata stays quiet
           for them unless one asks for a sound (`sound-name`, `sound-file`, or
-          the portal's `default`). Named as for `mute`. Setting this replaces
+          the portal's `default`). KDE apps' KNotifications popups are
+          recognised without it. Named as for `mute`. Setting this replaces
           the list; to add to it, use
           `options.programs.strata.notifications.sound.selfSounding.default ++ [ … ]`.
         '';

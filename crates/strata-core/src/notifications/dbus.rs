@@ -27,7 +27,9 @@
 //! `app_icon`, made safe by [`super::image`] (a file is only stat'ed here;
 //! remote URLs are dropped). A themed `app_icon` name is kept as the app
 //! icon as well. Sounds: `suppress-sound`, `sound-file` and `sound-name`
-//! ([`super::sound`]), and the `sound` capability is advertised.
+//! ([`super::sound`]), and the `sound` capability is advertised. Without
+//! them, KNotifications' `x-kde-eventId` means the app plays its own
+//! ([`super::sound::Hint::Own`]).
 //!
 //! **Markup.** `body-markup` is advertised: bodies may use `<b>`, `<i>`,
 //! `<u>` and `<a href>`. The router never publishes them as sent: it
@@ -392,11 +394,18 @@ fn incoming(
         transient: hint(hints, &["transient"]).is_some_and(as_bool),
         resident: hint(hints, &["resident"]).is_some_and(as_bool),
         desktop_entry: hint(hints, &["desktop-entry"]).and_then(as_str),
-        sound: super::sound::Hint::fdo(
+        sound: match super::sound::Hint::fdo(
             hint(hints, &["suppress-sound"]).is_some_and(as_bool),
             hint(hints, &["sound-file"]).and_then(as_str),
             hint(hints, &["sound-name"]).and_then(as_str),
-        ),
+        ) {
+            // KNotifications sets it on every popup of an event, and plays
+            // the event's sound itself (#423).
+            super::sound::Hint::Unset if hint(hints, &["x-kde-eventId"]).is_some() => {
+                super::sound::Hint::Own
+            }
+            h => h,
+        },
         ..Incoming::default()
     }
 }
@@ -640,6 +649,20 @@ mod tests {
             call(&[("suppress-sound", Value::Bool(false))]),
             Hint::Unset
         ));
+        // KNotifications (seen from KTeaTime, #423): the app plays its own,
+        // unless it asks for silence or names a sound.
+        let kde = [
+            ("desktop-entry", Value::from("org.kde.kteatime")),
+            ("x-kde-appname", Value::from("kteatime")),
+            ("x-kde-eventId", Value::from("ready")),
+        ];
+        assert!(matches!(call(&kde), Hint::Own));
+        let mut quiet = kde.to_vec();
+        quiet.push(("suppress-sound", Value::Bool(true)));
+        assert!(matches!(call(&quiet), Hint::Silent));
+        let mut named = kde.to_vec();
+        named.push(("sound-name", Value::from("bell")));
+        assert!(matches!(call(&named), Hint::Named { .. }));
     }
 
     #[test]

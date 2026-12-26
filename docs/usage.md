@@ -303,13 +303,13 @@ A notification that toasts plays a sound from your freedesktop sound theme: `mes
 
 Sounds follow the toasts. No toast means no sound: focus mode, an app's rule, low urgency, while sharing your screen, and an update to a notification whose toast is still up (a download's progress) are all silent. The lock screen is the exception: a notification that would have toasted still makes its sound there, since the sound says only that something arrived. With the lid shut and no external display, nothing plays.
 
-Many chat apps play their own sounds, and strata can't tell when they do. So strata stays quiet for the ones it knows (Discord and its clients, Slack, Signal, Telegram, Element, Teams for Linux) and plays for everything else. The order:
+Many chat apps play their own sounds, and strata can't tell when they do. So strata stays quiet for the ones it knows (Discord and its clients, Slack, Signal, Telegram, Element, Teams for Linux, KTeaTime) and plays for everything else. KDE apps play the sound their notification settings give each event, so strata also stays quiet for notifications sent through KDE's KNotifications. The order:
 
 1. An app that asks for silence gets silence. fdo apps ask with `suppress-sound`, portal apps with `sound` set to `silent`.
 2. An app you set to **silent** makes no sound.
 3. An app that names a sound gets it: `sound-name` from the theme, or `sound-file` (a local file of at most 1 MiB). A portal app can also hand over a sound file.
 4. A portal app that asks for the `default` sound gets one, even if it's on the built-in list.
-5. Apps on the built-in list make no sound.
+5. Apps on the built-in list, and KDE apps' KNotifications notifications, make no sound.
 6. Everything else plays the sound for its urgency. A transient notification (an on-screen display, say) plays none unless it's critical.
 
 If an app you use doubles up (Discord in a browser tab, say), set it to silent with `m` or `strata notifications rule`. If the app's own sound is off and you want strata's, take it off the built-in list ([`selfSounding`](configuration.md#sounds)).
