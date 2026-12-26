@@ -26,7 +26,9 @@ let
   isLua = (hyprland.configType or "hyprlang") == "lua";
 
   name = "ELECTRON_OZONE_PLATFORM_HINT";
-  value = "auto";
+  # What Hyprland's `env` gets: the systemd value, so a value of the user's
+  # own there (it is a default here) holds for both.
+  value = toString config.systemd.user.sessionVariables.${name};
 in
 {
   options.programs.strata.ozoneWayland.enable = lib.mkOption {
@@ -37,16 +39,17 @@ in
       Have Electron apps use Wayland instead of XWayland: sets
       `ELECTRON_OZONE_PLATFORM_HINT=auto` in the session, through
       Hyprland's `env` and systemd's user environment
-      (`systemd.user.sessionVariables`, as a default). Applies from the
-      next login. strata's NixOS module has the same option for
-      `NIXOS_OZONE_WL`, which nixpkgs' Electron and Chromium wrappers read.
+      (`systemd.user.sessionVariables`, as a default: a value of your own
+      there is used for both). Applies from the next login. strata's
+      NixOS module has the same option for `NIXOS_OZONE_WL`, which
+      nixpkgs' Electron and Chromium wrappers read.
     '';
   };
 
   config = lib.mkIf (cfg.enable && cfg.ozoneWayland.enable) (
     lib.mkMerge [
       {
-        systemd.user.sessionVariables.${name} = lib.mkDefault value;
+        systemd.user.sessionVariables.${name} = lib.mkDefault "auto";
       }
       (lib.mkIf cfg.hyprland.enable {
         wayland.windowManager.hyprland.settings.env =

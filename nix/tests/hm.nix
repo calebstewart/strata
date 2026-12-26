@@ -292,6 +292,11 @@ let
   noOzoneFiles =
     (hm.extendModules { modules = [ { programs.strata.ozoneWayland.enable = false; } ]; })
     .config.home-files;
+  # A value of the user's own, which both halves must carry.
+  x11OzoneFiles =
+    (hm.extendModules {
+      modules = [ { systemd.user.sessionVariables.ELECTRON_OZONE_PLATFORM_HINT = "x11"; } ];
+    }).config.home-files;
   noPortalsHm = hm.extendModules { modules = [ { programs.strata.portals.enable = false; } ]; };
   # Secret (#298, #348): on with lock.gnomeKeyring (the standalone hm
   # above has it), or when the system runs gnome-keyring (osConfig, as
@@ -905,6 +910,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     ${noOzoneFiles}/.config/environment.d/10-home-manager.conf; then
     echo "ozoneWayland.enable = false still sets ELECTRON_OZONE_PLATFORM_HINT"; exit 1
   fi
+  grep -q 'ELECTRON_OZONE_PLATFORM_HINT.*x11' ${x11OzoneFiles}/.config/hypr/${hyprFile} \
+    && ! grep -q 'ELECTRON_OZONE_PLATFORM_HINT.*auto' ${x11OzoneFiles}/.config/hypr/${hyprFile} \
+    && grep -qx 'ELECTRON_OZONE_PLATFORM_HINT=x11' ${x11OzoneFiles}/.config/environment.d/10-home-manager.conf \
+    || { echo "a user's ELECTRON_OZONE_PLATFORM_HINT does not reach both Hyprland and systemd"; exit 1; }
 
   # Portals (#286): strata's routing, read because the session's desktop is
   # strata:Hyprland, and strata's backend in the profile, activated through

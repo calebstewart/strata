@@ -385,7 +385,7 @@ Electron and Chromium apps run under XWayland unless told otherwise, and come ou
 
 | Option | Module | Default | |
 |---|---|---|---|
-| `ozoneWayland.enable` | home-manager | `true` | Sets `ELECTRON_OZONE_PLATFORM_HINT=auto`, which Electron 28 to 37 read (later ones pick Wayland themselves): through Hyprland's `env`, for what Hyprland starts, and in systemd's user environment (`systemd.user.sessionVariables`, as a default), for what strata starts |
+| `ozoneWayland.enable` | home-manager | `true` | Sets `ELECTRON_OZONE_PLATFORM_HINT=auto`, which Electron 28 to 37 read (later ones pick Wayland themselves): through Hyprland's `env`, for what Hyprland starts, and in systemd's user environment (`systemd.user.sessionVariables`, as a default), for what strata starts. A value of your own in `systemd.user.sessionVariables` is used for both |
 | `ozoneWayland.enable` | NixOS | `true` | Sets `NIXOS_OZONE_WL=1` (`environment.sessionVariables`, as a default), which nixpkgs' Electron and Chromium wrappers read. Needs strata's NixOS module (`strata.nixosModules.default`) in the system configuration |
 
 Both apply from the next login. A flag for one app (`commandLineArgs`) and the GPU's video drivers stay yours.
