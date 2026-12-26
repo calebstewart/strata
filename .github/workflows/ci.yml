@@ -1,30 +1,28 @@
-# The full gate (CLAUDE.md, "Before a PR") on every pull request and every
-# push to main. `nix flake check` is most of it: the formatting check, the
-# Rust tests (strata-tests), the sidecar's tests, the offscreen QML checks,
-# the module checks and the docs site are all checks of the flake. Clippy is
-# not, so it runs beside it, with the Rust tests in the dev profile.
+# The full gate (CLAUDE.md, "Before a PR") on every push to main, and by
+# hand (workflow_dispatch) on any branch. Pull requests do not run it: the
+# gate is run locally before a PR, and a run per PR only slowed merges. The
+# runs on main keep filling the caches below.
 #
-# No path filters: `flake` and `rust` are the checks a ruleset can require,
-# and a required check that a filter skips never reports. A check whose inputs did
-# not change is fetched from the cache rather than built, so a docs-only
+# `nix flake check` is most of it: the formatting check, the Rust tests
+# (strata-tests), the sidecar's tests, the offscreen QML checks, the module
+# checks and the docs site are all checks of the flake. Clippy is not, so it
+# runs beside it, with the Rust tests in the dev profile.
+#
+# No path filters: each commit on main gets a result. A check whose inputs
+# did not change is fetched from the cache rather than built, so a docs-only
 # change is cheap anyway.
+#
+# No concurrency group: runs on main are never cancelled or replaced while
+# they wait, so each commit gets a result and each one fills the caches.
 name: CI
 
 on:
-  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-
-# A new push to a pull request replaces its run in progress. A run on main
-# is in a group of its own, so none is cancelled or replaced while it
-# waits: each commit gets a result, and each one fills the caches.
-concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   flake:
@@ -36,8 +34,7 @@ jobs:
 
       # The binary cache, https://calebstewart.cachix.org. It is public, so
       # reading needs no token; each path built here is pushed as it is
-      # built. A pull request from a fork gets no secrets: it reads the
-      # cache and pushes nothing.
+      # built.
       - uses: cachix/cachix-action@v18
         with:
           name: calebstewart
@@ -74,7 +71,7 @@ jobs:
       # Cargo's build directory, which is no store path and so cannot go to
       # Cachix. The dependencies are the slow part (the dev profile builds
       # them optimised); the workspace's own crates are rebuilt each run.
-      # Saved from main only: one copy per pull request would crowd the
+      # Saved from main only: one copy per branch would crowd the
       # repository's 10 GB of Actions cache. The key is exact, with no
       # fallback to an older one: a lock change builds from nothing, so no
       # cache carries the last lock's artifacts along.
