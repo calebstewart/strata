@@ -377,7 +377,30 @@ Options under `programs.strata.portals`; see [Portals](design.md#portals). They 
 | Option | Default | |
 |---|---|---|
 | `enable` | `true` | strata's routing and backend. Off: no `strata-portals.conf`, and `XDG_CURRENT_DESKTOP` is Hyprland's own |
-| `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Settings`, `org.freedesktop.impl.portal.Access`, `org.freedesktop.impl.portal.Notification`, `org.freedesktop.impl.portal.AppChooser` and `org.freedesktop.impl.portal.FileChooser` = `strata`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`; `org.freedesktop.impl.portal.Screenshot` = `strata`; with Hyprland's Lua config, `org.freedesktop.impl.portal.GlobalShortcuts` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
+| `secret.enable` | on with `lock.gnomeKeyring.enable`, or with NixOS's `services.gnome.gnome-keyring.enable` | Serve the Secret portal from gnome-keyring: installs its `.portal` file and routes Secret to it. Only where gnome-keyring is the session's Secret Service |
+| `routes` | `{}` | Backends per interface, merged over strata's (the table below). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.FileChooser" = [ "gtk" ]; }` |
+
+Which backend serves what, with strata's routes (interfaces are `org.freedesktop.impl.portal.<Name>`; where two backends are listed, the second serves only when the first is missing):
+
+| Interface | Backend | |
+|---|---|---|
+| Settings | strata, gtk | Both answer: strata the scheme, accent, contrast and reduced motion, gtk GTK's own keys (fonts, cursor) |
+| Access, Notification, AppChooser, FileChooser | strata, gtk | strata's cards and palette |
+| Inhibit, Screenshot, Background | strata | |
+| GlobalShortcuts | strata | With Hyprland's Lua config; with hyprlang it falls to `default`, and so to hyprland |
+| Wallpaper | `none` | Nothing reads what gtk's would write, so apps are told there is none |
+| Secret | gnome-keyring | With `secret.enable`; otherwise nobody |
+| ScreenCast, InputCapture | hyprland | By `default`. The picker for ScreenCast is strata's ([Sharing the screen](#sharing-the-screen)) |
+| Print, Account, Email, DynamicLauncher, Lockdown | gtk | By `default` |
+| Anything else (RemoteDesktop, Clipboard, Usb, …) | nobody | `default` is `hyprland`, `gtk`, and neither has them |
+
+**Add no other backends.** xdg-desktop-portal-gtk and -hyprland come with strata, as above. xdg-desktop-portal-wlr serves only Screenshot and ScreenCast, which strata and hyprland already have, and the routes never pick it; xdg-desktop-portal-gnome and -kde need their own shells. One of these in home-manager's `xdg.portal.extraPortals` gets a warning, unless a route names it. A system configuration carried over from plain Hyprland that lists wlr, gtk and hyprland in `xdg.portal.extraPortals` can drop all three.
+
+**On NixOS,** home-manager's `xdg.portal`, when home-manager is a NixOS module with `useUserPackages`, refuses to evaluate unless the system links `/share/xdg-desktop-portal` and `/share/applications`. strata's NixOS module (`imports = [ strata.nixosModules.default ];`, as under [Power](#power)) does that by turning on NixOS's `xdg.portal.enable`, with xdg-desktop-portal-gtk and the same `default` route in `/etc/xdg/xdg-desktop-portal/strata-portals.conf`, which the frontend reads after the home's file. `programs.hyprland.enable` sets the same and adds xdg-desktop-portal-hyprland; the two go together. Nothing else is needed of the system.
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `portals.enable` | `true` | Sets `xdg.portal.enable` (as a default) and adds xdg-desktop-portal-gtk to `xdg.portal.extraPortals`. Off: link the two paths yourself (`environment.pathsToLink`), or leave it to `programs.hyprland.enable` |
 
 ## Polkit
 

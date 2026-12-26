@@ -272,6 +272,22 @@ let
   weatherNoPlaceWarns = pkgs.lib.any (pkgs.lib.hasInfix "programs.strata.location is\nnot set") (
     (hm.extendModules { modules = [ { programs.strata.weather.enable = true; } ]; }).config.warnings
   );
+  # A portal backend strata's routes never pick (#446) warns, unless a route
+  # names it.
+  portalWarns =
+    modules:
+    pkgs.lib.any (pkgs.lib.hasInfix "strata's portal routing never uses")
+      (hm.extendModules {
+        inherit modules;
+      }).config.warnings;
+  strayPortal.xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-wlr ];
+  strayPortalWarns =
+    portalWarns [ strayPortal ]
+    && !portalWarns [ ]
+    && !portalWarns [
+      strayPortal
+      { programs.strata.portals.routes."org.freedesktop.impl.portal.ScreenCast" = [ "wlr" ]; }
+    ];
   noNightFiles =
     (hm.extendModules { modules = [ { programs.strata.nightLight.enable = false; } ]; })
     .config.home-files;
@@ -723,6 +739,12 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
         ""
       else
         ''echo "no warning that weather.enable needs a location"; exit 1''
+    }
+    ${
+      if strayPortalWarns then
+        ""
+      else
+        ''echo "a stray portal backend does not warn, or a routed one does"; exit 1''
     }
     weatherCore=$(grep -o -- '--config /nix/store/[^ ]*' ${weatherFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
     ${pkgs.lib.getExe pkgs.jq} -e '

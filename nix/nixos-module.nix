@@ -1,6 +1,17 @@
 # strata's NixOS module: the system half of what the home-manager module
 # cannot do as the user: the battery's charge limit (#244), polkit for
-# strata's authentication agent (#359), and dconf (#418).
+# strata's authentication agent (#359), dconf (#418), and what the portals
+# need of the system (#446).
+#
+# Portals: the routing and the backends are the home's (nix/hm/portals.nix).
+# What home-manager's xdg.portal needs of the system, as a NixOS module with
+# useUserPackages, is /share/xdg-desktop-portal and /share/applications
+# linked into the per-user profile (it asserts both). NixOS's
+# xdg.portal.enable links them, so this turns it on. That option in turn
+# asserts a backend and warns without a config: hence gtk, which strata
+# installs in the home anyway, and the home's default route again in
+# /etc/xdg/xdg-desktop-portal/strata-portals.conf, which the frontend reads
+# after the home's. programs.hyprland sets all of this too, with xdph.
 #
 # dconf is on, not as a default: the home-manager module writes dconf keys
 # (the sound theme, for libcanberra apps), and home-manager's activation
@@ -21,7 +32,12 @@
 # 60-upower-battery.hwdb and so wins for the same match. The start threshold
 # (only some batteries have one) stays 10 below the end, as in UPower's
 # default.
-{ lib, config, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 let
   cfg = config.programs.strata;
 in
@@ -36,6 +52,20 @@ in
         authentication agent, which home-manager's
         `programs.strata.polkit.enable` registers in the session. polkit's
         agent helper comes with it (`polkit-agent-helper.socket`).
+      '';
+    };
+
+    portals.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      example = false;
+      description = ''
+        Turn on the system's side of the portals (`xdg.portal.enable`, as a
+        default, with xdg-desktop-portal-gtk): it links
+        `/share/xdg-desktop-portal` and `/share/applications` into the
+        profiles, which home-manager's `xdg.portal` needs when home-manager
+        is a NixOS module with `useUserPackages`. The routing and strata's
+        backend are home-manager's `programs.strata.portals`.
       '';
     };
 
@@ -61,6 +91,16 @@ in
     }
     (lib.mkIf cfg.polkit.enable {
       security.polkit.enable = lib.mkDefault true;
+    })
+    (lib.mkIf cfg.portals.enable {
+      xdg.portal = {
+        enable = lib.mkDefault true;
+        extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+        config.strata.default = lib.mkDefault [
+          "hyprland"
+          "gtk"
+        ];
+      };
     })
     (lib.mkIf (cfg.chargeLimit != null) {
       services.upower.enable = lib.mkDefault true;
