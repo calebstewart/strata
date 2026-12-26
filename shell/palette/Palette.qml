@@ -162,6 +162,13 @@
 // (`secrets.cancel`); locking the screen drops what was typed and holds
 // the request until the unlock.
 //
+// Removable drives (#435, drives.js): Mount, Unlock…, Open in terminal
+// and Eject rows from strata-core's `drives` part. Enter closes the
+// palette and makes the call; what became of it is a notification. An
+// encrypted drive's passphrase is a request in the part shaped like the
+// `secrets` part's (`kind` "drive"), so the same masked prompt asks for
+// it, and answers `drives.respond` or `drives.cancel` instead.
+//
 // The system tray (#343): every tray item is an entry (Enter activates it,
 // `tray.activate`), and one with a menu has "<app> menu…" too. A tray menu
 // is a mode of its own (`trayMenu`), entered from that entry or from the
@@ -192,6 +199,7 @@ import "bluetooth.js" as Bt
 import "chooser.js" as Chooser
 import "files.js" as Files
 import "wifi.js" as Wifi
+import "drives.js" as Drv
 import "firstopen.js" as FirstOpen
 import "../tray"
 import "../bluetooth"
@@ -329,7 +337,7 @@ PanelWindow {
     property bool secretSending: false
     property var secretsShown: ({})
     property var secretsDone: ({})
-    readonly property var secretRequests: StrataState.parts.secrets?.requests ?? []
+    readonly property var secretRequests: Drv.requests(StrataState.parts.secrets, StrataState.parts.drives)
     readonly property bool screenShared: (StrataState.parts.capture?.uses ?? []).some(u => u.kind === "screen")
     property var grants: []
     property bool grantsLoading: false
@@ -543,6 +551,14 @@ PanelWindow {
     // keeping the selection. By label: `toggleState` is new on every change
     // of the state parts, which is far more often than a toggle's.
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
+    // The drives' rows (#435), likewise: one plugged in, mounted or
+    // pulled while the list is up.
+    readonly property string driveLabels: Drv.entries(StrataState.connected ? (StrataState.parts.drives ?? null) : null).map(e => e.label + " " + e.hint).join("\n")
+
+    onDriveLabelsChanged: {
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu)
+            refresh(false);
+    }
 
     // The running timers (#436): one that rang or was cancelled elsewhere
     // loses its "Cancel" row while the list is up.
@@ -1154,6 +1170,9 @@ PanelWindow {
         // is there to change them.
         for (const e of Entries.power(StrataState.connected ? (StrataState.parts.power ?? null) : null))
             out.push(e);
+        // Removable drives (#435): mount, unlock, open and eject.
+        for (const e of Drv.entries(StrataState.connected ? (StrataState.parts.drives ?? null) : null))
+            out.push(e);
         // Running timers and alarms (#436), each to cancel.
         if (StrataState.connected)
             for (const e of Timers.running(StrataState.parts.timers ?? [], Date.now(), clockText))
@@ -1518,6 +1537,16 @@ PanelWindow {
             StrataState.call(entry.timerCall.method, Timers.callParams(entry.timerCall, Date.now()), err => err ? fail(err.message) : close());
         } else if (entry.timerHint) {
             fail(entry.timerHint);
+        } else if (entry.driveCall) {
+            // Closed first: the call may wait on polkit or udisks, and an
+            // unlock's request opens the palette again on its prompt. A
+            // failure is a notification.
+            const c = entry.driveCall;
+            done(entry);
+            StrataState.call(c.method, c.params, err => {
+                if (err)
+                    console.warn("strata: " + c.method + " failed:", err.message);
+            });
         } else if (entry.powerCall) {
             StrataState.call(entry.powerCall.method, entry.powerCall.params, err => err ? fail(err.message) : done(entry));
         } else if (entry.reopen) {
@@ -2308,9 +2337,9 @@ PanelWindow {
                 shown[id] = true;
                 // Shown, also while held behind the lock or another mode,
                 // so it does not fail for waiting.
-                StrataState.call("secrets.shown", { id: r.id }, err => {
+                StrataState.call(Drv.requestMethod(r, "shown"), { id: r.id }, err => {
                     if (err)
-                        console.warn("strata: secrets.shown failed:", err.message);
+                        console.warn("strata: " + Drv.requestMethod(r, "shown") + " failed:", err.message);
                 });
             }
             if (secretsDone[id])
@@ -2396,11 +2425,11 @@ PanelWindow {
         if (!params)
             return;
         secretSending = true;
-        status = r.kind === "wifi" ? "Joining " + Wifi.subject(r) + "…" : "Checking…";
+        status = r.kind === "wifi" ? "Joining " + Wifi.subject(r) + "…" : r.kind === "drive" ? "Unlocking " + r.subject + "…" : "Checking…";
         const done = Object.assign({}, secretsDone);
         done[String(r.id)] = true;
         secretsDone = done;
-        StrataState.call("secrets.respond", params, err => {
+        StrataState.call(Drv.requestMethod(r, "respond"), params, err => {
             if (err && secretFor && secretFor.request.id === r.id) {
                 secretSending = false;
                 status = err.message;
@@ -2452,9 +2481,9 @@ PanelWindow {
         const done = Object.assign({}, secretsDone);
         done[String(r.id)] = true;
         secretsDone = done;
-        StrataState.call("secrets.cancel", { id: r.id }, err => {
+        StrataState.call(Drv.requestMethod(r, "cancel"), { id: r.id }, err => {
             if (err)
-                console.warn("strata: secrets.cancel failed:", err.message);
+                console.warn("strata: " + Drv.requestMethod(r, "cancel") + " failed:", err.message);
         });
     }
 

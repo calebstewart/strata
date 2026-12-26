@@ -58,6 +58,7 @@ pub struct Config {
     pub polkit: PolkitConfig,
     pub bluetooth: BluetoothConfig,
     pub firmware: FirmwareConfig,
+    pub drives: DrivesConfig,
     pub secrets: SecretsConfig,
     pub projects: ProjectsConfig,
     pub tiles: TilesConfig,
@@ -105,6 +106,7 @@ impl Default for Config {
             polkit: PolkitConfig::default(),
             bluetooth: BluetoothConfig::default(),
             firmware: FirmwareConfig::default(),
+            drives: DrivesConfig::default(),
             secrets: SecretsConfig::default(),
             projects: ProjectsConfig::default(),
             tiles: TilesConfig::default(),
@@ -615,6 +617,16 @@ pub struct BluetoothConfig {
     /// Off without the home-manager module (whose
     /// `programs.strata.bluetooth.enable` is on by default), so a
     /// strata-core run by hand does not take the agent from another.
+    pub enable: bool,
+}
+
+/// Removable drives (crate::drives, #435), from udisks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct DrivesConfig {
+    /// Watch udisks: a notice when a drive is plugged in, and Mount,
+    /// Unlock, Open in terminal and Eject. Off without the home-manager
+    /// module (whose `programs.strata.drives.enable` is on by default).
     pub enable: bool,
 }
 

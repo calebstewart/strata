@@ -51,6 +51,8 @@
 //!   shows.
 //! - `bluetooth`: the BlueZ pairing agent, for the palette's "Pair a
 //!   Bluetooth device…" and the shell's pairing card.
+//! - `drives`: a notice when a removable drive is plugged in, and Mount,
+//!   Unlock, Open in terminal and Eject, from udisks.
 //! - `firmware`: a notice for each new firmware release fwupd offers,
 //!   whose Update runs `fwupdmgr update` in a terminal.
 //! - `secrets`: NetworkManager's secret agent, whose prompt the palette
@@ -69,6 +71,7 @@ mod capture;
 mod clipboard;
 mod config;
 mod desktop;
+mod drives;
 mod fdstore;
 mod firmware;
 mod hypr;
@@ -460,6 +463,17 @@ async fn run(config: Config) -> Result<(), String> {
             },
         )
     });
+    // Removable drives (#435), followed once the socket is ours.
+    let removable_drives = config.drives.enable.then(|| {
+        drives::Drives::new(
+            hub.clone(),
+            notifications.clone(),
+            drives::Launcher {
+                terminal: config.terminal.clone(),
+                spawner: Arc::new(spawn::ProcessSpawner),
+            },
+        )
+    });
     let night_store = store.clone();
     let calendar_store = store.clone();
     let weather_store = store.clone();
@@ -783,6 +797,9 @@ async fn run(config: Config) -> Result<(), String> {
         },
     );
     bluetooth::rpc::register(&mut registry, bluetooth_agent.clone());
+    if let Some(drives) = &removable_drives {
+        drives::rpc::register(&mut registry, drives.clone());
+    }
     vpn::rpc::register(&mut registry, vpn);
     wifi::rpc::register(&mut registry, wifi);
     // NetworkManager's secret agent (#432).
@@ -916,6 +933,9 @@ async fn run(config: Config) -> Result<(), String> {
     // Only once the socket is ours, as the agents above: GeoClue's agent
     // for the user.
     tokio::spawn(start_location(location, portal_dialogs.clone(), located));
+    if let Some(drives) = removable_drives {
+        tokio::spawn(start_drives(drives));
+    }
     // Both intakes' clicks carry a token, so the app's window comes forward.
     let tokens = notifications::activation::start(hypr::Locator::Env);
     tokio::spawn(start_notification_server(
@@ -1039,6 +1059,27 @@ impl screenshot::Agents for ScreenshotAgents {
 
 /// Serves `org.freedesktop.Notifications` on the session bus, if no other
 /// notification daemon has it (see notifications::dbus).
+/// Follows udisks on the system bus for removable drives, for the
+/// daemon's lifetime. Without a system bus the part says `unavailable`.
+async fn start_drives(drives: Arc<drives::Drives>) {
+    let (tx, rx) = mpsc::channel(1);
+    let udisks: Option<Arc<dyn drives::Udisks>> = match zbus::Connection::system().await {
+        Ok(connection) => {
+            let dbus = Arc::new(drives::dbus::Dbus::new(connection));
+            // Subscribed before run's first look.
+            if let Some(stream) = dbus.subscribe().await {
+                tokio::spawn(drives::dbus::Dbus::follow(stream, tx));
+            }
+            Some(dbus)
+        }
+        Err(err) => {
+            tracing::info!("drives: no system bus ({err}); no drive notices");
+            None
+        }
+    };
+    drives.run(udisks, rx).await;
+}
+
 /// Asks fwupd on the system bus for firmware updates, for the daemon's
 /// lifetime. Without a system bus the notices say nothing.
 async fn start_firmware(notices: Arc<firmware::Firmware>) {

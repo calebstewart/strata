@@ -146,6 +146,7 @@ let
           programs.strata.overlay.holdDelay = 300;
           programs.strata.sharePicker.rememberByDefault = true;
           programs.strata.firmware.securityOnly = true;
+          programs.strata.drives.enable = false;
           # A wallpaper (#448) whose path systemd must not split or expand.
           programs.strata.wallpaper = {
             image = "/home/strata/My Pictures/100% $HOME.png";
@@ -936,6 +937,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .polkit == {"enable": true, "maxFailures": 3}
     and .bluetooth == {"enable": true}
     and .firmware == {"enable": true, "securityOnly": false}
+    and .drives == {"enable": true}
     and .projects == {"firstOpen": ["agents", {"app": "obsidian"}, {"command": ["true"]}]}
     and (has("remote") | not)
     and .nightLight == {"enable": true, "temperature": 4000, "schedule": null}
@@ -1202,6 +1204,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "lock.agenda does not reach strata-core's config:"; cat "$altCore"; exit 1; }
   ${pkgs.lib.getExe pkgs.jq} -e '.firmware == {"enable": true, "securityOnly": true}' "$altCore" >/dev/null \
     || { echo "firmware.securityOnly does not reach strata-core's config:"; cat "$altCore"; exit 1; }
+  ${pkgs.lib.getExe pkgs.jq} -e '.drives == {"enable": false}' "$altCore" >/dev/null \
+    || { echo "drives.enable does not reach strata-core's config:"; cat "$altCore"; exit 1; }
 
   # The wallpaper (#448): no unit until an image is set; then swaybg under
   # strata.target, with the path as one argument that systemd leaves as

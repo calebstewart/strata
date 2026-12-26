@@ -49,6 +49,8 @@
 #                    `secrets` config (declares its own option)
 #   hm/firmware.nix  firmware update notices from fwupd: strata-core's
 #                    `firmware` config (declares its own options)
+#   hm/drives.nix    removable drives from udisks: strata-core's `drives`
+#                    config (declares its own option)
 #   hm/wallpaper.nix  the wallpaper: swaybg's service (declares its own
 #                    options)
 #   hm/ozone.nix     Wayland for Electron apps: ELECTRON_OZONE_PLATFORM_HINT
@@ -92,6 +94,7 @@
     ./hm/bluetooth.nix
     ./hm/network-secrets.nix
     ./hm/firmware.nix
+    ./hm/drives.nix
     ./hm/nightlight.nix
     ./hm/wallpaper.nix
     ./hm/ozone.nix
