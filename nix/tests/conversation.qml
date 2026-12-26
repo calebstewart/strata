@@ -329,6 +329,46 @@ Item {
             conv.liveSession = id => "";
         }
 
+        // Session references strata told the agent about are drawn in the
+        // accent and go to their session on Ctrl+click; a reference it
+        // did not resolve, and a bare @branch, stay text.
+        function test_sessionReferencesLink() {
+            const text = "tell @session:lock-footer. Not @session:nope or @lock-footer, see (@session:old)";
+            push({ id: "sr1", at: 0, kind: "prompt", text: text, truncated: false, sessionRefs: [
+                { branch: "lock-footer", agent: "claude-code:lf", title: "Lock footer", state: "running" },
+                { branch: "old", agent: "claude-code:old", title: "Old one", state: "ended" }
+            ] });
+            const texts = () => find(list.contentItem, c => c.refActivated !== undefined && c.visible && c.content === text);
+            tryVerify(() => texts().length === 1);
+            const t = texts()[0];
+            compare(t.refs.map(r => [text.slice(r.start, r.end), r.agent]),
+                    [["@session:lock-footer", "claude-code:lf"], ["@session:old", "claude-code:old"]]);
+            // Runs cover the text, the references as `session`.
+            compare(t.runs.reduce((n, r) => n + r[0], 0), text.length);
+            compare(t.runs.filter(r => r[1] === "session").length, 2);
+            verify(t.textFormat === TextEdit.RichText);
+            compare(t.getText(0, t.length), text);
+
+            const opened = [];
+            const open = (agent, live) => opened.push(agent + " " + live);
+            conv.openSessionRef.connect(open);
+            conv.sessionInfo = id => id === "claude-code:lf" ? { title: "Lock footer: clock", state: "waiting_input", review: false } : null;
+            t.refActivated(t.refs[0]);
+            t.refActivated(t.refs[1]);
+            compare(opened, ["claude-code:lf true", "claude-code:old false"]);
+            compare(conv.refTip(t.refs[0]), "Lock footer: clock · needs you · Ctrl+click go to session");
+            compare(conv.refTip(t.refs[1]), "Old one · ended · Ctrl+click closed sessions");
+            conv.openSessionRef.disconnect(open);
+            conv.sessionInfo = id => null;
+
+            // Without sessionRefs nothing is a reference.
+            push({ id: "sr2", at: 0, kind: "prompt", text: "plain @session:lock-footer", truncated: false });
+            const plain = () => find(list.contentItem, c => c.refActivated !== undefined && c.visible && c.content === "plain @session:lock-footer");
+            tryVerify(() => plain().length === 1);
+            compare(plain()[0].refs, []);
+            compare(plain()[0].runs, null);
+        }
+
         // An approval (#386) shows a green line over its text, the
         // marker never.
         function test_anApprovalIsMarked() {

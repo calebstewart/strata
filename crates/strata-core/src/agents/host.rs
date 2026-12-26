@@ -1224,8 +1224,25 @@ impl AgentService {
         }
         drop(creating);
 
+        // What each `@session:` reference in it names
+        // ([`super::session_refs`]), after the text; the brief keeps the
+        // text alone.
+        let sent = prompt.as_ref().map(|text| {
+            let blocks = self.session_ref_blocks(&id, text);
+            if blocks.is_empty() {
+                return text.clone();
+            }
+            let mut sent = text.trim_end().to_owned();
+            for block in blocks {
+                if !sent.trim().is_empty() {
+                    sent.push_str("\n\n");
+                }
+                sent.push_str(&block);
+            }
+            sent
+        });
         let mut params =
-            json!({"session": session, "cwd": tree.path, "prompt": prompt, "resume": false});
+            json!({"session": session, "cwd": tree.path, "prompt": sent, "resume": false});
         attached.add_to(&mut params);
         start.add_to(&mut params);
         let started = Self::call_host(&conn, "agent.host.spawn", params).await;
@@ -1566,6 +1583,17 @@ impl AgentService {
         };
         if sent.is_empty() && reviewed_sent.is_empty() {
             prompt = text.clone();
+        }
+        // What each `@session:` reference names ([`super::session_refs`]),
+        // after the notes. Not from the phone, which sends text alone.
+        if !phone {
+            for block in self.session_ref_blocks(id, &text) {
+                prompt = if prompt.trim().is_empty() {
+                    block
+                } else {
+                    format!("{}\n\n{block}", prompt.trim_end())
+                };
+            }
         }
         if phone {
             // The phone's marker after the text: it reads back as `via`.

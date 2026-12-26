@@ -13120,3 +13120,110 @@ async fn a_card_outlives_a_restart_and_goes_with_its_agent() {
         .unwrap();
     assert_eq!(rows, 0);
 }
+
+#[tokio::test]
+async fn a_session_reference_tells_the_agent_which_session_it_is() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    service.set_projects(Some(&json!([{
+        "id": 1, "name": "repo", "path": repo, "workspace": "repo", "open": true,
+        "active": false, "windows": 0, "terminals": 0, "lastOpenedAt": null
+    }])));
+    let spawn = |prompt: &str, title: &str| {
+        registry.call(
+            "agent.spawn",
+            json!({"cwd": repo, "prompt": prompt, "title": title}),
+        )
+    };
+    let other = spawn("fix the lock footer", "Lock footer").await.unwrap();
+    let gone = spawn("retry the fingerprint", "Fingerprint retry")
+        .await
+        .unwrap();
+    let me = spawn("look around", "Me").await.unwrap();
+    let id = me["agent"].as_str().unwrap().to_owned();
+    let other_branch = other["branch"].as_str().unwrap().to_owned();
+    let gone_branch = gone["branch"].as_str().unwrap().to_owned();
+    registry
+        .call("agent.forget", json!({"id": gone["agent"]}))
+        .await
+        .unwrap();
+    host.calls();
+
+    // A reference to an open session, one to a closed one, a bare
+    // @branch (a file mention) and one that names nothing.
+    let text = format!(
+        "tell @session:{other_branch}. Compare (@session:{gone_branch}) and @{other_branch}, not @session:nope"
+    );
+    service.prompt(&id, text.clone()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    // The host keeps the user's own text.
+    assert_eq!(calls[0].1["text"], text.as_str());
+    assert!(
+        prompt.starts_with(&format!(
+            "{text}\n\n<strata-session-ref branch=\"{other_branch}\" agent={}",
+            json!(other["agent"])
+        )),
+        "{prompt}"
+    );
+    assert_eq!(
+        prompt.matches("<strata-session-ref ").count(),
+        2,
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("is the session \"Lock footer\" in this project"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("SendMessage to its name \"Lock footer\""),
+        "{prompt}"
+    );
+    assert!(prompt.contains("\"Fingerprint retry\""), "{prompt}");
+    assert!(
+        prompt.contains("which has ended (closed just now): it can't receive messages"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("nope\""), "{prompt}");
+
+    // Read back, the blocks are references, not the user's words.
+    let (rest, refs) = super::session_refs::split(prompt);
+    assert_eq!(rest, text);
+    assert_eq!(
+        refs.iter()
+            .map(|r| (r.branch.as_str(), r.state.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (other_branch.as_str(), "running"),
+            (gone_branch.as_str(), "ended")
+        ]
+    );
+
+    // A first prompt references too; its brief keeps the text alone.
+    let started = spawn(&format!("follow @session:{other_branch}"), "Follower")
+        .await
+        .unwrap();
+    let calls = host.calls();
+    let first = calls
+        .iter()
+        .find(|(m, _)| m == "agent.host.spawn")
+        .unwrap()
+        .1["prompt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(first.contains("<strata-session-ref "), "{first}");
+    let brief = registry
+        .call("agent.brief", json!({"agent": started["agent"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        brief["brief"],
+        format!("follow @session:{other_branch}").as_str(),
+        "{brief}"
+    );
+}

@@ -32,6 +32,17 @@
 // Enter puts the path in place of what was typed, as text (`@path `, or
 // `@"a path" ` when it has a space).
 //
+// Session references: the same popup lists this project's other sessions
+// (`sessions`, the window's: open ones, then ended ones once something is
+// typed) above the files, at most four, matched by title and branch. Tab
+// or Enter on one puts `@session:<branch> ` in place of what was typed, as
+// text too: strata-core finds such references when the prompt is sent and
+// tells the agent which session each is (agents/session_refs.rs). Only the
+// `session:` prefix makes a reference; a bare `@name` stays a file mention
+// even when a branch has that name. A reference to a session in the list
+// is drawn in the accent, one to none has a wavy underline, and the hint
+// line names it while the caret is in it.
+//
 // Design and review notes (#130, #239): while the session's design has
 // unsent notes, or lines of its diff do, they show in a bar (NotesBar) that
 // the box joins from below. Enter sends them with the text, or alone from
@@ -80,6 +91,10 @@ FocusScope {
     // were more than were listed.
     property var files: []
     property bool filesTruncated: false
+    // This project's other sessions, for references: [{agent, title,
+    // branch, state, review, since}], `state` an agent's state or "ended";
+    // open ones first, most recently active first.
+    property var sessions: []
     // The agent's suggested next reply (untrusted plain text, cleaned by
     // strata-core), shown dimmed in the empty box: Tab or Right takes it into
     // the box (it is not sent); typing anything hides it.
@@ -200,12 +215,30 @@ FocusScope {
         };
         // A code span, then bold (** or __), then emphasis (*): only its
         // markers are dimmed.
-        const inline = /(`+)([^`]+?)\1|(\*\*|__)(?=\S)(.+?)\3|\*(?=[^\s*])([^*]+?)\*/g;
+        const inline = /(`+)([^`]+?)\1|(\*\*|__)(?=\S)(.+?)\3|\*(?=[^\s*])([^*]+?)\*|@session:([A-Za-z0-9._\/+-]+)/g;
         const scan = (line, base) => {
             inline.lastIndex = 0;
             let at = 0;
             let m;
             while ((m = inline.exec(line)) !== null) {
+                if (m[6] !== undefined) {
+                    // Only at the start, or after a space or (, as typed
+                    // for the popup; a trailing full stop is the
+                    // sentence's.
+                    const branch = m[6].replace(/\.+$/, "");
+                    if (branch === "" || (m.index > 0 && !/[\s(]/.test(line[m.index - 1]))) {
+                        push(line.slice(at, m.index + 1), base);
+                        at = m.index + 1;
+                        inline.lastIndex = at;
+                        continue;
+                    }
+                    push(line.slice(at, m.index), base);
+                    const ref = "@session:" + branch;
+                    push(ref, sessionNamed(branch) ? "sessionRef" : "sessionBad");
+                    at = m.index + ref.length;
+                    inline.lastIndex = at;
+                    continue;
+                }
                 push(line.slice(at, m.index), base);
                 if (m[1] !== undefined) {
                     push(m[1], "codeMark");
@@ -263,8 +296,15 @@ FocusScope {
             dim: String(Theme.text3),
             command: String(Theme.attention),
             code: String(Theme.notify),
-            codeMark: String(Theme.text3)
+            codeMark: String(Theme.text3),
+            sessionRef: String(Theme.accent),
+            sessionBad: String(Theme.foreground)
         })
+
+    // The session in `sessions` on `branch`, or null.
+    function sessionNamed(branch) {
+        return sessions.find(s => s.branch === branch) ?? null;
+    }
 
     // The runs as rich text: coloured (`bold` false), or with only the bold
     // characters visible. Spaces and line breaks are kept as typed, so the
@@ -272,10 +312,12 @@ FocusScope {
     function html(list, bold) {
         let out = "<span style=\"white-space:pre-wrap\">";
         for (const [s, style] of list) {
-            const code = style === "code" || style === "codeMark";
+            const code = style === "code" || style === "codeMark" || style === "sessionRef";
             const colour = bold ? (style === "bold" ? colours.bold : "transparent") : colours[style];
             const background = !bold && code ? ";background-color:" + String(Theme.surfaceHigh) : "";
-            out += "<span style=\"color:" + colour + background + "\">" + escapeHtml(s).replace(/\n/g, "<br>") + "</span>";
+            // Underlined in place: it takes no room, so nothing moves.
+            const wavy = !bold && style === "sessionBad" ? ";text-decoration:underline;text-underline-style:wave;text-decoration-color:" + String(Theme.warn) : "";
+            out += "<span style=\"color:" + colour + background + wavy + "\">" + escapeHtml(s).replace(/\n/g, "<br>") + "</span>";
         }
         return out + "</span>";
     }
@@ -345,6 +387,20 @@ FocusScope {
         };
     }
     readonly property bool fileMode: typedMention !== null
+    // The branch of the `@session:` reference the caret is in or just
+    // after, when no session in `sessions` has it; "" otherwise (and while
+    // the popup is open).
+    readonly property string unresolvedRef: {
+        if (popupOpen || edit.readOnly)
+            return "";
+        const at = edit.cursorPosition;
+        const m = /(^|[\s(])@session:([A-Za-z0-9._\/+-]*)$/.exec(edit.text.slice(0, at));
+        if (!m)
+            return "";
+        const after = /^[A-Za-z0-9._\/+-]*/.exec(edit.text.slice(at))[0];
+        const branch = (m[2] + after).replace(/\.+$/, "");
+        return branch !== "" && !sessionNamed(branch) ? branch : "";
+    }
     // What Esc dismisses the popup for: the token and what was typed of it.
     readonly property string popupKey: fileMode ? "@" + typedMention.start + ":" + typedMention.query : typedCommand !== null ? "/" + typedCommand : ""
     // Esc closed the popup for this token; typing past it opens it again.
@@ -390,11 +446,63 @@ FocusScope {
         return ranked.slice(0, maxFileMatches).map(r => r[1]);
     }
 
+    // The most sessions offered at once, above the files.
+    readonly property int maxSessionMatches: 4
+
+    // Sessions matching `query`, best first, open ones before ended ones:
+    // a branch or a word of the title that starts with it, then a title or
+    // branch that contains it, then a branch with its characters in order.
+    // Ended ones only once something is typed, or with `all`.
+    function sessionMatches(query, all) {
+        const q = query.toLowerCase();
+        const ranked = [];
+        for (let i = 0; i < sessions.length; i++) {
+            const s = sessions[i];
+            const ended = s.state === "ended";
+            // Only a branch a reference can name whole.
+            if (!/^[A-Za-z0-9._\/+-]*[A-Za-z0-9_\/+-]$/.test(String(s.branch ?? "")))
+                continue;
+            if (q === "") {
+                if (!ended || all)
+                    ranked.push([ended ? 1 : 0, 0, i, s]);
+                continue;
+            }
+            const branch = String(s.branch ?? "").toLowerCase();
+            const title = String(s.title ?? "").toLowerCase();
+            let rank = -1;
+            if (branch.startsWith(q) || title.split(/[^a-z0-9]+/).some(w => w.startsWith(q)))
+                rank = 0;
+            else if (branch.indexOf(q) >= 0 || title.indexOf(q) >= 0)
+                rank = 1;
+            else {
+                let k = 0;
+                for (let j = 0; j < branch.length && k < q.length; j++) {
+                    if (branch[j] === q[k])
+                        k++;
+                }
+                if (k === q.length)
+                    rank = 2;
+            }
+            if (rank >= 0)
+                ranked.push([ended ? 1 : 0, rank, i, s]);
+        }
+        ranked.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+        return ranked.slice(0, maxSessionMatches).map(r => r[3]);
+    }
+    // How many of `matches` are sessions (they come first).
+    readonly property int sessionCount: fileMode ? matches.filter(m => typeof m !== "string").length : 0
+
     // Matching commands: names that start with what was typed, then names
-    // that contain it. For an @mention, matching files (their paths).
+    // that contain it. For an @mention, matching sessions, then matching
+    // files (their paths).
     readonly property var matches: {
-        if (fileMode)
-            return fileMatches(typedMention.query);
+        if (fileMode) {
+            // `@session:` typed out asks for sessions alone.
+            const q = typedMention.query;
+            if (q.startsWith("session:"))
+                return sessionMatches(q.slice("session:".length), true);
+            return sessionMatches(q).concat(fileMatches(q));
+        }
         if (typedCommand === null)
             return [];
         const q = typedCommand.toLowerCase();
@@ -449,7 +557,7 @@ FocusScope {
             // it, so it reads as one path.
             const mention = typedMention;
             const spaced = edit.text.slice(mention.end).startsWith(" ");
-            const path = /\s/.test(c) ? "\"" + c + "\"" : c;
+            const path = typeof c !== "string" ? "session:" + c.branch : /\s/.test(c) ? "\"" + c + "\"" : c;
             const head = "@" + path + (spaced ? "" : " ");
             edit.remove(mention.start, mention.end);
             edit.insert(mention.start, head);
@@ -461,6 +569,35 @@ FocusScope {
         const head = "/" + c.name + (rest.startsWith(" ") ? "" : " ");
         edit.text = head + rest;
         edit.cursorPosition = head.length + (rest.startsWith(" ") ? 1 : 0);
+    }
+
+    // A session's state as its row says it, and how long it has been so.
+    function sessionStateLine(s) {
+        const word = ({
+                running: "working",
+                needs_permission: "needs you",
+                waiting_input: "needs you",
+                done: s.review ? "done · review" : "done",
+                failed: "failed",
+                idle: "idle",
+                ended: "ended"
+            })[s.state] ?? "";
+        if (typeof s.since !== "number" || s.since <= 0)
+            return word;
+        const m = Math.floor(Math.max(0, Date.now() - s.since) / 60000);
+        const age = m < 1 ? "now" : m < 60 ? m + " m" : m < 60 * 24 ? Math.floor(m / 60) + " h" : Math.floor(m / (60 * 24)) + " d";
+        return word === "" ? age : word + " · " + age;
+    }
+
+    // A session's dot, as its tab colours it.
+    function stateColour(state) {
+        return ({
+                running: Theme.accent,
+                needs_permission: Theme.attention,
+                waiting_input: Theme.attention,
+                done: Theme.ok,
+                failed: Theme.error
+            })[state] ?? Theme.text3;
     }
 
     function kindLabel(kind) {
@@ -821,7 +958,7 @@ FocusScope {
                 },
                 {
                     key: "@",
-                    label: "files"
+                    label: root.sessions.length > 0 ? "files, sessions" : "files"
                 },
                 {
                     key: "Shift+Tab",
@@ -850,7 +987,7 @@ FocusScope {
             id: keyRow
 
             spacing: Theme.spaceL
-            visible: width + Theme.spaceL + statusText.implicitWidth <= hints.width || root.status === ""
+            visible: width + Theme.spaceL + statusText.implicitWidth <= hints.width || (root.status === "" && root.unresolvedRef === "")
 
             Repeater {
                 model: hints.keys
@@ -885,8 +1022,8 @@ FocusScope {
             elide: Text.ElideRight
             horizontalAlignment: Text.AlignRight
             textFormat: Text.PlainText
-            text: root.status !== "" ? root.status : "markdown"
-            color: root.statusIsError ? Theme.error : Theme.text3
+            text: root.status !== "" ? root.status : root.unresolvedRef !== "" ? "no session on “" + root.unresolvedRef + "” in this project" : "markdown"
+            color: root.status !== "" ? (root.statusIsError ? Theme.error : Theme.text3) : root.unresolvedRef !== "" ? Theme.warn : Theme.text3
             font: Theme.hint
         }
     }
@@ -897,6 +1034,10 @@ FocusScope {
         id: popup
 
         readonly property int shown: Math.min(root.matches.length, 6)
+        // Sessions and files both listed: each group under its name.
+        readonly property bool grouped: root.sessionCount > 0
+        readonly property int groups: !grouped ? 0 : root.sessionCount < root.matches.length ? 2 : 1
+        readonly property real groupHeight: groupMetrics.height + Theme.spaceXs
 
         visible: root.popupOpen
         z: 2
@@ -910,81 +1051,130 @@ FocusScope {
         border.width: Theme.hairline
         border.color: Theme.surfaceHigh
 
+        TextMetrics {
+            id: groupMetrics
+
+            font: Theme.eyebrow
+            text: "Sessions"
+        }
+
         ListView {
             id: list
 
             x: Theme.spaceXs
             y: Theme.spaceXs
             width: parent.width - 2 * x
-            height: root.matches.length > 0 ? popup.shown * Theme.rowHeight : empty.implicitHeight + 2 * Theme.spaceS
+            height: root.matches.length > 0 ? popup.shown * Theme.rowHeight + popup.groups * popup.groupHeight : empty.implicitHeight + 2 * Theme.spaceS
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: root.matches
             currentIndex: root.chosen
             onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
 
-            delegate: Rectangle {
+            delegate: Item {
                 id: row
 
                 required property var modelData
                 required property int index
+                // A session (an object) or a file (its path).
+                readonly property bool session: typeof modelData !== "string"
+                readonly property bool ended: session && modelData.state === "ended"
+                // The first row of its group, under the group's name.
+                readonly property bool heads: popup.grouped && (index === 0 || index === root.sessionCount)
 
                 width: list.width
-                height: Theme.rowHeight
-                radius: Theme.radiusRow
-                color: index === root.chosen ? Theme.surfaceHigh : rowArea.containsMouse ? Qt.alpha(Theme.surfaceHigh, 0.5) : "transparent"
+                height: Theme.rowHeight + (heads ? popup.groupHeight : 0)
 
                 Text {
-                    id: rowName
-
-                    anchors.verticalCenter: parent.verticalCenter
+                    visible: row.heads
                     x: Theme.spaceM
-                    // A file's path takes the row, cut at its start.
-                    width: root.fileMode ? parent.width - 2 * x : Math.min(implicitWidth, parent.width * 0.3)
-                    elide: root.fileMode ? Text.ElideLeft : Text.ElideRight
+                    y: Theme.spaceXs
                     textFormat: Text.PlainText
-                    text: root.fileMode ? row.modelData : "/" + row.modelData.name + (row.modelData.hint ? " " + row.modelData.hint : "")
-                    color: root.fileMode ? Theme.foreground : Theme.attention
-                    font: Theme.withFont(Theme.body, {
-                        family: Theme.mono
-                    })
-                }
-
-                Text {
-                    visible: !root.fileMode
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left
-                    anchors.leftMargin: Math.max(parent.width * 0.2, rowName.x + rowName.width + Theme.spaceL)
-                    anchors.right: rowKind.left
-                    anchors.rightMargin: Theme.spaceL
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: root.fileMode ? "" : row.modelData.description
-                    color: Theme.text2
-                    font: Theme.body
-                }
-
-                Text {
-                    id: rowKind
-
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.right: parent.right
-                    anchors.rightMargin: Theme.spaceM
-                    textFormat: Text.PlainText
-                    text: root.fileMode ? "" : root.kindLabel(row.modelData.kind)
+                    text: row.session ? "Sessions" : "Files"
                     color: Theme.text3
-                    font: Theme.hint
+                    font: Theme.eyebrow
                 }
 
-                MouseArea {
-                    id: rowArea
+                Rectangle {
+                    id: rowBox
 
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: {
-                        root.chosen = row.index;
-                        root.complete();
-                        root.focusInput();
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    height: Theme.rowHeight
+                    radius: Theme.radiusRow
+                    color: row.index === root.chosen ? Theme.surfaceHigh : rowArea.containsMouse ? Qt.alpha(Theme.surfaceHigh, 0.5) : "transparent"
+
+                    // A session's state, in its tab's colours; hollow once
+                    // it ended.
+                    Rectangle {
+                        id: rowDot
+
+                        visible: row.session
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: Theme.spaceM
+                        width: Theme.spaceS
+                        height: width
+                        radius: width / 2
+                        color: row.ended ? "transparent" : row.session ? root.stateColour(row.modelData.state) : "transparent"
+                        border.width: row.ended ? Theme.hairline : 0
+                        border.color: Theme.text3
+                    }
+
+                    Text {
+                        id: rowName
+
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: row.session ? rowDot.x + rowDot.width + Theme.spaceS : Theme.spaceM
+                        // A file's path takes the row, cut at its start; a
+                        // session's title leaves room for its branch.
+                        width: row.session ? Math.min(implicitWidth, (parent.width - x) * 0.5) : root.fileMode ? parent.width - 2 * x : Math.min(implicitWidth, parent.width * 0.3)
+                        elide: root.fileMode && !row.session ? Text.ElideLeft : Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: row.session ? row.modelData.title : root.fileMode ? row.modelData : "/" + row.modelData.name + (row.modelData.hint ? " " + row.modelData.hint : "")
+                        color: row.ended ? Theme.text3 : root.fileMode ? Theme.foreground : Theme.attention
+                        font: row.session ? Theme.body : Theme.withFont(Theme.body, {
+                            family: Theme.mono
+                        })
+                    }
+
+                    Text {
+                        visible: !root.fileMode || row.session
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.leftMargin: row.session ? rowName.x + rowName.width + Theme.spaceM : Math.max(parent.width * 0.2, rowName.x + rowName.width + Theme.spaceL)
+                        anchors.right: rowKind.left
+                        anchors.rightMargin: Theme.spaceL
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: row.session ? row.modelData.branch : root.fileMode ? "" : row.modelData.description
+                        color: row.session ? Theme.text3 : Theme.text2
+                        font: row.session ? Theme.withFont(Theme.body, {
+                            family: Theme.mono
+                        }) : Theme.body
+                    }
+
+                    Text {
+                        id: rowKind
+
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.spaceM
+                        textFormat: Text.PlainText
+                        text: row.session ? root.sessionStateLine(row.modelData) : root.fileMode ? "" : root.kindLabel(row.modelData.kind)
+                        color: Theme.text3
+                        font: Theme.hint
+                    }
+
+                    MouseArea {
+                        id: rowArea
+
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: {
+                            root.chosen = row.index;
+                            root.complete();
+                            root.focusInput();
+                        }
                     }
                 }
             }
@@ -1023,7 +1213,7 @@ FocusScope {
             bottomPadding: Theme.spaceXs
             elide: Text.ElideRight
             textFormat: Text.PlainText
-            text: root.fileMode ? "↑↓ choose · Tab insert path · Esc dismiss · " + (root.filesTruncated ? "from the first " + root.files.length + " files in the worktree" : "from the worktree's " + root.files.length + " files") : root.commands.length === 0 ? "Esc dismiss" : "↑↓ choose · Tab complete · Esc dismiss · " + (root.commandsFrom === "" ? "from this session's command list" : "from " + root.commandsFrom + "'s command list")
+            text: root.fileMode ? "↑↓ choose · " + (root.sessionCount > 0 ? "Tab insert" : "Tab insert path") + " · Esc dismiss · " + (root.sessionCount > 0 ? "this project's sessions, " : "") + (root.filesTruncated ? "from the first " + root.files.length + " files in the worktree" : "from the worktree's " + root.files.length + " files") : root.commands.length === 0 ? "Esc dismiss" : "↑↓ choose · Tab complete · Esc dismiss · " + (root.commandsFrom === "" ? "from this session's command list" : "from " + root.commandsFrom + "'s command list")
             color: Theme.text3
             font: Theme.hint
         }

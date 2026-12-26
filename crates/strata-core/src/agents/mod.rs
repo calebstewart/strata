@@ -88,6 +88,7 @@ pub mod review_notes;
 pub mod rpc;
 pub mod sdk;
 pub mod session_proposal;
+pub mod session_refs;
 pub mod spend;
 mod store;
 pub mod suggestion;

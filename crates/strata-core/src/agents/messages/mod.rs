@@ -127,8 +127,9 @@ pub enum Body {
         design_notes: Option<SentNotes>,
         /// The design it approved (`agent.design.approve`, #386), read
         /// back from its `<design-approved>` marker (no longer in `text`).
+        /// Boxed: few prompts have one, and the variant stays small.
         #[serde(skip_serializing_if = "Option::is_none")]
-        design_approved: Option<crate::agents::approve::Approved>,
+        design_approved: Option<Box<crate::agents::approve::Approved>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         review_notes: Option<SentReviewNotes>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -145,6 +146,11 @@ pub enum Body {
         /// size only. An image's data never leaves the transcript.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Sent>,
+        /// The sessions its `@session:` references named when it was
+        /// sent ([`crate::agents::session_refs`]), read back from the
+        /// blocks strata added (no longer in `text`).
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        session_refs: Vec<crate::agents::session_refs::SessionRef>,
     },
     /// The agent's text, and the same as markdown made safe to draw
     /// ([`markdown`]).
