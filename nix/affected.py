@@ -37,7 +37,7 @@ from pathlib import Path
 
 FULL_GATE = [
     "nix fmt",
-    "cargo clippy --all-targets",
+    "cargo clippy --all-targets -- -D warnings",
     "cargo nextest run --workspace",
     "nix flake check --keep-going",
 ]

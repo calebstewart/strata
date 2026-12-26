@@ -6,3 +6,11 @@
 [profile.default]
 # Every failure, not only the first: a full run should say all that broke.
 fail-fast = false
+
+# The two tests with a time limit, which can miss it when the machine is
+# busy with other builds (CLAUDE.md, "Flaky under load"). Only these retry,
+# and nextest reports one that passed on a retry as FLAKY; any other test
+# fails the first time it fails.
+[[profile.default.overrides]]
+filter = 'test(many_script_tags_stay_fast) | test(hostile_input_is_quick)'
+retries = 2

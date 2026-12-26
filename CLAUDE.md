@@ -66,7 +66,7 @@ so rebuilding a check after an unrelated edit costs nothing.
 
 ```sh
 nix fmt
-nix develop -c cargo clippy --all-targets
+nix develop -c cargo clippy --all-targets -- -D warnings
 nix develop -c cargo nextest run --workspace
 nix flake check --keep-going
 ```
@@ -80,6 +80,32 @@ dependencies built once (`.#strata.deps`, `.#checks.x86_64-linux.strata-tests.de
 A change to `Cargo.lock` or to any `Cargo.toml` rebuilds those first, so
 the next full check is cold: about 215 s.
 
+### CI
+
+`.github/workflows/ci.yml` runs the same gate on every pull request and
+every push to main, on GitHub's `ubuntu-latest` runners:
+
+- `flake`: `nix flake check --keep-going`. That covers `nix fmt` (the
+  `formatting` check) and the Rust tests (`strata-tests`).
+- `rust`: `cargo clippy --all-targets -- -D warnings`, then
+  `cargo nextest run --workspace`. A clippy warning fails the gate.
+
+Store paths are cached at https://calebstewart.cachix.org (public; pushes
+use the `CACHIX_AUTH_TOKEN` repository secret). A check whose inputs did
+not change is fetched, not rebuilt, and a rerun reuses what passed. A change
+under `crates/` compiles only the workspace's crates, in `strata` and in
+`strata-tests`: their dependency derivations are in the cache too, until
+`Cargo.lock` or a `Cargo.toml` changes. Cargo's `target/` is in the Actions
+cache, saved from main only.
+
+It has no path filters, so both jobs always report: they are the checks to
+require in the ruleset for main. The docs
+workflow (`pages.yml`) keeps its filters: it only deploys, from main.
+
+The `conversation` and `design-page` checks are built first, each alone,
+and tried twice; a "… check retried" warning on the run means a first
+attempt failed. No other check is retried.
+
 ### Flaky under load
 
 A full check builds many derivations at once, and several sessions often run
@@ -87,8 +113,13 @@ one at the same time. A few timing-sensitive tests can fail then and pass
 alone:
 
 - the `conversation` QML check (scroll and follow);
+- the `design-page` QML check (its waits of 3 s for a pick in the page;
+  seen on a CI runner, in `test_7_text_index_edges`);
 - `notifications::markup::tests::many_script_tags_stay_fast` and
   `agents::messages::highlight::tests::hostile_input_is_quick` (time limits).
+
+Nextest retries the two time-limit tests by name (`.config/nextest.toml`)
+and reports one that then passed as FLAKY.
 
 If one of these fails on a branch that does not touch it, rerun it alone:
 `nix build -L .#checks.x86_64-linux.<name>`, or
