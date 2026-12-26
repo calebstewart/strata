@@ -57,6 +57,19 @@
 # daemon. It runs the wrapper (cap_ipc_lock), which exists only with
 # services.gnome.gnome-keyring: hence the assertion. A NixOS user unit, so
 # it is in every user's session.
+#
+# The session (#445): a `strata` entry for a display manager or a greetd
+# autologin. What starts the session is the user's: home-manager's
+# programs.strata.session.command, a store path of their generation, which
+# the home-manager module links at ~/.config/strata/session. The entry runs
+# `strata-session`, which execs that link (literally ~/.config: a display
+# manager's XDG_CONFIG_HOME need not be the one home-manager wrote to).
+# Without it the login fails,
+# rather than starting a plain Hyprland: under an autologin meant to start
+# locked, that would be an open desktop. nixpkgs' own Hyprland entry stays
+# as the way in. programs.hyprland brings what the session needs of the
+# system (portals with xdph, graphics, xwayland); the compositor that runs
+# is the one the user's command names.
 {
   lib,
   config,
@@ -65,9 +78,69 @@
 }:
 let
   cfg = config.programs.strata;
+
+  strataSession = pkgs.writeShellScript "strata-session" ''
+    session="$HOME/.config/strata/session"
+    if [ -x "$session" ]; then
+      exec "$session" "$@"
+    fi
+    echo "strata-session: $session is missing: enable programs.strata and Hyprland in this user's home-manager configuration" >&2
+    exit 1
+  '';
+
+  # DesktopNames is what a display manager puts in XDG_CURRENT_DESKTOP.
+  # Hyprland's own value: strata sets its `strata:Hyprland` in the session
+  # itself, with its portal routing (hm/portals.nix), and with that off
+  # Hyprland warns about any other value.
+  sessionPackage =
+    pkgs.runCommand "strata-session"
+      {
+        passthru.providedSessions = [ "strata" ];
+        desktop = ''
+          [Desktop Entry]
+          Name=strata
+          Comment=Hyprland with the strata desktop
+          Exec=${strataSession}
+          Type=Application
+          DesktopNames=Hyprland
+        '';
+        passAsFile = [ "desktop" ];
+      }
+      ''
+        install -Dm644 "$desktopPath" "$out/share/wayland-sessions/strata.desktop"
+      '';
 in
 {
   options.programs.strata = {
+    session.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        Add a `strata` session for display managers
+        (`services.displayManager.sessionPackages`; name it with
+        `services.displayManager.defaultSession = "strata"`, or run
+        {option}`programs.strata.session.command` from greetd), and turn
+        `programs.hyprland.enable` on for what the session needs of the
+        system. The session runs the user's own start command, which
+        home-manager's `programs.strata` links at
+        `~/.config/strata/session`; a user without it cannot log in to this
+        session. Not a UWSM session: `programs.hyprland.withUWSM` does not
+        change it.
+      '';
+    };
+
+    session.command = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      description = ''
+        The command the `strata` session runs: it execs the user's
+        `~/.config/strata/session`, and fails if there is none. A single
+        store path, for a greetd `initial_session` (autologin). Set by the
+        module; read it, do not set it.
+      '';
+    };
+
     polkit.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -140,7 +213,12 @@ in
   config = lib.mkMerge [
     {
       programs.dconf.enable = true;
+      programs.strata.session.command = "${strataSession}";
     }
+    (lib.mkIf cfg.session.enable {
+      programs.hyprland.enable = true;
+      services.displayManager.sessionPackages = [ sessionPackage ];
+    })
     (lib.mkIf cfg.polkit.enable {
       security.polkit.enable = lib.mkDefault true;
     })

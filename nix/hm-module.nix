@@ -9,6 +9,8 @@
 #   hm/spaces.nix    the comms and research spaces (declares its own options)
 #   hm/lock.nix      the lock screen and its daemon, and the Hyprland setting
 #                    they need
+#   hm/session.nix  the session's start command (start-hyprland, started
+#                    locked or not) and its link in ~/.config/strata
 #   hm/notifications.nix  the focus-mode binding and per-app rules
 #   hm/palette.nix   the palette key binding
 #   hm/agent-window.nix  the agent window key binding
@@ -26,6 +28,8 @@
 #   hm/idle.nix      the idle chain through hypridle (declares its own
 #                    options)
 #   hm/alacritty.nix  Alacritty's colours from the palette
+#   hm/theme.nix     the toolkits' theme: GTK, Qt, hyprtoolkit, the cursor and
+#                    icons from the palette (declares its own options)
 #   hm/share.nix     the screen-share picker: xdph's xdph.conf (declares its
 #                    own options)
 #   hm/dialogs.nix   Hyprland's dialogs as a strata card: a hyprland-dialog
@@ -59,6 +63,7 @@
     ./hm/spaces.nix
     ./hm/scratch.nix
     ./hm/lock.nix
+    ./hm/session.nix
     ./hm/notifications.nix
     ./hm/palette.nix
     ./hm/agent-window.nix
@@ -70,6 +75,7 @@
     ./hm/keymap.nix
     ./hm/idle.nix
     ./hm/alacritty.nix
+    ./hm/theme.nix
     ./hm/share.nix
     ./hm/dialogs.nix
     ./hm/portals.nix

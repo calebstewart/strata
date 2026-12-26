@@ -795,6 +795,46 @@ in
           compositor is force-locked before strata's services start. A single
           store path, so it can be spliced into a command line unquoted.
           Set by the module; read it, do not set it.
+          {option}`programs.strata.session.startLocked` does this handover
+          for you.
+        '';
+      };
+    };
+
+    session = {
+      startLocked = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        example = true;
+        description = ''
+          Start the session locked: {option}`programs.strata.session.command`
+          passes {option}`programs.strata.lock.command` as Hyprland's
+          `--locked-cmd`, so the compositor is locked before anything is
+          drawn and strata's lock screen takes the lock over. Meant for an
+          autologin, where nothing has asked for the password yet. Behind a
+          display manager it asks for the password a second time. Needs
+          {option}`programs.strata.lock.enable`, and what starts the lock
+          screen at login: {option}`programs.strata.systemd.autostart` and
+          home-manager's Hyprland systemd integration; and Hyprland 0.56 or
+          later.
+        '';
+      };
+
+      command = lib.mkOption {
+        type = lib.types.str;
+        readOnly = true;
+        description = ''
+          A command that starts the session: Hyprland through its watchdog
+          (`start-hyprland`, Hyprland 0.53 or later), which restarts a
+          crashed compositor in safe mode, with `--path` naming the
+          compositor home-manager installs (`wayland.windowManager.hyprland`), the one
+          this configuration was written for. With that package `null`, it
+          runs the `start-hyprland` on `PATH`. A single store path;
+          arguments given to it go to Hyprland. With strata and its Hyprland
+          settings on, it is also linked at `~/.config/strata/session`,
+          where the `strata` session entry of strata's NixOS module
+          (`programs.strata.session.enable`) finds it. Set by the module;
+          read it, do not set it.
         '';
       };
     };

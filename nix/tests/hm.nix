@@ -177,6 +177,72 @@ let
       modules = [ { programs.strata.notifications.sound.disableKdeSounds = false; } ];
     }).config.home.activation.strataKdeSounds.data;
   soundInstalled = builtins.elem soundTheme soundHm.home.packages;
+  # The toolkits' theme (#447). The main home has it as it comes: on, with
+  # the default (dark) palette. Then a light palette, the theme off, a home
+  # with themes of the user's own, hyprqt6engine, and Qt 5 beside Qt 6.
+  themeDconf = cfgOf: cfgOf.dconf.settings."org/gnome/desktop/interface" or { };
+  themeQtVar = cfgOf: cfgOf.home.sessionVariables.QT_QPA_PLATFORMTHEME or "";
+  themeLightHm =
+    (hm.extendModules {
+      modules = [
+        {
+          # Catppuccin Latte's two ends: text darker than the background.
+          programs.strata.palette = (import ../theme.nix { inherit (pkgs) lib; }).defaultPalette // {
+            base00 = "eff1f5";
+            base05 = "4c4f69";
+          };
+        }
+      ];
+    }).config;
+  themeOffHm = (hm.extendModules { modules = [ { programs.strata.theme.enable = false; } ]; }).config;
+  themeOwnHm =
+    (hm.extendModules {
+      modules = [
+        {
+          gtk.theme.name = "Mine";
+          gtk.iconTheme.name = "MyIcons";
+          qt.platformTheme.name = "kde";
+          home.pointerCursor.name = "MyCursor";
+        }
+      ];
+    }).config;
+  # The cursor turned off in home-manager, with strata's left as it comes.
+  themeNoCursorHm =
+    (hm.extendModules {
+      modules = [
+        {
+          home.pointerCursor.enable = false;
+        }
+      ];
+    }).config;
+  # A stand-in for hyprqt6engine, laid out as its own flake builds it:
+  # plugins in lib/qt-6, one level above where Qt looks in a profile.
+  hyprQtEngine = pkgs.runCommand "hyprqt6engine-stand-in" { } ''
+    mkdir -p $out/lib/qt-6/platformthemes $out/lib/qt-6/styles
+    touch $out/lib/qt-6/platformthemes/libhyprqt6engine.so $out/lib/qt-6/styles/libhypr-style.so
+  '';
+  hyprQtPlugins = pkgs.lib.findFirst (
+    p: pkgs.lib.hasInfix "hyprqt6engine-plugins" (p.name or "")
+  ) null themeHyprQtHm.home.packages;
+  # A Qt style, or a qt6ct setting, of the user's own; and GTK off.
+  themeQtStyleHm = (hm.extendModules { modules = [ { qt.style.name = "adwaita-dark"; } ]; }).config;
+  themeQtFontHm =
+    (hm.extendModules {
+      modules = [ { qt.qt6ctSettings.Fonts.general = "\"Inter,11\""; } ];
+    }).config;
+  themeNoGtkHm = (hm.extendModules { modules = [ { gtk.enable = false; } ]; }).config;
+  themeHyprQtHm =
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata.theme.qt = {
+            engine = "hyprqt6engine";
+            package = hyprQtEngine;
+          };
+        }
+      ];
+    }).config;
+  themeQt5Hm = (hm.extendModules { modules = [ { programs.strata.theme.qt.qt5 = true; } ]; }).config;
   # A tile or slider listed twice fails evaluation (an assertion, which
   # homeManagerConfiguration throws; the same home without it evaluates).
   evaluates =
@@ -422,6 +488,59 @@ let
     && hm.config.fonts.fontconfig.enable;
   hasEscapeWarning = pkgs.lib.any (pkgs.lib.hasInfix "Esc-to-close needs the Lua") hm.config.warnings;
   lockCommand = hm.config.programs.strata.lock.command;
+  # The session's start command (#445), as it is and started locked. With
+  # the lock off, starting locked fails evaluation.
+  sessionCommand = hm.config.programs.strata.session.command;
+  lockedSessionCommand =
+    (hm.extendModules { modules = [ { programs.strata.session.startLocked = true; } ]; })
+    .config.programs.strata.session.command;
+  nullPackageSessionCommand =
+    (hm.extendModules { modules = [ { wayland.windowManager.hyprland.package = null; } ]; })
+    .config.programs.strata.session.command;
+  startLockedWithoutLock = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    programs.strata.lock.enable = false;
+  };
+  # Nor without what starts the lock screen at login.
+  startLockedWithoutAutostart = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    programs.strata.systemd.autostart = false;
+  };
+  startLockedWithoutSystemd = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    wayland.windowManager.hyprland.systemd.enable = false;
+  };
+  startLockedEvaluates = evaluatesWith { programs.strata.session.startLocked = true; };
+  # start-hyprland came with Hyprland 0.53: an older package is warned about.
+  hyprlandAt =
+    version:
+    let
+      stub = pkgs.emptyDirectory // {
+        inherit version;
+        override = _: stub;
+      };
+    in
+    pkgs.lib.mkForce stub;
+  # --locked-cmd came with Hyprland 0.56: starting locked with an older one
+  # fails evaluation.
+  startLockedOldHyprland = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    wayland.windowManager.hyprland.package = hyprlandAt "0.55.4";
+  };
+  # With strata off, the command would still start locked: refused too.
+  startLockedWithoutStrata = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    programs.strata.enable = pkgs.lib.mkForce false;
+  };
+  # The command runs the build home-manager installs (finalPackage). Not
+  # checked with XWayland off, which would compile Hyprland here.
+  sessionHyprland = hm.config.wayland.windowManager.hyprland.finalPackage;
+  oldHyprlandWarns = pkgs.lib.any (pkgs.lib.hasInfix "needs start-hyprland") (
+    (hm.extendModules {
+      modules = [ { wayland.windowManager.hyprland.package = hyprlandAt "0.52.2"; } ];
+    }).config.warnings
+  );
+  hasWatchdogWarning = pkgs.lib.any (pkgs.lib.hasInfix "needs start-hyprland") hm.config.warnings;
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
   isLua = configType == "lua";
   # What the config format cannot change is checked in hm-lua alone: each
@@ -707,6 +826,197 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .weather == {"enable": false, "units": "metric"}
     and .tiles == {"approved": []}
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
+  # The cursor reaches Hyprland's own environment, in either format.
+  grep -q 'XCURSOR_THEME.*Adwaita' ${files}/.config/hypr/${hyprFile} \
+    && grep -q 'XCURSOR_SIZE.*24' ${files}/.config/hypr/${hyprFile} \
+    || { echo "the cursor theme does not reach Hyprland's env"; cat ${files}/.config/hypr/${hyprFile}; exit 1; }
+  test ${
+    builtins.toJSON (
+      builtins.toJSON {
+        inherit (hm.config.systemd.user.sessionVariables) XCURSOR_THEME XCURSOR_SIZE;
+      }
+    )
+  } = '{"XCURSOR_SIZE":24,"XCURSOR_THEME":"Adwaita"}' \
+    || { echo "the cursor does not reach systemd's user environment"; exit 1; }
+  # Qt's platform theme and plugin path reach Hyprland's env too.
+  grep -q 'QT_QPA_PLATFORMTHEME.*qt6ct' ${files}/.config/hypr/${hyprFile} \
+    && grep -q 'QT_PLUGIN_PATH.*lib/qt-6/plugins' ${files}/.config/hypr/${hyprFile} \
+    || { echo "Qt's platform theme does not reach Hyprland's env"; cat ${files}/.config/hypr/${hyprFile}; exit 1; }
+  ${luaOnly ''
+    # The toolkits' theme (#447), as it comes: GTK 3 on adw-gtk3's dark
+    # variant, GTK 4 with no theme, the palette as libadwaita's named
+    # colours in both, the icons and the cursor.
+    gtk3=${files}/.config/gtk-3.0
+    gtk4=${files}/.config/gtk-4.0
+    for line in gtk-theme-name=adw-gtk3-dark gtk-icon-theme-name=Papirus-Dark \
+        gtk-cursor-theme-name=Adwaita gtk-cursor-theme-size=24 gtk-application-prefer-dark-theme=true; do
+      grep -qx "$line" $gtk3/settings.ini \
+        || { echo "GTK 3's settings.ini lacks $line"; cat $gtk3/settings.ini; exit 1; }
+    done
+    grep -qx 'gtk-icon-theme-name=Papirus-Dark' $gtk4/settings.ini \
+      && ! grep -q 'gtk-theme-name' $gtk4/settings.ini \
+      || { echo "GTK 4's settings.ini: no icon theme, or a theme"; cat $gtk4/settings.ini; exit 1; }
+    for css in $gtk3/gtk.css $gtk4/gtk.css; do
+      for line in 'window_bg_color #1e1e2e' 'window_fg_color #cdd6f4' 'view_bg_color #181825' \
+          'card_bg_color #313244' 'accent_bg_color #89b4fa' 'accent_fg_color #1e1e2e' \
+          'destructive_bg_color #f38ba8' 'success_color #a6e3a1' 'warning_color #f9e2af'; do
+        grep -qx "@define-color $line;" $css \
+          || { echo "$css lacks $line"; cat $css; exit 1; }
+      done
+      ! grep -q '@import' $css || { echo "$css imports a theme"; cat $css; exit 1; }
+    done
+    test ${
+      builtins.toJSON (
+        builtins.toJSON {
+          inherit (themeDconf hm.config)
+            color-scheme
+            gtk-theme
+            icon-theme
+            cursor-theme
+            cursor-size
+            ;
+        }
+      )
+    } = '{"color-scheme":"prefer-dark","cursor-size":24,"cursor-theme":"Adwaita","gtk-theme":"adw-gtk3-dark","icon-theme":"Papirus-Dark"}' \
+      || { echo "dconf's interface keys are not the theme's"; exit 1; }
+
+    # Qt: qt6ct alone, Fusion, and a colour scheme of three rows of 22
+    # colours with the palette in QPalette's places (Window is the 11th,
+    # Highlight the 13th).
+    qtct=${files}/.config/qt6ct/qt6ct.conf
+    grep -qx 'style=Fusion' $qtct && grep -qx 'custom_palette=true' $qtct \
+      && grep -qx 'fixed="monospace,9"' $qtct \
+      && grep -qx 'icon_theme=Papirus-Dark' $qtct \
+      || { echo "unexpected qt6ct.conf"; cat $qtct; exit 1; }
+    qtColors=$(sed -n 's/^color_scheme_path=//p' $qtct)
+    test "$(head -n1 "$qtColors")" = '[ColorScheme]' \
+      && test "$(grep -cE '^(active|disabled|inactive)_colors=(#ff[0-9a-f]{6}, ){21}#ff[0-9a-f]{6}$' "$qtColors")" = 3 \
+      || { echo "the Qt colour scheme is not three rows of 22 colours"; cat "$qtColors"; exit 1; }
+    test "$(sed -n 's/^active_colors=//p' "$qtColors" | cut -d, -f11,13 | tr -d ' ')" = '#ff1e1e2e,#ff89b4fa' \
+      || { echo "Window and Highlight are not the background and the accent"; cat "$qtColors"; exit 1; }
+    # Disabled text is tertiary; the rest is as active.
+    test "$(sed -n 's/^disabled_colors=//p' "$qtColors" | cut -d, -f1,11 | tr -d ' ')" = '#ff7f849c,#ff1e1e2e' \
+      || { echo "unexpected disabled colours"; cat "$qtColors"; exit 1; }
+    test ${themeQtVar hm.config} = qt6ct \
+      || { echo "QT_QPA_PLATFORMTHEME is not qt6ct"; exit 1; }
+    ! test -e ${files}/.config/qt5ct \
+      || { echo "qt5ct.conf is written without theme.qt.qt5"; exit 1; }
+
+    toolkit=${files}/.config/hypr/hyprtoolkit.conf
+    for line in 'background = 0xff1e1e2e' 'base = 0xff181825' 'text = 0xffcdd6f4' \
+        'accent = 0xff89b4fa' 'font_family = Inter' 'font_family_monospace = Test Mono' \
+        'icon_theme = Papirus-Dark'; do
+      grep -qx "$line" $toolkit || { echo "hyprtoolkit.conf lacks $line"; cat $toolkit; exit 1; }
+    done
+
+    # A light palette: the light theme, icons and scheme, and dark text on
+    # nothing: the accent is nearer the light background, so text on it is
+    # the dark foreground.
+    light=${themeLightHm.home-files}/.config
+    grep -qx 'gtk-theme-name=adw-gtk3' $light/gtk-3.0/settings.ini \
+      && grep -qx 'gtk-icon-theme-name=Papirus-Light' $light/gtk-3.0/settings.ini \
+      && ! grep -q 'prefer-dark' $light/gtk-3.0/settings.ini \
+      && grep -qx '@define-color accent_fg_color #4c4f69;' $light/gtk-4.0/gtk.css \
+      && grep -qx 'icon_theme=Papirus-Light' $light/qt6ct/qt6ct.conf \
+      || { echo "a light palette does not get the light theme"; cat $light/gtk-3.0/settings.ini $light/gtk-4.0/gtk.css; exit 1; }
+    test ${(themeDconf themeLightHm).color-scheme} = prefer-light \
+      || { echo "a light palette's dconf colour scheme is not prefer-light"; exit 1; }
+
+    # Off: none of it, as before the option.
+    test ${
+      pkgs.lib.boolToString (
+        themeOffHm.gtk.enable
+        || themeOffHm.qt.enable
+        || themeOffHm.home.pointerCursor.enable
+        || themeDconf themeOffHm != { }
+      )
+    } = false \
+      || { echo "theme.enable = false still sets GTK, Qt, the cursor or dconf"; exit 1; }
+    for f in gtk-3.0 gtk-4.0 qt6ct hypr/hyprtoolkit.conf; do
+      ! test -e ${themeOffHm.home-files}/.config/$f \
+        || { echo "theme.enable = false still writes $f"; exit 1; }
+    done
+    ! grep -q XCURSOR ${themeOffHm.home-files}/.config/hypr/${hyprFile} \
+      || { echo "theme.enable = false still sets Hyprland's cursor"; exit 1; }
+
+    # Themes of the user's own win, and reach what strata tells: dconf,
+    # hyprtoolkit and Hyprland. Another platform theme leaves no qt6ct.conf.
+    own=${themeOwnHm.home-files}/.config
+    grep -qx 'gtk-theme-name=Mine' $own/gtk-3.0/settings.ini \
+      && grep -qx 'gtk-icon-theme-name=MyIcons' $own/gtk-3.0/settings.ini \
+      && grep -qx 'gtk-cursor-theme-name=MyCursor' $own/gtk-3.0/settings.ini \
+      && grep -qx 'icon_theme = MyIcons' $own/hypr/hyprtoolkit.conf \
+      && grep -q 'XCURSOR_THEME.*MyCursor' $own/hypr/${hyprFile} \
+      || { echo "the user's own themes do not win"; cat $own/gtk-3.0/settings.ini $own/hypr/hyprtoolkit.conf; exit 1; }
+    # A cursor of the user's own keeps home-manager's size, not strata's 24.
+    grep -qx 'gtk-cursor-theme-size=32' $own/gtk-3.0/settings.ini \
+      && grep -q 'XCURSOR_SIZE.*32' $own/hypr/${hyprFile} \
+      || { echo "a cursor of the user's own takes strata's size"; cat $own/gtk-3.0/settings.ini; exit 1; }
+    # The cursor off in home-manager: no cursor variables anywhere.
+    test ${
+      pkgs.lib.boolToString (themeNoCursorHm.systemd.user.sessionVariables ? XCURSOR_THEME)
+    } = false \
+      && ! grep -q XCURSOR ${themeNoCursorHm.home-files}/.config/hypr/${hyprFile} \
+      || { echo "home.pointerCursor.enable = false still sets XCURSOR variables"; exit 1; }
+    ! grep -q QT_ $own/hypr/${hyprFile} \
+      || { echo "Qt's variables are in Hyprland's env beside another platform theme"; exit 1; }
+    ! test -e $own/qt6ct \
+      || { echo "qt6ct.conf is written beside another platform theme"; exit 1; }
+    test ${
+      builtins.toJSON (
+        builtins.toJSON {
+          inherit (themeDconf themeOwnHm) gtk-theme icon-theme cursor-theme;
+          qt = themeQtVar themeOwnHm;
+        }
+      )
+    } = '{"cursor-theme":"MyCursor","gtk-theme":"Mine","icon-theme":"MyIcons","qt":"kde"}' \
+      || { echo "the user's own themes do not reach dconf, or Qt's is replaced"; exit 1; }
+
+    # hyprqt6engine: its own file with the same colour scheme, from a
+    # package the user supplies; without one, evaluation fails.
+    hyprqt=${themeHyprQtHm.home-files}/.config/hypr/hyprqt6engine.conf
+    grep -qx '  style = Fusion' $hyprqt && grep -qx '  icon_theme = Papirus-Dark' $hyprqt \
+      && test "$(sed -n 's/^  color_scheme = //p' $hyprqt)" = "$qtColors" \
+      || { echo "unexpected hyprqt6engine.conf"; cat $hyprqt; exit 1; }
+    test ${themeQtVar themeHyprQtHm} = hyprqt6engine \
+      && ! test -e ${themeHyprQtHm.home-files}/.config/qt6ct \
+      || { echo "hyprqt6engine is not the platform theme alone"; exit 1; }
+    test ${
+      pkgs.lib.boolToString (evaluatesWith {
+        programs.strata.theme.qt.engine = "hyprqt6engine";
+      })
+    } = false \
+      || { echo "hyprqt6engine without a package evaluates"; exit 1; }
+
+    # The plugins end up where Qt looks in a profile.
+    test -e ${hyprQtPlugins}/lib/qt-6/plugins/platformthemes/libhyprqt6engine.so \
+      && test -e ${hyprQtPlugins}/lib/qt-6/plugins/styles/libhypr-style.so \
+      || { echo "hyprqt6engine's plugins are not under lib/qt-6/plugins"; exit 1; }
+
+    # A Qt style of the user's own: no platform theme, no qt6ct.conf.
+    test -z ${builtins.toJSON (themeQtVar themeQtStyleHm)} \
+      && ! test -e ${themeQtStyleHm.home-files}/.config/qt6ct \
+      || { echo "strata's platform theme is set beside the user's Qt style"; exit 1; }
+    # A qt6ct setting of the user's own joins strata's.
+    grep -qx 'style=Fusion' ${themeQtFontHm.home-files}/.config/qt6ct/qt6ct.conf \
+      && grep -q '^general=' ${themeQtFontHm.home-files}/.config/qt6ct/qt6ct.conf \
+      || { echo "a qt6ct setting of the user's own replaces strata's"; cat ${themeQtFontHm.home-files}/.config/qt6ct/qt6ct.conf; exit 1; }
+    # With GTK off, Qt is still told Papirus, so strata installs it; with
+    # GTK on, home-manager's GTK module does.
+    grep -qx 'icon_theme=Papirus-Dark' ${themeNoGtkHm.home-files}/.config/qt6ct/qt6ct.conf \
+      && test ${
+        pkgs.lib.boolToString (
+          builtins.elem pkgs.papirus-icon-theme themeNoGtkHm.home.packages
+          && builtins.elem pkgs.papirus-icon-theme hm.config.home.packages
+        )
+      } = true \
+      || { echo "the icon theme is not installed"; exit 1; }
+
+    # Qt 5 beside Qt 6: qt5ct's file too, under the name both answer to.
+    cmp ${themeQt5Hm.home-files}/.config/qt5ct/qt5ct.conf ${themeQt5Hm.home-files}/.config/qt6ct/qt6ct.conf \
+      && test ${themeQtVar themeQt5Hm} = qt5ct \
+      || { echo "theme.qt.qt5 does not set qt5ct up"; exit 1; }
+  ''}
   ${luaOnly ''
     # The sound theme package reaches strata-core before the fallback, and
     # its theme reaches GTK 3 and dconf; the default theme reaches dconf too.
@@ -1356,6 +1666,37 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "lock.command does not run strata-lockd lock"; exit 1; }
   grep -qF -- "--config $lock" ${lockCommand} \
     || { echo "lock.command locks a different config"; exit 1; }
+
+  # The session's start command (#445): Hyprland through its watchdog, with
+  # the home's own compositor as --path, and linked where the system's
+  # session entry looks for it.
+  test -x ${sessionCommand} || { echo "session.command is not executable"; exit 1; }
+  test -x ${sessionHyprland}/bin/start-hyprland || { echo "Hyprland has no start-hyprland"; exit 1; }
+  grep -qxF -- 'exec ${sessionHyprland}/bin/start-hyprland --path ${sessionHyprland}/bin/Hyprland -- "$@"' ${sessionCommand} \
+    || { echo "session.command does not run start-hyprland --path"; cat ${sessionCommand}; exit 1; }
+  test "$(readlink -f ${files}/.config/strata/session)" = ${sessionCommand} \
+    || { echo "~/.config/strata/session is not session.command"; exit 1; }
+  ${luaOnly ''
+    grep -qxF -- 'exec ${sessionHyprland}/bin/start-hyprland --path ${sessionHyprland}/bin/Hyprland -- --locked-cmd ${lockCommand} "$@"' ${lockedSessionCommand} \
+      || { echo "startLocked does not pass lock.command as --locked-cmd"; cat ${lockedSessionCommand}; exit 1; }
+    grep -qxF -- 'exec start-hyprland -- "$@"' ${nullPackageSessionCommand} \
+      || { echo "without a Hyprland package, session.command names one"; cat ${nullPackageSessionCommand}; exit 1; }
+    ${pkgs.lib.optionalString startLockedWithoutLock ''
+      echo "session.startLocked evaluates with the lock off"; exit 1
+    ''}
+    ${pkgs.lib.optionalString (startLockedWithoutAutostart || startLockedWithoutSystemd) ''
+      echo "session.startLocked evaluates with nothing to start the lock screen"; exit 1
+    ''}
+    ${pkgs.lib.optionalString (startLockedOldHyprland || startLockedWithoutStrata) ''
+      echo "session.startLocked evaluates with a Hyprland before 0.56, or with strata off"; exit 1
+    ''}
+    ${pkgs.lib.optionalString (!startLockedEvaluates) ''
+      echo "session.startLocked alone does not evaluate"; exit 1
+    ''}
+    ${pkgs.lib.optionalString (!oldHyprlandWarns || hasWatchdogWarning) ''
+      echo "the start-hyprland warning: old Hyprland ${toString oldHyprlandWarns}, this one ${toString hasWatchdogWarning}"; exit 1
+    ''}
+  ''}
 
   # The palette bind toggles the instance strata-shell.service runs:
   # quickshell finds an instance by its config path, so any other path would
