@@ -907,9 +907,13 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Project(ProjectCommand::Previous) => {
             let reply = call(&mut client, "project.previous", Value::Null)?;
             print_or(json_out, &reply, || {
-                match reply["project"]["name"].as_str() {
-                    Some(name) => format!("back to {}", clean(name)),
-                    None => "no previous project on this monitor".into(),
+                match (reply["project"]["name"].as_str(), reply["hidden"].as_str()) {
+                    (Some(name), Some(hidden)) => {
+                        let space = hidden.strip_prefix("special:").unwrap_or(hidden);
+                        format!("left {}, back to {}", clean(space), clean(name))
+                    }
+                    (Some(name), None) => format!("back to {}", clean(name)),
+                    (None, _) => "no previous project on this monitor".into(),
                 }
             });
         }
