@@ -197,6 +197,10 @@ PanelWindow {
     function setView(v) {
         if (confirm || v === view)
             return;
+        // A click on a tab while the filter is typed in: the keys go back
+        // to the handler, as Enter would, before Live is disabled (which
+        // would leave the focus nowhere).
+        keys.forceActiveFocus();
         view = v;
         notice = "";
         if (v === "about" && !aboutAsked)
