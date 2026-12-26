@@ -381,6 +381,7 @@ async fn run(config: Config) -> Result<(), String> {
                 std::time::Duration::from_secs(
                     u64::from(config.recordings.max_minutes.max(1)) * 60,
                 ),
+                config.recordings.audio,
                 hub.clone(),
                 notifications.clone(),
                 Arc::new(recording::Programs {

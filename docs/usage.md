@@ -497,7 +497,7 @@ The toast shows even in [focus mode](#notifications). Its buttons show when you 
 
 ## Screen recordings
 
-**Record the screen…** in the [palette](#palette) records a screen, a window, a project or a region. The [share picker](#sharing-the-screen) asks what, headed RECORD: screens, each project's workspace, the windows under their projects, and **A region…**, drawn with the pointer once the palette has closed. `Esc` cancels, and nothing is recorded. There is no "don't ask again": each recording asks. A window recording follows the window, wherever it goes.
+**Record the screen…** in the [palette](#palette) records a screen, a window, a project or a region. It asks first what sound to record: **No sound**, **Microphone** (your default input), **System sound** (what plays through your default output), or **Microphone and system sound**, mixed into one track. The one marked "default" is selected ([`recordings.audio`](configuration.md#general), no sound unless you set it). A muted mic records silence, so unmuting during the recording is heard; while the mic is recorded, the capture segment shows strata reading it. Then the [share picker](#sharing-the-screen) asks what, headed RECORD: screens, each project's workspace, the windows under their projects, and **A region…**, drawn with the pointer once the palette has closed. `Esc` cancels, and nothing is recorded. There is no "don't ask again": each recording asks. A window recording follows the window, wherever it goes.
 
 While it records, the red [capture segment](#camera-microphone-and-screen-in-use) says **Recording** and counts up in the peek ("Recording 0:42"), and the overlay's row for it has **Stop**. Toasts wait in the notification centre meanwhile, as they do while you share your screen, so none end up in the video.
 
@@ -507,11 +507,11 @@ While it records, the red [capture segment](#camera-microphone-and-screen-in-use
 - **Save** moves it to `~/Videos/Recordings` (the [`recordings.dir`](configuration.md#general) option) as `Recording 2026-12-26 14.02.11.mp4`, never overwriting a file.
 - **Copy** puts the file itself on the clipboard: paste it into a file manager or a chat to attach it. The temporary file stays until you log out, since the clipboard only names it.
 
-A recording stops by itself after 30 minutes ([`recordings.maxMinutes`](configuration.md#general)), or when `$XDG_RUNTIME_DIR`, which lives in memory, has less than 256 MiB left; the toast says why. It is video only: no sound. It records with gpu-screen-recorder, on the GPU where it can (VA-API or NVENC) and on the CPU otherwise.
+A recording stops by itself after 30 minutes ([`recordings.maxMinutes`](configuration.md#general)), or when `$XDG_RUNTIME_DIR`, which lives in memory, has less than 256 MiB left; the toast says why. It records with gpu-screen-recorder, on the GPU where it can (VA-API or NVENC) and on the CPU otherwise.
 
 Recording needs strata's share picker (`sharePicker.enable`, on by default): without it, the palette does not offer it. Nothing starts when `$XDG_RUNTIME_DIR` is already nearly full; a toast says so. Save the recordings waiting in toasts (Save moves them out), or log out.
 
-`strata record` starts a recording or stops the one running (`strata record start | stop` do one each), for a bind of your own: there is no default key.
+`strata record` starts a recording or stops the one running (`strata record start | stop` do one each), for a bind of your own: there is no default key. It does not ask for the sound: it records `recordings.audio`, or what `--audio none | mic | system | both` says.
 
 **When an app takes a screenshot** through the portal (a screenshot button in Firefox, Flatpak apps, `Print` in a GNOME app), strata takes it the same way: an area picked with the pointer when the app asks you to choose (click a window for just that window, `Esc` to cancel, and the app is told you cancelled), or the focused monitor or window when it asks for one. The image goes to the app, not to a toast. Like any other shot, its file stays under `$XDG_RUNTIME_DIR` until you log out. An app that picks a colour still gets hyprpicker.
 

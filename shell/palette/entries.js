@@ -209,10 +209,10 @@ function elapsedText(ms) {
 }
 
 // Screen recording (#434), from strata-core's `recording` part (null
-// without it): "Record the screen…" (the share picker then asks what),
-// "Cancel the recording" while that picker is up, "Stop recording" while
-// one runs. One key whichever way it goes, as the toggles have. `now` is
-// Date.now().
+// without it): "Record the screen…" (the sound to record comes first, then
+// the share picker asks what), "Cancel the recording" while that picker is
+// up, "Stop recording" while one runs. One key whichever way it goes, as
+// the toggles have. `now` is Date.now().
 function recording(part, now) {
     if (!part || part.state === "stopping")
         return [];
@@ -220,21 +220,63 @@ function recording(part, now) {
         kind: "action",
         key: "toggle:recording",
         glyph: "●",
-        extra: "record recording video screencast capture screen clip mp4",
-        powerCall: { method: "recording.stop", params: {} }
+        extra: "record recording video screencast capture screen clip mp4 audio sound mic microphone"
     };
+    const stop = { method: "recording.stop", params: {} };
     if (part.state === "recording") {
         entry.label = "Stop recording";
-        entry.hint = "recording · " + elapsedText(now - (part.started ?? now));
+        const heard = soundWords[part.audio];
+        entry.hint = "recording · " + elapsedText(now - (part.started ?? now)) + (heard ? " · " + heard : "");
+        entry.powerCall = stop;
     } else if (part.state === "picking") {
         entry.label = "Cancel the recording";
         entry.hint = "choosing what to record";
+        entry.powerCall = stop;
     } else {
         entry.label = "Record the screen…";
         entry.hint = "a screen, window, project or region";
-        entry.powerCall = { method: "recording.start", params: {} };
+        // The sound to record first (#494): recordSounds.
+        entry.recordSound = true;
     }
     return [entry];
+}
+
+// What a running recording hears, for its hint (none says nothing).
+const soundWords = { mic: "mic", system: "system sound", both: "mic and system sound" };
+
+// The sound step of "Record the screen…" (#494): the four, in this order,
+// whatever `recordings.audio` is (the `recording` part's `audio` while
+// idle), which is marked "default" and selected first
+// (recordSoundDefault). Enter starts the recording with it; the share
+// picker follows. Typed text filters them by label.
+const recordSoundRows = [
+    { audio: "none", glyph: "○", label: "No sound", hint: "video only" },
+    { audio: "mic", glyph: "🎙", label: "Microphone", hint: "your default input" },
+    { audio: "system", glyph: "🔊", label: "System sound", hint: "what plays through your default output" },
+    { audio: "both", glyph: "◐", label: "Microphone and system sound", hint: "mixed into one track" }
+];
+
+function recordSounds(part, query) {
+    const fallback = recordSoundDefault(part);
+    const q = String(query ?? "").trim().toLowerCase();
+    return recordSoundRows.filter(r => q === "" || r.label.toLowerCase().includes(q)).map(r => ({
+                entry: {
+                    kind: "action",
+                    key: "record-sound:" + r.audio,
+                    glyph: r.glyph,
+                    label: r.label,
+                    hint: r.audio === fallback ? "default · " + r.hint : r.hint,
+                    powerCall: { method: "recording.start", params: { audio: r.audio } }
+                },
+                positions: []
+            }));
+}
+
+// `recordings.audio`, as the idle `recording` part says it ("none" when it
+// does not).
+function recordSoundDefault(part) {
+    const audio = part?.audio;
+    return recordSoundRows.some(r => r.audio === audio) ? audio : "none";
 }
 
 // What approving a design asks for in each project (#386,

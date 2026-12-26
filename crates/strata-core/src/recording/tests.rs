@@ -59,7 +59,7 @@ struct FakeTools {
     start_fails: Option<String>,
     /// To make the running recorder exit by itself.
     exit: StdMutex<Option<mpsc::UnboundedSender<Result<(), String>>>>,
-    started: StdMutex<Vec<PathBuf>>,
+    started: StdMutex<Vec<(PathBuf, Audio)>>,
     log: Arc<StdMutex<Vec<&'static str>>>,
 }
 
@@ -77,11 +77,11 @@ impl FakeTools {
 }
 
 impl Tools for FakeTools {
-    fn start(&self, path: &Path) -> Result<Box<dyn Running>, String> {
+    fn start(&self, path: &Path, audio: Audio) -> Result<Box<dyn Running>, String> {
         if let Some(err) = &self.start_fails {
             return Err(err.clone());
         }
-        self.started.lock().unwrap().push(path.to_owned());
+        self.started.lock().unwrap().push((path.to_owned(), audio));
         let (exit_tx, exits) = mpsc::unbounded_channel();
         *self.exit.lock().unwrap() = Some(exit_tx.clone());
         Ok(Box::new(FakeRunning {
@@ -187,6 +187,8 @@ impl Fixture {
         let recorder = Recorder::new(
             temp.clone(),
             max,
+            // `recordings.audio`, for a start that does not say.
+            Audio::Mic,
             hub.clone(),
             router,
             tools.clone(),
@@ -263,10 +265,10 @@ const LONG: Duration = Duration::from_secs(3600);
 async fn a_recording_is_picked_runs_and_is_offered_once_stopped() {
     let f = Fixture::new(FakeTools::new(OnStop::Write), LONG);
     assert_eq!(f.state(), "idle");
-    f.recorder.start().unwrap();
+    f.recorder.start(None).unwrap();
     f.until("picking").await;
     // A second start meanwhile is refused.
-    assert!(f.recorder.start().is_err());
+    assert!(f.recorder.start(None).is_err());
     for _ in 0..200 {
         if f.expected() {
             break;
@@ -309,7 +311,7 @@ async fn a_recording_is_picked_runs_and_is_offered_once_stopped() {
 
 /// Starts a recording and waits for its pick to be expected.
 async fn picking(f: &Fixture) {
-    f.recorder.start().unwrap();
+    f.recorder.start(None).unwrap();
     for _ in 0..200 {
         if f.expected() {
             return;
@@ -349,7 +351,7 @@ async fn stopping_while_picking_cancels() {
 #[tokio::test]
 async fn toggling_starts_then_stops() {
     let f = Fixture::new(FakeTools::new(OnStop::Write), LONG);
-    assert_eq!(f.recorder.toggle().unwrap(), json!({"recording": true}));
+    assert_eq!(f.recorder.toggle(None).unwrap(), json!({"recording": true}));
     for _ in 0..200 {
         if f.expected() {
             break;
@@ -358,7 +360,10 @@ async fn toggling_starts_then_stops() {
     }
     f.choose(json!({"screen": "DP-1"}));
     f.until("recording").await;
-    assert_eq!(f.recorder.toggle().unwrap(), json!({"recording": false}));
+    assert_eq!(
+        f.recorder.toggle(None).unwrap(),
+        json!({"recording": false})
+    );
     f.until("idle").await;
     assert_eq!(f.offer.offered.lock().unwrap().len(), 1);
 }
@@ -385,7 +390,7 @@ async fn a_recorder_that_cannot_start_says_why() {
     let mut tools = FakeTools::new(OnStop::Write);
     tools.start_fails = Some("Cannot run gpu-screen-recorder: not found".into());
     let f = Fixture::new(tools, LONG);
-    f.recorder.start().unwrap();
+    f.recorder.start(None).unwrap();
     f.until("idle").await;
     for _ in 0..200 {
         if !f.offer.failed.lock().unwrap().is_empty() {
@@ -459,7 +464,7 @@ async fn a_recorder_that_dies_mid_recording_still_offers_what_it_wrote() {
     picking(&f).await;
     f.choose(json!({"screen": "DP-1"}));
     f.until("recording").await;
-    let path = f.tools.started.lock().unwrap()[0].clone();
+    let path = f.tools.started.lock().unwrap()[0].0.clone();
     std::fs::write(&path, b"some frames").unwrap();
     let exit = f.tools.exit.lock().unwrap().clone().unwrap();
     exit.send(Err("gpu-screen-recorder: GPU reset".into()))
@@ -494,7 +499,7 @@ async fn a_pick_that_never_starts_fails_the_recording() {
         ..FakePicks::default()
     };
     let f = Fixture::with(FakeTools::new(OnStop::Write), LONG, picks);
-    f.recorder.start().unwrap();
+    f.recorder.start(None).unwrap();
     f.until("picking").await;
     // xdph runs its own picker: strata's never asks.
     tokio::time::sleep(PICK_WAIT + Duration::from_secs(1)).await;
@@ -529,7 +534,7 @@ async fn a_nearly_full_temporary_folder_starts_nothing() {
     let tools = FakeTools::new(OnStop::Write);
     *tools.free.lock().unwrap() = [MIN_FREE - 1].into();
     let f = Fixture::new(tools, LONG);
-    f.recorder.start().unwrap();
+    f.recorder.start(None).unwrap();
     f.until("idle").await;
     for _ in 0..200 {
         if !f.offer.failed.lock().unwrap().is_empty() {
@@ -557,14 +562,14 @@ async fn expected(f: &Fixture) {
 #[tokio::test]
 async fn a_start_right_after_a_recording_ends_is_published() {
     let f = Fixture::new(FakeTools::new(OnStop::Write), LONG);
-    f.recorder.start().unwrap();
+    f.recorder.start(None).unwrap();
     for _ in 0..20 {
         expected(&f).await;
         f.choose(json!({"screen": "DP-1"}));
         f.until("recording").await;
         f.recorder.stop().unwrap();
         // Started again the moment the last one lets it.
-        while f.recorder.start().is_err() {
+        while f.recorder.start(None).is_err() {
             tokio::task::yield_now().await;
         }
         // The ending recording's idle never lands over it.
@@ -573,4 +578,65 @@ async fn a_start_right_after_a_recording_ends_is_published() {
     }
     f.recorder.stop().unwrap();
     f.until("idle").await;
+}
+
+#[tokio::test]
+async fn a_recording_hears_what_start_says_else_the_setting() {
+    let f = Fixture::new(FakeTools::new(OnStop::Write), LONG);
+    // Idle, the part offers the setting.
+    assert_eq!(f.part()["audio"], "mic");
+
+    f.recorder.start(Some(Audio::Both)).unwrap();
+    f.until("picking").await;
+    assert_eq!(f.part()["audio"], "both");
+    for _ in 0..200 {
+        if f.expected() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    f.choose(json!({"output": "DP-1"}));
+    f.until("recording").await;
+    assert_eq!(f.part()["audio"], "both");
+    f.recorder.stop().unwrap();
+    f.until("idle").await;
+    assert_eq!(f.part()["audio"], "mic");
+
+    f.recorder.start(None).unwrap();
+    f.until("picking").await;
+    assert_eq!(f.part()["audio"], "mic");
+    for _ in 0..200 {
+        if f.tools.started.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    f.recorder.stop().unwrap();
+    f.until("idle").await;
+    let heard: Vec<Audio> = f
+        .tools
+        .started
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, a)| *a)
+        .collect();
+    assert_eq!(heard, vec![Audio::Both, Audio::Mic]);
+}
+
+#[test]
+fn audio_is_given_to_gpu_screen_recorder_as_one_track() {
+    assert!(Audio::None.args().is_empty());
+    assert_eq!(Audio::Mic.args(), ["-a", "default_input"]);
+    assert_eq!(Audio::System.args(), ["-a", "default_output"]);
+    assert_eq!(Audio::Both.args(), ["-a", "default_output|default_input"]);
+}
+
+#[test]
+fn start_params_take_an_audio() {
+    let p: StartParams = serde_json::from_value(json!({"audio": "system"})).unwrap();
+    assert_eq!(p.audio, Some(Audio::System));
+    let p: StartParams = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(p.audio, None);
+    assert!(serde_json::from_value::<StartParams>(json!({"audio": "loud"})).is_err());
 }

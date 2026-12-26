@@ -64,6 +64,9 @@ enum Command {
     Record {
         #[arg(value_enum, default_value = "toggle")]
         action: RecordAction,
+        /// What it hears when it starts; default `recordings.audio`.
+        #[arg(long, value_enum)]
+        audio: Option<RecordAudio>,
     },
     /// The screen-share picker xdg-desktop-portal-hyprland runs: offers
     /// its screens, projects, windows and a region in the palette and
@@ -259,6 +262,29 @@ enum RecordAction {
     Start,
     /// Stop the recording running.
     Stop,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RecordAudio {
+    /// No sound.
+    None,
+    /// The microphone (the default input).
+    Mic,
+    /// The system's sound (the default output).
+    System,
+    /// The microphone and the system's sound, in one track.
+    Both,
+}
+
+impl RecordAudio {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Mic => "mic",
+            Self::System => "system",
+            Self::Both => "both",
+        }
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1187,13 +1213,17 @@ fn run(cli: Cli) -> Result<(), String> {
                 json!({ "target": target.as_str() }),
             )?;
         }
-        Command::Record { action } => {
-            let method = match action {
-                RecordAction::Toggle => "recording.toggle",
-                RecordAction::Start => "recording.start",
-                RecordAction::Stop => "recording.stop",
+        Command::Record { action, audio } => {
+            let (method, params) = match action {
+                RecordAction::Toggle => ("recording.toggle", audio),
+                RecordAction::Start => ("recording.start", audio),
+                RecordAction::Stop => ("recording.stop", None),
             };
-            call(&mut client, method, json!({}))?;
+            let params = match params {
+                Some(audio) => json!({ "audio": audio.as_str() }),
+                None => json!({}),
+            };
+            call(&mut client, method, params)?;
         }
         Command::Scratch(ScratchCommand::Hide) => {
             call(&mut client, "scratch.hide", Value::Null)?;

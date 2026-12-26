@@ -501,6 +501,9 @@ pub struct RecordingsConfig {
     pub recorder: String,
     /// The longest a recording runs before it is stopped for the user.
     pub max_minutes: u32,
+    /// What a recording hears when `recording.start` does not say: the
+    /// palette offers it first.
+    pub audio: crate::recording::Audio,
 }
 
 impl Default for RecordingsConfig {
@@ -510,6 +513,7 @@ impl Default for RecordingsConfig {
             dir: None,
             recorder: "gpu-screen-recorder".into(),
             max_minutes: 30,
+            audio: crate::recording::Audio::None,
         }
     }
 }
@@ -983,7 +987,7 @@ mod tests {
                 "spend": {"weeklyAlertUsd": 50},
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate", "powerSaver": 15},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
-                "recordings": {"enable": false, "dir": "~/Clips", "recorder": "/bin/gpu-screen-recorder", "maxMinutes": 10},
+                "recordings": {"enable": false, "dir": "~/Clips", "recorder": "/bin/gpu-screen-recorder", "maxMinutes": 10, "audio": "both"},
                 "share": {"slurp": "/bin/slurp"},
                 "capture": {"pwDump": "/bin/pw-dump"},
                 "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]},
@@ -1006,6 +1010,7 @@ mod tests {
                 dir: Some("~/Clips".into()),
                 recorder: "/bin/gpu-screen-recorder".into(),
                 max_minutes: 10,
+                audio: crate::recording::Audio::Both,
             }
         );
         assert_eq!(config.capture.pw_dump, "/bin/pw-dump");
