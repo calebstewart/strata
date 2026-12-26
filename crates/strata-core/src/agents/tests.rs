@@ -12459,7 +12459,7 @@ async fn a_queued_reply_is_held_edited_and_sent_again_in_its_place() {
         host.calls(),
         [(
             "agent.host.release".to_owned(),
-            json!({"session": session, "uuid": first, "text": "also the changelog"})
+            json!({"session": session, "uuid": first, "text": "also the changelog", "refs": ""})
         )]
     );
     let q = queued();
@@ -13119,6 +13119,155 @@ async fn a_card_outlives_a_restart_and_goes_with_its_agent() {
         .query_row("SELECT count(*) FROM session_proposals", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn a_session_reference_tells_the_agent_which_session_it_is() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    service.set_projects(Some(&json!([{
+        "id": 1, "name": "repo", "path": repo, "workspace": "repo", "open": true,
+        "active": false, "windows": 0, "terminals": 0, "lastOpenedAt": null
+    }])));
+    let spawn = |prompt: &str, title: &str| {
+        registry.call(
+            "agent.spawn",
+            json!({"cwd": repo, "prompt": prompt, "title": title}),
+        )
+    };
+    let other = spawn("fix the lock footer", "Lock footer").await.unwrap();
+    let gone = spawn("retry the fingerprint", "Fingerprint retry")
+        .await
+        .unwrap();
+    let me = spawn("look around", "Me").await.unwrap();
+    let id = me["agent"].as_str().unwrap().to_owned();
+    let other_branch = other["branch"].as_str().unwrap().to_owned();
+    let gone_branch = gone["branch"].as_str().unwrap().to_owned();
+    registry
+        .call("agent.forget", json!({"id": gone["agent"]}))
+        .await
+        .unwrap();
+    host.calls();
+
+    // A reference to an open session, one to a closed one, a bare
+    // @branch (a file mention) and one that names nothing.
+    let text = format!(
+        "tell @session:{other_branch}. Compare (@session:{gone_branch}) and @{other_branch}, not @session:nope"
+    );
+    service.prompt(&id, text.clone()).await.unwrap();
+    let calls = host.calls();
+    let prompt = calls[0].1["prompt"].as_str().unwrap();
+    // The host keeps the user's own text.
+    assert_eq!(calls[0].1["text"], text.as_str());
+    assert!(
+        prompt.starts_with(&format!(
+            "{text}\n\n<strata-session-ref branch=\"{other_branch}\" agent={}",
+            json!(other["agent"])
+        )),
+        "{prompt}"
+    );
+    assert_eq!(
+        prompt.matches("<strata-session-ref ").count(),
+        2,
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("is the session \"Lock footer\" in this project"),
+        "{prompt}"
+    );
+    // Its title reaches Claude Code after its first turn: until then it
+    // is messaged by its worktree's name.
+    let dir = link::display_name(Path::new(other["worktree"].as_str().unwrap()));
+    assert!(
+        prompt.contains(&format!("SendMessage to its name {}", json!(dir))),
+        "{prompt}"
+    );
+    assert!(prompt.contains("\"Fingerprint retry\""), "{prompt}");
+    assert!(
+        prompt.contains("which has ended (closed just now): it can't receive messages"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("nope\""), "{prompt}");
+
+    // Read back, the blocks are references, not the user's words.
+    let (rest, refs) = super::session_refs::split(prompt);
+    assert_eq!(rest, text);
+    assert_eq!(
+        refs.iter()
+            .map(|r| (r.branch.as_str(), r.state.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (other_branch.as_str(), "running"),
+            (gone_branch.as_str(), "ended")
+        ]
+    );
+
+    // A first prompt references too; its brief keeps the text alone.
+    let started = spawn(&format!("follow @session:{other_branch}"), "Follower")
+        .await
+        .unwrap();
+    let calls = host.calls();
+    let first = calls
+        .iter()
+        .find(|(m, _)| m == "agent.host.spawn")
+        .unwrap()
+        .1["prompt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(first.contains("<strata-session-ref "), "{first}");
+    let brief = registry
+        .call("agent.brief", json!({"agent": started["agent"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        brief["brief"],
+        format!("follow @session:{other_branch}").as_str(),
+        "{brief}"
+    );
+    // The host gets the user's own text too, to give back.
+    let spawned = calls.iter().find(|(m, _)| m == "agent.host.spawn").unwrap();
+    assert_eq!(
+        spawned.1["text"],
+        format!("follow @session:{other_branch}").as_str()
+    );
+
+    // A slash command's arguments and a shell command get no blocks.
+    for command in [
+        format!("/compact keep @session:{other_branch}"),
+        format!("  !git log @session:{other_branch}"),
+    ] {
+        assert!(
+            service.session_ref_blocks(&id, &command).is_empty(),
+            "{command}"
+        );
+    }
+    // An edit asks for the edited text's blocks (agent.host.release's
+    // `refs`): these.
+    assert_eq!(
+        service
+            .session_ref_blocks(&id, &format!("now @session:{gone_branch}"))
+            .len(),
+        1
+    );
+
+    // Until its title reaches Claude Code (after a turn), a session is
+    // messaged by its worktree's name.
+    let follower = started["agent"].as_str().unwrap();
+    assert!(service.lock().title_pending.contains(follower));
+    let follower_branch = started["branch"].as_str().unwrap();
+    let block = service
+        .session_ref_blocks(&id, &format!("ask @session:{follower_branch}"))
+        .remove(0);
+    let dir = link::display_name(Path::new(started["worktree"].as_str().unwrap()));
+    assert!(
+        block.contains(&format!("SendMessage to its name {}", json!(dir))),
+        "{block}"
+    );
 }
 
 /// Records the sounds asked for, by first name.

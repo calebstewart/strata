@@ -381,6 +381,17 @@ impl Client {
     /// Calls `method` and waits for its response. Notifications that arrive
     /// meanwhile (a subscribed state stream) are skipped.
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, ClientError> {
+        self.call_watching(method, params, |_, _| {})
+    }
+
+    /// As [`Client::call`], handing each notification that arrives before
+    /// the response to `notified` (with the client, to change its timeout).
+    pub fn call_watching(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut notified: impl FnMut(&Value, &Client),
+    ) -> Result<Value, ClientError> {
         let id = self.next_id;
         self.next_id += 1;
         let request = Request {
@@ -396,6 +407,10 @@ impl Client {
 
         loop {
             let message = self.read_message()?;
+            if message.get("id").is_none() && message.get("method").is_some() {
+                notified(&message, self);
+                continue;
+            }
             if message.get("id") != Some(&Value::from(id)) {
                 continue;
             }

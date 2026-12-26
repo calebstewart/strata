@@ -175,6 +175,7 @@ fn prompt(text: &str) -> Option<Body> {
             via: None,
             uuid: None,
             attachments: Vec::new(),
+            session_refs: Vec::new(),
         });
     }
     if t.starts_with("<local-command-")
@@ -200,6 +201,7 @@ fn prompt(text: &str) -> Option<Body> {
             via: None,
             uuid: None,
             attachments: Vec::new(),
+            session_refs: Vec::new(),
         });
     }
     // strata's notes on intake's cards (`agents/receipts.rs`) and what
@@ -208,10 +210,11 @@ fn prompt(text: &str) -> Option<Body> {
     // added (`agents/design.rs`, `agents/review_notes.rs`), split off to
     // show as cards; a block that does not read back stays in the text.
     let (text, receipts) = receipts::split(text);
+    let (text, session_refs) = crate::agents::session_refs::split(&text);
     let (text, strata) = split_strata(&text);
     // An approval (agents/approve.rs) carries its marker last.
     let (text, design_approved) = match crate::agents::approve::split_marker(text) {
-        Some((rest, approved)) => (rest, Some(approved)),
+        Some((rest, approved)) => (rest, Some(Box::new(approved))),
         None => (text.to_owned(), None),
     };
     let (text, design_notes) = match split_block(&text) {
@@ -235,6 +238,7 @@ fn prompt(text: &str) -> Option<Body> {
         via: phone.then_some(crate::agents::phone::Via::Phone),
         uuid: None,
         attachments: Vec::new(),
+        session_refs,
     })
 }
 
@@ -309,6 +313,7 @@ fn attach_to_prompt(items: &mut Vec<Item>, found: Vec<Sent>, id: String, at: i64
             via: None,
             uuid: None,
             attachments: found,
+            session_refs: Vec::new(),
         },
     });
 }
@@ -775,6 +780,7 @@ fn queued_command(entry: &Value, calls: &Calls) -> Option<Body> {
                     via: None,
                     uuid: None,
                     attachments: Vec::new(),
+                    session_refs: Vec::new(),
                 },
                 None => return None,
             };

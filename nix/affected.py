@@ -226,7 +226,7 @@ def plan_for(root, changed, deleted):
         elif path == "nix/package.nix":
             plan.checks.update(["strata", "strata-tests"])
             plan.notes.append(
-                "nix/package.nix changed: strata is the release build and strata-tests every Rust test, each a few minutes"
+                "nix/package.nix changed: strata is the release build and strata-tests every Rust test, each a few minutes with their dependencies rebuilt"
             )
             covered = True
         elif path in ("nix/sidecar.nix", "sidecar/pyproject.toml"):

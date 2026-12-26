@@ -28,7 +28,9 @@ function colours(theme) {
         added: theme.ok,
         removed: theme.error,
         hunk: theme.accent,
-        gutter: theme.text3
+        gutter: theme.text3,
+        // A session reference in a sent prompt (Conversation.qml).
+        session: theme.accent
     };
 }
 

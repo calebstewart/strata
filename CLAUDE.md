@@ -50,8 +50,8 @@ Avoid these mid-loop:
 
 - `nix flake check`.
 - `nix build .#checks.x86_64-linux.strata-tests` to test Rust: it builds
-  every test binary from scratch and runs all of them, a few minutes. Use
-  cargo.
+  every test binary of the workspace's crates from scratch and runs all of
+  them, over a minute. Use cargo.
 - `--rebuild`, unless you are chasing a flake.
 - An unfiltered run of every Rust test, when one module's tests answer the
   question.
@@ -73,6 +73,12 @@ nix flake check --keep-going
 
 `--keep-going`: plain `nix flake check` stops at the first failed check and
 hides the rest.
+
+After a Rust edit the check takes about 105 s: the `strata` package and
+the `strata-tests` check each compile the workspace's crates on top of
+dependencies built once (`.#strata.deps`, `.#checks.x86_64-linux.strata-tests.deps`).
+A change to `Cargo.lock` or to any `Cargo.toml` rebuilds those first, so
+the next full check is cold: about 215 s.
 
 ### Flaky under load
 

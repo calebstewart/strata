@@ -305,6 +305,92 @@ Rectangle {
             c.files = [];
         }
 
+        function test_at_mentions_offer_sessions_above_files() {
+            const edit = layers()[2];
+            c.files = ["shell/lock/LockSurface.qml", "lock-footer", "README.md"];
+            c.sessions = [
+                {agent: "claude-code:a", title: "Lock footer: battery", branch: "lock-footer", state: "waiting_input", review: false, since: Date.now() - 120000},
+                {agent: "claude-code:b", title: "Lock clock after resume", branch: "lock-clock-396", state: "running", review: false, since: 0},
+                {agent: "claude-code:c", title: "Fingerprint retry", branch: "lockd-fprint", state: "ended", review: false, since: 0, recent: true},
+                {agent: "claude-code:d", title: "Weird", branch: "has space", state: "idle", review: false, since: 0},
+                {agent: "claude-code:e", title: "Old lock work", branch: "old-lock", state: "ended", review: false, since: 0, recent: false},
+                {agent: "claude-code:f", title: "Title pending fix", branch: "title-pending-fix", state: "idle", review: false, since: 0}
+            ];
+            c.forceActiveFocus();
+            // A bare @: open sessions only, then files.
+            c.text = "@";
+            edit.cursorPosition = 1;
+            verify(c.popupOpen);
+            compare(c.sessionCount, 3);
+            compare(c.matches.slice(0, 3).map(m => m.branch), ["lock-footer", "lock-clock-396", "title-pending-fix"]);
+            compare(c.matches.slice(3), c.files);
+            // Only a word or branch that starts with what was typed, or
+            // contains it, comes before the files: `@til` is a file's.
+            c.files = ["shell/lock/LockSurface.qml", "lock-footer", "README.md", "shell/overlay/Tile.qml"];
+            c.text = "@til";
+            edit.cursorPosition = edit.length;
+            compare(c.sessionCount, 0);
+            compare(c.matches[0], "shell/overlay/Tile.qml");
+            // Typed: ended ones too, after open ones; never a branch a
+            // reference cannot name.
+            c.text = "@lock";
+            edit.cursorPosition = edit.length;
+            compare(c.matches.filter(m => typeof m !== "string").map(m => m.branch), ["lock-footer", "lock-clock-396", "lockd-fprint"]);
+            compare(c.sessionStateLine(c.matches[0]), "needs you · 2 m");
+            // Tab inserts the reference, as text.
+            keyClick(Qt.Key_Tab);
+            compare(c.text, "@session:lock-footer ");
+            verify(!c.popupOpen);
+            // A file named like a branch stays a file mention.
+            c.text = "@lock-foo";
+            edit.cursorPosition = edit.length;
+            c.chosen = c.matches.indexOf("lock-footer");
+            keyClick(Qt.Key_Tab);
+            compare(c.text, "@lock-footer ");
+            // `@session:` typed out lists sessions alone, ended ones too.
+            c.text = "@session:";
+            edit.cursorPosition = edit.length;
+            compare(c.matches.map(m => m.branch), ["lock-footer", "lock-clock-396", "title-pending-fix", "lockd-fprint"]);
+            c.text = "@session:fpr";
+            edit.cursorPosition = edit.length;
+            keyClick(Qt.Key_Return);
+            compare(c.text, "@session:lockd-fprint ");
+            compare(submits.count, 0);
+
+            // Highlighted: in the accent when it names a session, with a
+            // wavy underline when not; the text drawn is the text typed.
+            c.text = "tell @session:lock-footer. and @session:nope, not me@session:lock-footer";
+            const runs = c.runs(c.text);
+            compare(runs.map(r => r[0]).join(""), c.text);
+            compare(runs.filter(r => r[1] === "sessionRef").map(r => r[0]), ["@session:lock-footer"]);
+            compare(runs.filter(r => r[1] === "sessionBad").map(r => r[0]), ["@session:nope"]);
+            verify(c.html(runs, false).indexOf("text-underline-style:wave") >= 0);
+            // The hint line names one that names nothing, while the caret
+            // is in it.
+            edit.cursorPosition = c.text.indexOf("nope") + 2;
+            compare(c.unresolvedRef, "nope");
+            edit.cursorPosition = 3;
+            compare(c.unresolvedRef, "");
+            // One closed long ago is not offered, but still names a session.
+            c.text = "@session:old-lock";
+            compare(c.runs(c.text)[0], ["@session:old-lock", "sessionRef"]);
+            edit.cursorPosition = edit.length;
+            keyClick(" ");
+            compare(c.unresolvedRef, "");
+            c.text = "@old";
+            edit.cursorPosition = edit.length;
+            compare(c.sessionCount, 0);
+            // In a slash or shell command, nothing is a reference.
+            c.text = "/compact @session:nope";
+            verify(!c.runs(c.text).some(r => r[1] === "sessionRef" || r[1] === "sessionBad"));
+            edit.cursorPosition = edit.length;
+            compare(c.unresolvedRef, "");
+
+            c.text = "";
+            c.files = [];
+            c.sessions = [];
+        }
+
         function test_design_notes_show_above_the_box_and_go_with_enter() {
             c.text = "";
             const bar = find(c, x => x instanceof NotesBar);

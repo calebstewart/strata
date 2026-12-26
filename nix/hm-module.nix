@@ -30,6 +30,8 @@
 #                    icons from the palette (declares its own options)
 #   hm/share.nix     the screen-share picker: xdph's xdph.conf (declares its
 #                    own options)
+#   hm/dialogs.nix   Hyprland's dialogs as a strata card: a hyprland-dialog
+#                    in the profile (declares its own option)
 #   hm/nightlight.nix  night light: hyprsunset's service (declares its own
 #                    options)
 #   hm/portals.nix   portal routing (xdg.portal, strata-portals.conf,
@@ -38,6 +40,8 @@
 #   hm/polkit.nix    the polkit authentication agent: strata-core's
 #                    `polkit` config and the check against another agent
 #                    (declares its own options)
+#   hm/ozone.nix     Wayland for Electron apps: ELECTRON_OZONE_PLATFORM_HINT
+#                    in the session (declares its own option)
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -70,8 +74,10 @@
     ./hm/alacritty.nix
     ./hm/theme.nix
     ./hm/share.nix
+    ./hm/dialogs.nix
     ./hm/portals.nix
     ./hm/polkit.nix
     ./hm/nightlight.nix
+    ./hm/ozone.nix
   ];
 }

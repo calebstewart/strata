@@ -113,6 +113,7 @@ pub fn archive_text(turns: &[(bool, String)]) -> (Option<String>, String) {
     for (prompt, text) in turns {
         let (text, receipts) = if *prompt {
             let (rest, receipts) = receipts::split(text);
+            let (rest, _) = super::session_refs::split(&rest);
             (split_strata(&rest).0.to_owned(), receipts)
         } else {
             (text.clone(), Vec::new())
