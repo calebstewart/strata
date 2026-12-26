@@ -314,7 +314,7 @@ strata-core's NetworkManager secret agent ([design.md](design.md#network-secrets
 
 Joining a Wi-Fi network that is not saved (#432), in the [`wifi` part](#parts).
 
-- **`wifi.join`**: params `{"ssid": string, "hidden"?: bool}`. Joins the network: a saved profile of that name is brought up; otherwise strata-core makes one from the strongest access point of that name (its security from the access point's flags; WPA personal for a `hidden` one no access point answers to), kept to this user (`connection.permissions`), with no secret, and asks NetworkManager to add it in memory and bring it up (`AddAndActivateConnection2`, `persist: memory`). NetworkManager asks its secret agents for the password. The profile is saved to disk once the connection is up, and deleted when it fails. One at a time. Returns `{"joining": true}` once started; the join goes on in the part. -32602 for a name that is empty or over 32 bytes, -32603 while another join is under way. An enterprise (802.1x) network, one not in range, or a failure (`no password given`, `no answer`, `couldn't connect`, …) ends the join with that reason as its error.
+- **`wifi.join`**: params `{"ssid": string, "hidden"?: bool}`. Joins the network: a saved profile of that name is brought up; otherwise strata-core makes one from the strongest access point of that name (its security from the access point's flags; WPA personal for a `hidden` one no access point answers to), kept to this user (`connection.permissions`), with no secret, and asks NetworkManager to add it in memory and bring it up (`AddAndActivateConnection2`, `persist: memory`). NetworkManager asks its secret agents for the password. The profile is saved to disk once the connection is up, and deleted when it fails. One at a time. Returns `{"joining": true, "attempt": int}` once started; the join goes on in the part, and is over when the part's `attempt` is at least that and `joining` is `""` (the reply and the part's change can come in either order). -32602 for a name that is empty or over 32 bytes, -32603 while another join is under way. An enterprise (802.1x) network, one not in range, or a failure (`no password given`, `no answer`, `couldn't connect`, …) ends the join with that reason as its error.
 
 ### Bluetooth pairing
 
@@ -1410,10 +1410,10 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 **`wifi`**: joining a Wi-Fi network that is not saved (`wifi.join`).
 
 ```json
-{"joining": "Café Lumen", "errors": {"NETGEAR-71": "no password given"}}
+{"joining": "Café Lumen", "errors": {"NETGEAR-71": "no password given"}, "attempt": 4}
 ```
 
-`joining` is the network being joined, or `""`. `errors` is why the last join of each network failed, by name, until it is tried again.
+`joining` is the network being joined, or `""`. `attempt` counts the joins started since strata-core started. `errors` is why the last join of each network failed, by name, until it is tried again.
 
 **`bluetooth`**: the BlueZ pairing agent, the pairing in progress and what BlueZ asks for it ([Bluetooth pairing](#bluetooth-pairing)).
 

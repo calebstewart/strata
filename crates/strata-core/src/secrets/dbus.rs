@@ -72,6 +72,10 @@ pub fn parse_connection(settings: &Settings) -> super::Connection {
         .and_then(|v| HashMap::<String, String>::try_from(v.try_clone().ok()?).ok())
         .map(|m| m.into_iter().collect::<BTreeMap<_, _>>())
         .unwrap_or_default();
+    let vpn_secrets = get(settings, "vpn", "secrets")
+        .and_then(|v| HashMap::<String, String>::try_from(v.try_clone().ok()?).ok())
+        .map(|m| m.into_iter().collect::<BTreeMap<_, _>>())
+        .unwrap_or_default();
     super::Connection {
         id: string(settings, "connection", "id"),
         uuid: string(settings, "connection", "uuid"),
@@ -85,6 +89,7 @@ pub fn parse_connection(settings: &Settings) -> super::Connection {
         eap,
         vpn_service: string(settings, "vpn", "service-type"),
         vpn_data,
+        vpn_secrets,
     }
 }
 

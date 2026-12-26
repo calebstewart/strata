@@ -16,7 +16,11 @@ pub fn label(key: &str) -> String {
         "pin" => "PIN".into(),
         "private-key-password" | "phase2-private-key-password" => "Private key password".into(),
         "private-key" => "Private key".into(),
-        k if k.starts_with("wep-key") => "WEP key".into(),
+        // NetworkManager takes a key, not a passphrase, unless the profile
+        // says otherwise (strata's do not).
+        k if k.starts_with("wep-key") => {
+            "WEP key (5 or 13 characters, or 10 or 26 hex digits)".into()
+        }
         k => k.into(),
     }
 }

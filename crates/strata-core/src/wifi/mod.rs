@@ -172,6 +172,9 @@ struct Inner {
     joining: Option<String>,
     /// Why the last attempt on each network failed, by name.
     errors: BTreeMap<String, String>,
+    /// Joins started so far: `wifi.join` returns its join's, so a client
+    /// can tell this join's end from an older one's.
+    attempt: u64,
 }
 
 impl Inner {
@@ -179,6 +182,7 @@ impl Inner {
         json!({
             "joining": self.joining.clone().unwrap_or_default(),
             "errors": self.errors,
+            "attempt": self.attempt,
         })
     }
 }
@@ -218,15 +222,17 @@ impl WifiService {
                 "a network's name is 1 to {MAX_SSID} bytes"
             )));
         }
-        {
+        let attempt = {
             let mut inner = self.lock();
             if let Some(other) = &inner.joining {
                 return Err(RpcError::internal(format!("already joining {other}")));
             }
+            inner.attempt += 1;
             inner.joining = Some(ssid.to_owned());
             inner.errors.remove(ssid);
             self.publish(&inner);
-        }
+            inner.attempt
+        };
         let service = self.clone();
         let ssid = ssid.to_owned();
         tokio::spawn(async move {
@@ -242,7 +248,7 @@ impl WifiService {
             }
             service.publish(&inner);
         });
-        Ok(json!({ "joining": true }))
+        Ok(json!({ "joining": true, "attempt": attempt }))
     }
 
     async fn run(&self, ssid: &str, hidden: bool) -> Result<(), String> {

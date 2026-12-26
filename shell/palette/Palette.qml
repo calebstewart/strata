@@ -297,14 +297,15 @@ PanelWindow {
     // Joining a Wi-Fi network (#432, wifi.js): `listingWifi` lists the
     // networks nearby (`wifiFrom` as `devicesFrom`), `wifiNaming` takes a
     // hidden one's name in the input. `wifiWaiting` is the network a
-    // `wifi.join` is out for ("" for none), `wifiSeen` set once the `wifi`
-    // part has shown that join under way, and `wifiErrors` what the
-    // palette's own calls failed with, by name.
+    // `wifi.join` is out for ("" for none), `wifiAttempt` the join's number
+    // once `wifi.join` has answered (0 before): the `wifi` part's `attempt`
+    // at it or past it, with nothing joining, is that join's end. And
+    // `wifiErrors` is what the palette's own calls failed with, by name.
     property bool listingWifi: false
     property string wifiFrom: "palette"
     property bool wifiNaming: false
     property string wifiWaiting: ""
-    property bool wifiSeen: false
+    property int wifiAttempt: 0
     property var wifiErrors: ({})
     readonly property var coreWifi: StrataState.parts.wifi ?? null
     // NetworkManager's secret being asked for (#432): { request, step,
@@ -2159,9 +2160,9 @@ PanelWindow {
         delete errors[ssid];
         wifiErrors = errors;
         wifiWaiting = ssid;
-        wifiSeen = false;
+        wifiAttempt = 0;
         status = "Joining " + ssid + "…";
-        StrataState.call("wifi.join", { ssid: ssid, hidden: hidden }, err => {
+        StrataState.call("wifi.join", { ssid: ssid, hidden: hidden }, (err, result) => {
             if (wifiWaiting !== ssid)
                 return;
             if (err) {
@@ -2172,8 +2173,9 @@ PanelWindow {
                 wifiErrors = next;
                 return;
             }
-            // The part already says so; its end may have come too.
-            wifiSeen = true;
+            // The reply can come before the part's change, or after the
+            // join's end: the attempt number tells which.
+            wifiAttempt = result?.attempt ?? 0;
             wifiJoinMoved();
         });
         syncSecrets();
@@ -2181,19 +2183,15 @@ PanelWindow {
 
     // The `wifi` part changed: the join waited on is under way, or over.
     function wifiJoinMoved() {
-        if (wifiWaiting === "")
+        if (wifiWaiting === "" || wifiAttempt === 0)
             return;
-        const joining = coreWifi?.joining ?? "";
-        if (joining === wifiWaiting) {
-            wifiSeen = true;
-            return;
-        }
-        if (!wifiSeen)
+        // Not there yet, or still under way.
+        if ((coreWifi?.attempt ?? 0) < wifiAttempt || (coreWifi?.joining ?? "") !== "")
             return;
         const ssid = wifiWaiting;
         const why = (coreWifi?.errors ?? {})[ssid] ?? "";
         wifiWaiting = "";
-        wifiSeen = false;
+        wifiAttempt = 0;
         if (secretFor && secretFor.from === "join")
             endSecretState();
         if (why === "") {
@@ -2240,7 +2238,7 @@ PanelWindow {
         listingWifi = false;
         wifiNaming = false;
         wifiWaiting = "";
-        wifiSeen = false;
+        wifiAttempt = 0;
         wifiErrors = {};
     }
 

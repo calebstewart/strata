@@ -131,13 +131,24 @@ pub fn parse_external_ui(text: &str) -> Option<Plan> {
     })
 }
 
-/// What the dialog reads on its input: the connection's data, then
-/// `DONE`, as NetworkManager's `nm_vpn_service_plugin_read_vpn_details`
-/// takes it. Its stored secrets are NetworkManager's, not sent.
+/// What the dialog reads on its input: the connection's data and the
+/// secrets NetworkManager already has (so the dialog asks only for what is
+/// missing), then `DONE`, as NetworkManager's
+/// `nm_vpn_service_plugin_read_vpn_details` takes it. The format is a line
+/// per key and value, so a key or value with a newline in it is left out.
+/// The caller wipes the result.
 pub fn dialog_input(connection: &Connection) -> String {
+    let fits = |k: &str, v: &str| !k.contains('\n') && !v.contains('\n');
     let mut input = String::new();
     for (key, value) in &connection.vpn_data {
-        input.push_str(&format!("DATA_KEY={key}\nDATA_VAL={value}\n\n"));
+        if fits(key, value) {
+            input.push_str(&format!("DATA_KEY={key}\nDATA_VAL={value}\n\n"));
+        }
+    }
+    for (key, value) in &connection.vpn_secrets {
+        if fits(key, value) {
+            input.push_str(&format!("SECRET_KEY={key}\nSECRET_VAL={value}\n\n"));
+        }
     }
     input.push_str("DONE\n\n");
     input
@@ -173,7 +184,12 @@ impl AuthDialogs {
         None
     }
 
-    async fn run(dialog: &Path, connection: &Connection, retry: bool) -> Option<Plan> {
+    async fn run(
+        dialog: &Path,
+        connection: &Connection,
+        hints: &[String],
+        retry: bool,
+    ) -> Option<Plan> {
         let mut command = tokio::process::Command::new(dialog);
         command
             .args(["-u", &connection.uuid, "-n", &connection.id])
@@ -182,6 +198,11 @@ impl AuthDialogs {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        // NetworkManager's hints (a challenge to answer, a message), as
+        // GNOME Shell passes them.
+        for hint in hints {
+            command.args(["-t", hint]);
+        }
         if retry {
             command.arg("-r");
         }
@@ -194,9 +215,11 @@ impl AuthDialogs {
         };
         let mut stdin = child.stdin.take()?;
         let mut stdout = child.stdout.take()?;
-        let input = dialog_input(connection);
+        let mut input = dialog_input(connection);
         let talk = async move {
-            stdin.write_all(input.as_bytes()).await.ok()?;
+            let wrote = stdin.write_all(input.as_bytes()).await;
+            crate::polkit::wipe(&mut input);
+            wrote.ok()?;
             drop(stdin);
             let mut out = String::new();
             stdout.read_to_string(&mut out).await.ok()?;
@@ -218,6 +241,7 @@ impl Dialogs for AuthDialogs {
     fn fields<'a>(
         &'a self,
         connection: &'a Connection,
+        hints: &'a [String],
         retry: bool,
     ) -> BoxFuture<'a, Option<Plan>> {
         Box::pin(async move {
@@ -229,7 +253,7 @@ impl Dialogs for AuthDialogs {
                 );
                 return None;
             }
-            Self::run(Path::new(&plugin.auth_dialog), connection, retry).await
+            Self::run(Path::new(&plugin.auth_dialog), connection, hints, retry).await
         })
     }
 }

@@ -79,7 +79,7 @@ impl Status {
 }
 
 /// What the agent reads from the connection NetworkManager asks about.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Connection {
     /// `connection.id`: its name.
     pub id: String,
@@ -99,6 +99,25 @@ pub struct Connection {
     pub vpn_service: String,
     /// `vpn.data`, for the plugin's auth dialog.
     pub vpn_data: BTreeMap<String, String>,
+    /// `vpn.secrets` NetworkManager already has, for the auth dialog, so
+    /// it does not ask for them again. Never logged (see Debug); like the
+    /// D-Bus message they came in, not wiped.
+    pub vpn_secrets: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for Connection {
+    // Never the secrets.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("id", &self.id)
+            .field("uuid", &self.uuid)
+            .field("kind", &self.kind)
+            .field("ssid", &self.ssid)
+            .field("key_mgmt", &self.key_mgmt)
+            .field("vpn_service", &self.vpn_service)
+            .field("vpn_secrets", &self.vpn_secrets.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
 }
 
 /// One `GetSecrets` call.
@@ -169,8 +188,14 @@ impl std::fmt::Debug for Outcome {
 /// Where a VPN plugin's fields come from (its auth dialog in the daemon,
 /// a fake in tests). None: the plugin has no dialog strata can ask.
 pub trait Dialogs: Send + Sync {
-    fn fields<'a>(&'a self, connection: &'a Connection, retry: bool)
-        -> BoxFuture<'a, Option<Plan>>;
+    /// `hints` are NetworkManager's (a challenge, a message), passed on
+    /// to the dialog.
+    fn fields<'a>(
+        &'a self,
+        connection: &'a Connection,
+        hints: &'a [String],
+        retry: bool,
+    ) -> BoxFuture<'a, Option<Plan>>;
 }
 
 /// One request in the part. Never anything typed.
@@ -279,7 +304,11 @@ impl Agent {
     async fn plan(&self, request: &Request) -> Result<Plan, String> {
         let retry = request.flags & REQUEST_NEW != 0;
         if request.setting == "vpn" && request.connection.kind == "vpn" {
-            let mut plan = match self.dialogs.fields(&request.connection, retry).await {
+            let mut plan = match self
+                .dialogs
+                .fields(&request.connection, &request.hints, retry)
+                .await
+            {
                 Some(plan) => plan,
                 None => fields::vpn_fallback(),
             };
@@ -297,8 +326,18 @@ impl Agent {
         if request.flags & ALLOW_INTERACTION == 0 {
             return Outcome::NoSecrets("strata keeps no secrets and may not ask".into());
         }
+        let vpn = request.setting == "vpn" && request.connection.kind == "vpn";
         let plan = match self.plan(&request).await {
             Ok(plan) if !plan.fields.is_empty() => plan,
+            // The plugin's dialog has nothing to ask (every secret saved,
+            // or none needed): NetworkManager goes on with what it has.
+            Ok(_) if vpn => {
+                return Outcome::Secrets {
+                    setting: request.setting.clone(),
+                    values: Vec::new(),
+                    vpn: true,
+                }
+            }
             Ok(_) => return Outcome::NoSecrets("nothing to ask for".into()),
             Err(why) => return Outcome::NoSecrets(why),
         };

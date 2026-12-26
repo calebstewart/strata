@@ -14,12 +14,20 @@ const PASSWORD: &str = "correct horse battery staple";
 /// A VPN plugin's dialog that answers with `plan`, recording each ask.
 struct FakeDialogs {
     plan: Option<Plan>,
-    asked: Mutex<Vec<(String, bool)>>,
+    asked: Mutex<Vec<(String, Vec<String>, bool)>>,
 }
 
 impl Dialogs for FakeDialogs {
-    fn fields<'a>(&'a self, c: &'a Connection, retry: bool) -> BoxFuture<'a, Option<Plan>> {
-        self.asked.lock().unwrap().push((c.uuid.clone(), retry));
+    fn fields<'a>(
+        &'a self,
+        c: &'a Connection,
+        hints: &'a [String],
+        retry: bool,
+    ) -> BoxFuture<'a, Option<Plan>> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((c.uuid.clone(), hints.to_vec(), retry));
         let plan = self.plan.clone();
         Box::pin(async move { plan })
     }
@@ -269,7 +277,11 @@ async fn a_vpn_plugin_asks_through_its_dialog() {
     assert_eq!(r["fields"][0]["secret"], false);
     assert_eq!(
         *dialogs.asked.lock().unwrap(),
-        vec![("vpn-1".to_owned(), true)]
+        vec![(
+            "vpn-1".to_owned(),
+            vec!["x-vpn-message:Enter your code".to_owned()],
+            true
+        )]
     );
     let id = r["id"].as_u64().unwrap();
     agent.shown(id);
@@ -446,13 +458,43 @@ fn reads_a_dialogs_external_ui() {
 #[test]
 fn the_dialog_reads_the_data_then_done() {
     let c = Connection {
-        vpn_data: [("remote".to_owned(), "vpn.example".to_owned())].into(),
+        vpn_data: [
+            ("remote".to_owned(), "vpn.example".to_owned()),
+            ("bad".to_owned(), "two\nlines".to_owned()),
+        ]
+        .into(),
+        vpn_secrets: [("password".to_owned(), "saved".to_owned())].into(),
         ..Connection::default()
     };
+    // The secrets NetworkManager has go too, so the dialog does not ask
+    // for them again; a value the line format cannot carry is left out.
     assert_eq!(
         dialog_input(&c),
-        "DATA_KEY=remote\nDATA_VAL=vpn.example\n\nDONE\n\n"
+        "DATA_KEY=remote\nDATA_VAL=vpn.example\n\nSECRET_KEY=password\nSECRET_VAL=saved\n\nDONE\n\n"
     );
+    assert!(!format!("{c:?}").contains("saved"));
+}
+
+#[tokio::test]
+async fn a_vpn_dialog_with_nothing_to_ask_answers_at_once() {
+    let empty = Plan {
+        kind: "vpn",
+        fields: Vec::new(),
+        message: String::new(),
+    };
+    let (hub, agent, _) = setup(Some(empty));
+    let connection = Connection {
+        kind: "vpn".into(),
+        ..Connection::default()
+    };
+    let outcome = agent
+        .get_secrets(request(connection, "vpn", &[], ALLOW_INTERACTION))
+        .await;
+    let Outcome::Secrets { values, vpn, .. } = outcome else {
+        panic!("not answered: {outcome:?}");
+    };
+    assert!(vpn && values.is_empty());
+    assert_eq!(part(&hub)["requests"], json!([]));
 }
 
 #[test]

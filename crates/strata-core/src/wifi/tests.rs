@@ -105,9 +105,10 @@ async fn join(fake: &Arc<Fake>, ssid: &str, hidden: bool) -> Value {
     let service = WifiService::new(hub.clone(), Box::new(fake.clone()), "caleb".into());
     assert_eq!(
         service.join(ssid, hidden).unwrap(),
-        json!({"joining": true})
+        json!({"joining": true, "attempt": 1})
     );
     assert_eq!(part(&hub)["joining"], ssid);
+    assert_eq!(part(&hub)["attempt"], 1);
     for _ in 0..200 {
         if part(&hub)["joining"] == "" {
             return part(&hub);
@@ -121,7 +122,7 @@ async fn join(fake: &Arc<Fake>, ssid: &str, hidden: bool) -> Value {
 async fn a_new_network_is_saved_once_it_is_up() {
     let fake = Fake::new(found(Some(Security::Psk), None), End::Up);
     let after = join(&fake, "Café Lumen", false).await;
-    assert_eq!(after, json!({"joining": "", "errors": {}}));
+    assert_eq!(after, json!({"joining": "", "errors": {}, "attempt": 1}));
     assert_eq!(
         fake.calls(),
         [

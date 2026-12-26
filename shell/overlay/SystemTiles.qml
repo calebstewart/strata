@@ -388,7 +388,8 @@ Column {
                 break;
             } else if (row.saved) {
                 system.joinWifi(row.key);
-            } else {
+            } else if (!row.dim) {
+                // A dimmed row, an enterprise network, is not joined here.
                 if (row.secure)
                     host?.close();
                 system.joinNew(row.key);
