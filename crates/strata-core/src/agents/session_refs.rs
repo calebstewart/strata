@@ -67,6 +67,9 @@ pub struct Resolved {
     pub branch: String,
     pub agent: String,
     pub title: String,
+    /// Its Claude Code name, what `SendMessage` takes: its title once
+    /// Claude Code has it, its worktree's name until then.
+    pub name: String,
     pub worktree: String,
     pub state: Kind,
     /// Another open session has the same title (its Claude Code name):
@@ -143,7 +146,8 @@ fn sentence(r: &Resolved) -> String {
             let mut s = format!("{who}, open and {}.", state_words(state));
             if r.can_message {
                 s.push_str(&format!(
-                    " To message it, SendMessage to its name {title} (ListAgents lists it)."
+                    " To message it, SendMessage to its name {} (ListAgents lists it).",
+                    quote(&r.name)
                 ));
             }
             s.push(' ');
@@ -157,7 +161,8 @@ fn sentence(r: &Resolved) -> String {
             );
             if r.can_message {
                 s.push_str(&format!(
-                    " To message it, find it in ListAgents (it was named {title}) and SendMessage to it."
+                    " To message it, find it in ListAgents (it was named {}) and SendMessage to it.",
+                    quote(&r.name)
                 ));
             }
             s.push(' ');
@@ -279,6 +284,12 @@ impl AgentService {
     /// session on the branch wins over a closed one, and of closed ones the
     /// last closed.
     pub(super) fn session_ref_blocks(&self, id: &str, text: &str) -> Vec<String> {
+        // A slash command's arguments or a shell command run with `!` are
+        // not words to the agent: a block would become part of them.
+        let trimmed = text.trim_start();
+        if trimmed.starts_with('/') || trimmed.starts_with('!') {
+            return Vec::new();
+        }
         let branches = find(text);
         if branches.is_empty() {
             return Vec::new();
@@ -317,20 +328,35 @@ impl AgentService {
                     .iter()
                     .find_map(|w| inner.agents.get(&w.agent).map(|a| (*w, a)));
                 if let Some((w, a)) = open {
-                    let name = a
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| link::display_name(Path::new(&w.path)));
+                    // The name Claude Code has for it: its title, unless
+                    // that has not reached Claude Code yet (it goes after
+                    // a turn), and its worktree's name until then.
+                    let name_of = |agent: &super::machine::Agent| -> Option<String> {
+                        let dir = || {
+                            agent
+                                .cwd
+                                .as_deref()
+                                .map(|cwd| link::display_name(Path::new(cwd)))
+                        };
+                        if inner.title_pending.contains(&agent.id) {
+                            return dir();
+                        }
+                        agent.title.clone().or_else(dir)
+                    };
+                    let dir = link::display_name(Path::new(&w.path));
+                    let name = name_of(a).unwrap_or_else(|| dir.clone());
+                    let title = a.title.clone().unwrap_or(dir);
                     let state = a.state.as_str();
                     let twins = inner
                         .agents
                         .values()
-                        .filter(|o| o.id != a.id && o.title.as_deref() == Some(name.as_str()))
+                        .filter(|o| o.id != a.id && name_of(o).as_deref() == Some(name.as_str()))
                         .count();
                     found.push(Some(Resolved {
                         branch: branch.clone(),
                         agent: a.id.clone(),
-                        title: name,
+                        title,
+                        name,
                         worktree: w.path.clone(),
                         state: if a.hosted {
                             Kind::Hosted(state)
@@ -355,6 +381,7 @@ impl AgentService {
                                 branch: branch.clone(),
                                 agent: w.agent.clone(),
                                 title: String::new(),
+                                name: String::new(),
                                 worktree: w.path.clone(),
                                 state: Kind::Ended(
                                     w.closed_at.map(|at| super::intake::age(now - at)),
@@ -398,6 +425,7 @@ mod tests {
             branch: "lock-footer".into(),
             agent: "claude-code:a3f9c2e1-0000".into(),
             title: "Lock footer: battery and clock".into(),
+            name: "Lock footer: battery and clock".into(),
             worktree: "/w/lock-footer".into(),
             state,
             same_name_started: None,

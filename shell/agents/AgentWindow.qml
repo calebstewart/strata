@@ -482,8 +482,9 @@ FloatingWindow {
     // The selected tab's worktree files (agent.files), for @mentions.
     property var files: []
     property bool filesTruncated: false
-    // The project's sessions closed in the last 30 days (agent.closed.list),
-    // asked with the files, for session references.
+    // The project's closed sessions (agent.closed.list), for session
+    // references: asked when a tab shows, when sessions open or close, and
+    // with the files.
     property var mentionClosed: []
     // The sessions a reference can name, for the reply box: this
     // project's open sessions with a branch, the selected one left out,
@@ -505,7 +506,10 @@ FloatingWindow {
                     branch: c.branch,
                     state: "ended",
                     review: false,
-                    since: c.closedAt ?? 0
+                    since: c.closedAt ?? 0,
+                    // Listed in the popup only if closed in the last 30
+                    // days; older ones are still references.
+                    recent: typeof c.closedAt === "number" && c.closedAt >= Date.now() - 30 * 24 * 3600 * 1000
                 }));
         return open.concat(closed);
     }
@@ -547,6 +551,9 @@ FloatingWindow {
         filesTruncated = false;
         renaming = "";
         askBrief();
+        // A prompt put back in the box can name a closed session before
+        // any @ is typed.
+        loadMentionClosed();
         // The + new tab's closed sessions, asked afresh each time it shows.
         closedChosenId = "";
         if (selectedId === "new")
@@ -1692,15 +1699,20 @@ FloatingWindow {
             files = result.files ?? [];
             filesTruncated = !!result.truncated;
         });
-        // The closed sessions too, for references. A strata-core without
-        // the list has none to offer.
+        loadMentionClosed();
+    }
+
+    // The project's closed sessions, for references. A strata-core without
+    // the list has none to offer.
+    property int mentionRequest: 0
+    function loadMentionClosed() {
+        const r = ++mentionRequest;
         StrataState.call("agent.closed.list", {
             project: projectId
         }, (err, result) => {
-            if (err || selectedId !== tab)
+            if (err || r !== mentionRequest)
                 return;
-            const since = Date.now() - 30 * 24 * 3600 * 1000;
-            mentionClosed = (result.sessions ?? []).filter(c => typeof c.closedAt === "number" && c.closedAt >= since);
+            mentionClosed = result.sessions ?? [];
         });
     }
 
@@ -1902,6 +1914,7 @@ FloatingWindow {
     onSessionIdsChanged: {
         if (selectedId === "new")
             loadClosed();
+        loadMentionClosed();
     }
 
     function loadClosed() {

@@ -1243,6 +1243,11 @@ impl AgentService {
         });
         let mut params =
             json!({"session": session, "cwd": tree.path, "prompt": sent, "resume": false});
+        // With blocks added, `text` is the user's own: what the host gives
+        // back if it is never taken.
+        if sent != prompt {
+            params["text"] = json!(prompt);
+        }
         attached.add_to(&mut params);
         start.add_to(&mut params);
         let started = Self::call_host(&conn, "agent.host.spawn", params).await;
@@ -1968,6 +1973,9 @@ impl AgentService {
         let mut params = json!({"session": session, "uuid": uuid});
         if let Some(text) = &text {
             params["text"] = json!(text);
+            // The references the edited text makes, in place of the ones
+            // the old text made ([`super::session_refs`]).
+            params["refs"] = json!(self.session_ref_blocks(id, text).join("\n\n"));
         }
         let reply = Self::call_host(&conn, "agent.host.release", params).await?;
         let renamed = renames(&reply);

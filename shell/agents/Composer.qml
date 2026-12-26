@@ -92,8 +92,9 @@ FocusScope {
     property var files: []
     property bool filesTruncated: false
     // This project's other sessions, for references: [{agent, title,
-    // branch, state, review, since}], `state` an agent's state or "ended";
-    // open ones first, most recently active first.
+    // branch, state, review, since, recent}], `state` an agent's state or
+    // "ended"; open ones first, most recently active first. An ended one
+    // is offered only when `recent`, but any names a reference.
     property var sessions: []
     // The agent's suggested next reply (untrusted plain text, cleaned by
     // strata-core), shown dimmed in the empty box: Tab or Right takes it into
@@ -226,7 +227,7 @@ FocusScope {
                     // for the popup; a trailing full stop is the
                     // sentence's.
                     const branch = m[6].replace(/\.+$/, "");
-                    if (branch === "" || (m.index > 0 && !/[\s(]/.test(line[m.index - 1]))) {
+                    if (commandLike || branch === "" || (m.index > 0 && !/[\s(]/.test(line[m.index - 1]))) {
                         push(line.slice(at, m.index + 1), base);
                         at = m.index + 1;
                         inline.lastIndex = at;
@@ -257,6 +258,9 @@ FocusScope {
             }
             push(line.slice(at), base);
         };
+        // A slash command's arguments and a shell command are not words to
+        // the agent: no reference in them is one (agents/session_refs.rs).
+        const commandLike = /^\s*[\/!]/.test(text);
         const lines = text.split("\n");
         let fenced = false;
         for (let i = 0; i < lines.length; i++) {
@@ -391,7 +395,7 @@ FocusScope {
     // after, when no session in `sessions` has it; "" otherwise (and while
     // the popup is open).
     readonly property string unresolvedRef: {
-        if (popupOpen || edit.readOnly)
+        if (popupOpen || edit.readOnly || /^\s*[\/!]/.test(edit.text))
             return "";
         const at = edit.cursorPosition;
         const m = /(^|[\s(])@session:([A-Za-z0-9._\/+-]*)$/.exec(edit.text.slice(0, at));
@@ -451,14 +455,18 @@ FocusScope {
 
     // Sessions matching `query`, best first, open ones before ended ones:
     // a branch or a word of the title that starts with it, then a title or
-    // branch that contains it, then a branch with its characters in order.
-    // Ended ones only once something is typed, or with `all`.
+    // branch that contains it; with `all` (`@session:` typed out), then a
+    // branch with its characters in order too. They are listed before the
+    // files, so a looser match would push out the file asked for. Ended
+    // ones only once something is typed, or with `all`.
     function sessionMatches(query, all) {
         const q = query.toLowerCase();
         const ranked = [];
         for (let i = 0; i < sessions.length; i++) {
             const s = sessions[i];
             const ended = s.state === "ended";
+            if (ended && s.recent !== true)
+                continue;
             // Only a branch a reference can name whole.
             if (!/^[A-Za-z0-9._\/+-]*[A-Za-z0-9_\/+-]$/.test(String(s.branch ?? "")))
                 continue;
@@ -474,7 +482,7 @@ FocusScope {
                 rank = 0;
             else if (branch.indexOf(q) >= 0 || title.indexOf(q) >= 0)
                 rank = 1;
-            else {
+            else if (all) {
                 let k = 0;
                 for (let j = 0; j < branch.length && k < q.length; j++) {
                     if (branch[j] === q[k])
