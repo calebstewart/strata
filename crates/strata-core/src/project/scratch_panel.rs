@@ -114,19 +114,32 @@ impl ProjectService {
         run(&argv).await
     }
 
-    /// Whether the scratch `key` has a session. A tmux that cannot be run
-    /// has none.
-    pub(super) async fn panel_has_scratch(&self, key: &str) -> bool {
+    /// Whether the scratch `key` has a session. An error when tmux could
+    /// not say (it cannot be run, or did not answer): that is not "none",
+    /// and a caller that would then forget or replace a session must not.
+    pub(super) async fn panel_has_scratch(&self, key: &str) -> Result<bool, RpcError> {
         let target = format!("={}", session_name(key));
-        self.tmux(&["has-session", "-t", &target])
+        let unknown = |why: String| {
+            RpcError::internal(format!("cannot ask tmux for the scratch terminal: {why}"))
+        };
+        let output = self
+            .tmux(&["has-session", "-t", &target])
             .await
-            .is_ok_and(|output| output.status.success())
+            .map_err(unknown)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            // No such session, or no server running: tmux exits 1 for both.
+            Some(1) => Ok(false),
+            _ => Err(unknown(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            )),
+        }
     }
 
     /// Makes the session of the scratch `key` unless it exists. Returns
     /// whether it made one.
     async fn panel_ensure(&self, key: &str, cwd: &Path) -> Result<bool, RpcError> {
-        if self.panel_has_scratch(key).await {
+        if self.panel_has_scratch(key).await? {
             return Ok(false);
         }
         let argv = new_session_argv(

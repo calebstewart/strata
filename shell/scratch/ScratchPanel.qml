@@ -42,7 +42,10 @@ PanelWindow {
     id: root
 
     readonly property var part: StrataState.parts.scratch ?? null
-    readonly property bool open: StrataState.connected && part?.shown === true && part.panel === true
+    readonly property bool wanted: StrataState.connected && part?.shown === true && part.panel === true
+    // Follows `wanted`, after the screen is chosen: the surface maps on the
+    // screen it has when it becomes visible.
+    property bool open: false
     // The tmux session shown, or the last one shown: it stays drawn while
     // the panel fades out.
     property string current: ""
@@ -58,15 +61,21 @@ PanelWindow {
         }
     }
 
-    onOpenChanged: {
-        // Read once, as it opens (FocusedScreen.qml).
-        if (open)
+    onWantedChanged: follow()
+    // One scratch shown straight after another (an agent revealed in
+    // another project's), perhaps on another monitor.
+    onPartChanged: follow()
+    Component.onCompleted: follow()
+
+    function follow() {
+        const session = part?.session ?? "";
+        // Read as it opens, not as a binding (FocusedScreen.qml), and
+        // again for another scratch: its project may be on another screen.
+        if (wanted && (!open || session !== current))
             targetScreen = FocusedScreen.screen;
+        open = wanted;
         sync();
     }
-    // One scratch shown straight after another (an agent revealed in
-    // another project's).
-    onPartChanged: sync()
 
     function indexOf(name) {
         for (let i = 0; i < sessions.count; i++) {
@@ -114,8 +123,12 @@ PanelWindow {
         id: closedMask
     }
     exclusionMode: ExclusionMode.Ignore
-    // Overlay, like the palette: a fullscreen window covers the Top layer.
-    WlrLayershell.layer: WlrLayer.Overlay
+    // On the Top layer, as the window scratch's click-outside layer is
+    // (ScratchCatcher.qml): the toasts, the palette, the inbox and the
+    // cards are Overlay surfaces and stay above it, so a click on one
+    // reaches it instead of hiding the scratch. Those that take the
+    // keyboard hide the scratch as they open.
+    WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.namespace: "strata-scratch"
     WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 

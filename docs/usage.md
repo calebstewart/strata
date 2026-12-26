@@ -561,6 +561,7 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 - **Its shells run in tmux**, in a server of strata's own (socket `strata-scratch`, its own config, never `~/.tmux.conf`), one session per scratch. That is what keeps a hidden scratch's shell, history and running programs, and they also survive a restart of the shell or of strata-core. tmux shows nothing of itself: no status line and no prefix key, so every key reaches your program, and a tmux of your own inside works as usual. `tmux -L strata-scratch ls` lists the sessions.
 - **The wheel scrolls tmux's history** (its copy mode, left when you scroll back down or press `q`). A drag selects there and copies to the clipboard when released. `Shift`+drag selects in the terminal itself, and `Ctrl+Shift+C` copies that; `Ctrl+Shift+V` pastes.
 - Programs see `TERM=tmux-256color`. Colours are 256 and 24-bit; inline images (kitty, sixel) are not drawn.
+- **Changing the backend** leaves the other one's scratches where they are, out of reach of the key: exit your open scratches first (or close their windows, or `tmux -L strata-scratch kill-server`).
 - **Not yet:** over comms or research, `Esc` closes the space rather than reaching the terminal (the rule that passes it on looks for the scratch's window). The pop-in is the palette's fade, not Alacritty's.
 
 ## Lock and idle

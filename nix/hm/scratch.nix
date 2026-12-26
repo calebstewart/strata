@@ -64,6 +64,10 @@ let
   # terminal item's: `mouse on` gives the wheel to tmux, which scrolls it
   # (copy mode, left at the bottom). A drag there selects and copies to the
   # clipboard; Shift+drag is the terminal's own selection.
+  paneShell = pkgs.writeShellScript "strata-scratch-shell" ''
+    unset TMUX TMUX_PANE
+    exec "''${SHELL:-/bin/sh}"
+  '';
   tmuxConf = pkgs.writeText "strata-scratch-tmux.conf" ''
     set -g status off
     set -g prefix None
@@ -80,7 +84,9 @@ let
     set -s exit-empty on
     # tmux marks its panes with TMUX, and a tmux started inside refuses to
     # nest. Nothing here is the user's tmux, so their shell does not see it.
-    set -g default-command 'unset TMUX TMUX_PANE; exec "''${SHELL:-/bin/sh}"'
+    # A program's path and nothing else: tmux runs this line with the
+    # user's shell (`$SHELL -c`), which may be fish or nushell.
+    set -g default-command ${paneShell}
   '';
 in
 {

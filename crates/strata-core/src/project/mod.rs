@@ -1416,9 +1416,15 @@ impl ProjectService {
                 info.name, info.windows
             )));
         }
-        if self.has_scratch(&inner, &project.workspace)
-            || (self.panel() && self.panel_has_scratch(&project.workspace).await)
-        {
+        // With the panel, the scratch is its tmux session. A scratch window
+        // left from before the backend changed cannot be shown any more,
+        // so it does not hold the project.
+        let has_scratch = if self.panel() {
+            self.panel_has_scratch(&project.workspace).await?
+        } else {
+            self.has_scratch(&inner, &project.workspace)
+        };
+        if has_scratch {
             return Err(RpcError::invalid_params(format!(
                 "{} still has its scratch terminal: open it and exit the scratch first",
                 info.name

@@ -1300,7 +1300,7 @@ async fn a_panel_scratch_is_a_tmux_session_the_shell_is_told_to_show() {
     let result = service.toggle_scratch().await.unwrap();
     assert!(!result.shown && result.project == Some(project.id));
     assert_eq!(f.hub.snapshot().parts["scratch"], json!({"shown": false}));
-    assert!(service.panel_has_scratch(&ws).await);
+    assert!(service.panel_has_scratch(&ws).await.unwrap());
     std::fs::write(tools.path().join("s").join(&session), "kept").unwrap();
     let result = service.toggle_scratch().await.unwrap();
     assert!(result.shown && !result.started);
@@ -1327,7 +1327,20 @@ async fn a_panel_scratch_is_a_tmux_session_the_shell_is_told_to_show() {
     let id = project.id.to_string();
     service.close(Some(&id)).await.unwrap();
     let err = service.forget(&id).await.unwrap_err();
-    assert!(err.message.contains("scratch terminal"), "{}", err.message);
+    assert!(
+        err.message.contains("still has its scratch terminal"),
+        "{}",
+        err.message
+    );
+
+    // A tmux that cannot say is not "no session": the project is kept, and
+    // the key says why instead of starting a second session.
+    crate::test_support::write_executable(&tools.path().join("tmux"), "#!/bin/sh\nexit 3\n");
+    let err = service.forget(&id).await.unwrap_err();
+    assert!(err.message.contains("cannot ask tmux"), "{}", err.message);
+    let err = service.toggle_scratch().await.unwrap_err();
+    assert!(err.message.contains("cannot ask tmux"), "{}", err.message);
+    assert_eq!(f.hub.snapshot().parts["scratch"], json!({"shown": false}));
 }
 
 #[tokio::test]
