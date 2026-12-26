@@ -54,6 +54,8 @@ pub struct Request {
 /// several do. Only for two buttons (Terminate, Wait). Failing that, one
 /// whose " - {class}" the text holds as a whole word: Hyprland writes
 /// "(unknown)" for an empty title, and the title may have changed since.
+/// Only for text with no markup, which every other dialog of Hyprland's
+/// has.
 /// Unmatched, the card is a generic one, where Esc gives no answer and
 /// Hyprland asks again.
 pub fn frozen_window<'a>(request: &Request, clients: &'a [Client]) -> Option<&'a Client> {
@@ -67,6 +69,11 @@ pub fn frozen_window<'a>(request: &Request, clients: &'a [Client]) -> Option<&'a
         .filter(|c| !c.title.is_empty())
         .filter(|c| request.text.contains(&format!("{} - {}", c.title, c.class)))
         .min_by_key(recent);
+    // Hyprland's not-responding text has no markup; its permission
+    // requests all do (`<b>{app}</b>`), so they are never taken for it.
+    if request.text.contains('<') {
+        return exact;
+    }
     exact.or_else(|| {
         named
             .filter(|c| holds_class(&request.text, &c.class))
@@ -217,6 +224,10 @@ mod tests {
         assert_eq!(found.class, "foot");
         let found = frozen_window(&anr("old title", "gimp"), &clients).unwrap();
         assert_eq!(found.class, "gimp");
+        // Never for markup, as Hyprland's permission requests have.
+        let mut request = anr("old title", "gimp");
+        request.text = "An application <b>x</b> - gimp wants to".into();
+        assert!(frozen_window(&request, &clients).is_none());
         // Not a class that only starts the same.
         let clients = [client("x", "gim", 0)];
         assert!(frozen_window(&anr("old", "gimp"), &clients).is_none());
