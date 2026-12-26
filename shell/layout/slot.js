@@ -28,6 +28,31 @@ function hiddenCount(clients, monitor, workspace) {
     return n;
 }
 
+// The special workspace (comms, research) shown over monitor `name` after
+// Hyprland's `activespecial` event, whose arguments are [workspace, monitor]:
+// its name as `j/clients` has it ("special:comms"), or "" once it closes;
+// `current` for another monitor's event.
+function special(args, name, current) {
+    if (!args || args.length < 2 || args[1] !== name)
+        return current;
+    return String(args[0] ?? "");
+}
+
+// The workspace a monitor shows: the special workspace over it, if any,
+// else its own.
+function shown(special, active) {
+    return special || active || "";
+}
+
+// Whether a window of `workspace` is fullscreen (or maximized), in
+// Hyprland's clients: its `fullscreen` is a mode (0 for none), or a bool
+// in older versions.
+function fullscreen(clients, workspace) {
+    if (!clients || !workspace)
+        return false;
+    return clients.some(c => c && (c.workspace?.name ?? "") === workspace && (c.fullscreen === true || c.fullscreen > 0));
+}
+
 // Whether `cursor` ({x, y}, Hyprland's `j/cursorpos`, global layout
 // coordinates) is over `box` ({x, y, width, height}, the same).
 function over(cursor, box) {
