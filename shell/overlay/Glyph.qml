@@ -9,7 +9,7 @@ Canvas {
 
     // wifi, wifi-off, wired, bt, bt-off, volume, mute, mic, mic-off, webcam,
     // headphones, mouse, sun, coin, chevron, check, lock, cup, moon,
-    // moon-off, clock, window,
+    // moon-off, clock, window, display, keyboard,
     // play, pause, prev, next, note, close, bolt, leaf, gauge, battery,
     // battery-full, battery-limit, plug, shield, shield-off, sunset, pin,
     // and the weather's (#406): cloud, partly, partly-night, fog, rain,
@@ -78,6 +78,10 @@ Canvas {
             "clock": [{ d: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0 -17zM12 7.5V12l3 2" }],
             // A window holding idle off (keep awake's "Held by", #433).
             "window": [{ d: "M5 4.5h14a2 2 0 0 1 2 2v11a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2zM3 9h18" }],
+            // A monitor on its stand, and a keyboard with a row of keys and a
+            // space bar (#439).
+            "display": [{ d: "M4.5 4h15a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1 -1.5 1.5h-15a1.5 1.5 0 0 1 -1.5 -1.5v-9a1.5 1.5 0 0 1 1.5 -1.5zM12 16v4M8 20h8" }],
+            "keyboard": [{ d: "M4 6.5h16a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1 -1.5 1.5h-16a1.5 1.5 0 0 1 -1.5 -1.5v-8a1.5 1.5 0 0 1 1.5 -1.5zM8.5 14h7" }, { d: "M6.5 10h.01M9.5 10h.01M12.5 10h.01M15.5 10h.01M18 10h.01", width: 2.6 }],
             // The now-playing card: its controls, art placeholder and dismiss.
             "play": [{ d: "M8.5 5.5v13l10-6.5z", fill: true }],
             "pause": [{ d: "M7.5 6h2.5v12h-2.5zM14 6h2.5v12h-2.5z", fill: true }],

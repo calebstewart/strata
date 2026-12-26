@@ -696,4 +696,153 @@ Rectangle {
             pill.kind = "volume";
         }
     }
+
+    DisplayState {
+        id: disp
+    }
+
+    SignalSpy {
+        id: dispChanged
+
+        target: disp
+        signalName: "changed"
+    }
+
+    // The display pill (#439): a monitor plugged in or unplugged.
+    TestCase {
+        name: "DisplayState"
+
+        function mon(name, model, extra) {
+            return Object.assign({ name: name, description: "Make " + model, model: model, width: 1920, height: 1080, scale: 1, x: 0, y: 0, disabled: false, mirrorOf: null, focused: false, changed: null }, extra ?? {});
+        }
+
+        readonly property var laptop: mon("eDP-1", "Panel", { width: 2256, height: 1504, scale: 1.25, focused: true })
+
+        function init() {
+            disp.part = null;
+            dispChanged.clear();
+        }
+
+        function test_the_first_part_shows_nothing() {
+            disp.part = { available: true, monitors: [laptop, mon("HDMI-A-1", "EB-W49", { x: 1805 })] };
+            compare(dispChanged.count, 0);
+            disp.part = null;
+            disp.part = { available: true, monitors: [laptop, mon("HDMI-A-1", "EB-W49", { x: 1805 })] };
+            compare(dispChanged.count, 0);
+        }
+
+        function test_plugged_in_then_unplugged() {
+            disp.part = { available: true, monitors: [laptop] };
+            disp.part = { available: true, monitors: [laptop, mon("HDMI-A-1", "EB-W49", { x: 1805 })] };
+            compare(dispChanged.count, 1);
+            verify(disp.plugged);
+            compare(disp.word, "EB-W49");
+            compare(disp.detail, "extended right · 1920×1080 · scale 1");
+            disp.part = { available: true, monitors: [laptop] };
+            compare(dispChanged.count, 2);
+            verify(!disp.plugged);
+            compare(disp.word, "EB-W49");
+            compare(disp.detail, "unplugged");
+        }
+
+        function test_how_it_sits() {
+            disp.part = { available: true, monitors: [laptop] };
+            disp.part = { available: true, monitors: [laptop, mon("DP-1", "", { x: -1920 })] };
+            // No model: its connector.
+            compare(disp.word, "DP-1");
+            compare(disp.detail, "extended left · 1920×1080 · scale 1");
+            disp.part = { available: true, monitors: [laptop] };
+            disp.part = { available: true, monitors: [laptop, mon("HDMI-A-1", "TV", { mirrorOf: "eDP-1" })] };
+            compare(disp.detail, "mirroring Panel");
+        }
+
+        function test_turned_off_is_still_there() {
+            disp.part = { available: true, monitors: [laptop, mon("HDMI-A-1", "EB-W49", { x: 1805 })] };
+            disp.part = { available: true, monitors: [laptop, mon("HDMI-A-1", "EB-W49", { x: 1805, disabled: true })] };
+            disp.part = { available: true, monitors: [laptop, mon("HDMI-A-1", "EB-W49", { x: 1805, scale: 2 })] };
+            compare(dispChanged.count, 0);
+        }
+    }
+
+    LayoutState {
+        id: layout
+    }
+
+    SignalSpy {
+        id: layoutChanged
+
+        target: layout
+        signalName: "changed"
+    }
+
+    // The keyboard layout pill (#439).
+    TestCase {
+        name: "LayoutState"
+
+        function part(active, name) {
+            return { keyboard: "kb", active: active, name: name, layouts: [{ code: "us", variant: "", name: "English (US)" }, { code: "de", variant: "", name: active === 1 ? name : null }] };
+        }
+
+        function init() {
+            layout.part = null;
+            layoutChanged.clear();
+        }
+
+        function test_a_switch_shows_the_layout() {
+            layout.part = part(0, "English (US)");
+            compare(layoutChanged.count, 0);
+            layout.part = part(1, "German");
+            compare(layoutChanged.count, 1);
+            compare(layout.word, "German");
+            compare(layout.detail, "de · 2 of 2");
+            // The same layout again: nothing.
+            layout.part = part(1, "German");
+            compare(layoutChanged.count, 1);
+        }
+
+        function test_one_layout_shows_nothing() {
+            layout.part = { keyboard: "kb", active: 0, name: "English (US)", layouts: [{ code: "us", variant: "", name: "English (US)" }] };
+            layout.part = { keyboard: "kb", active: 0, name: "English (US)", layouts: [{ code: "us", variant: "", name: "English (US)" }] };
+            compare(layoutChanged.count, 0);
+            // Coming back after strata-core was down shows nothing either.
+            layout.part = part(1, "German");
+            compare(layoutChanged.count, 0);
+        }
+    }
+
+    TestCase {
+        name: "OsdDisplayPill"
+        when: windowShown
+
+        function test_a_monitor_a_word_and_the_detail() {
+            const glyph = findChild(pill, "glyph");
+            const value = findChild(pill, "value");
+            const amount = findChild(pill, "amount");
+            pill.kind = "display";
+            pill.displayWord = "EB-W49";
+            pill.displayDetail = "unplugged";
+            pill.displayPlugged = false;
+            compare(glyph.name, "display");
+            compare(value.text, "EB-W49");
+            // Unplugged reads dim.
+            compare(value.color, Theme.text3);
+            compare(amount.text, "unplugged");
+            pill.displayPlugged = true;
+            compare(value.color, Theme.foreground);
+            verify(!findChild(pill, "track").visible);
+            pill.kind = "layout";
+            pill.layoutWord = "German";
+            pill.layoutDetail = "de · 2 of 2";
+            compare(glyph.name, "keyboard");
+            compare(value.text, "German");
+            compare(amount.text, "de · 2 of 2");
+            pill.kind = "volume";
+        }
+
+        function test_the_kinds_are_known() {
+            verify(state.show("display"));
+            verify(state.show("layout"));
+            state.hide();
+        }
+    }
 }

@@ -6,7 +6,10 @@
 // `notifications` part, and when night light turns on or off (#252,
 // NightLightState), watched from its `nightLight` part, and when strata
 // switches to power saver at low battery and back (#412, PowerSaverState),
-// watched from its `power` part. Shift+Volume sets strata's own sound
+// watched from its `power` part, and when a monitor is plugged in or
+// unplugged and the keyboard layout switches (#439, DisplayState and
+// LayoutState), watched from its `display` and `keyboard` parts.
+// Shift+Volume sets strata's own sound
 // level (#425) and shows it as the "sounds" pill, a bell, with the level the
 // key's `strata sound` command reported.
 //
@@ -111,6 +114,22 @@ Scope {
         onChanged: state.show("saver")
     }
 
+    // The display pill (#439): a monitor plugged in or unplugged.
+    DisplayState {
+        id: displayState
+
+        part: StrataState.connected ? (StrataState.parts.display ?? null) : null
+        onChanged: state.show("display")
+    }
+
+    // The keyboard layout pill (#439): the layout switched.
+    LayoutState {
+        id: layoutState
+
+        part: StrataState.connected ? (StrataState.parts.keyboard ?? null) : null
+        onChanged: state.show("layout")
+    }
+
     OsdState {
         id: state
 
@@ -200,6 +219,11 @@ Scope {
             saverWord: saverState.word
             saverDetail: saverState.detail
             saverGlyph: saverState.glyph
+            displayWord: displayState.word
+            displayDetail: displayState.detail
+            displayPlugged: displayState.plugged
+            layoutWord: layoutState.word
+            layoutDetail: layoutState.detail
 
             x: pill.shadowRoom
             width: implicitWidth

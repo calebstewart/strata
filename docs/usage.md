@@ -656,6 +656,23 @@ Each monitor shows its own project.
 - **Home** is on every monitor: each has its own numbered workspace. When a monitor is unplugged, the windows on its Home join the remaining monitor's Home, and stay there.
 - **The status line** on each monitor lights that monitor's project.
 
+### A projector or TV
+
+A monitor plugged in comes up as your Hyprland config places it (usually extended, from the rule for any other monitor), and a pill says so: "EB-W49 · extended right · 1920×1080 · scale 1". Another pill says when it is unplugged. To change it for now, search the palette for its name, `display` or `mirror`:
+
+- **Mirror** the screen you are on (for a monitor other than the focused one).
+- **Extend** it to the left or the right of the others.
+- **Scale** it to 1×, 1.25×, 1.5× or 2×.
+- **Turn it off** (again, not the focused one), and **Turn it back on**.
+- **Set it back**: as it was before strata changed it. One that strata turned off only turns back on.
+- **Copy its Nix line**: the rule for `wayland.windowManager.hyprland.settings.monitor` that keeps it as it is now, on the clipboard, for a screen you use often.
+
+A change lasts until the monitor is unplugged. The next time that screen (known by its make, model and serial) is plugged in, it comes up with its preferred mode, placed automatically, at the scale it had, and without strata's change. A different projector on the same port is never affected. Two screens of the same model with no serial are known by their ports. A home-manager switch, which reloads the Hyprland config, ends every change, and so does logging out. strata writes nothing to your config ([Monitors and input](configuration.md#monitors-and-input)).
+
+### Keyboard layouts
+
+With more than one layout (`kb_layout = "us,de"`), a pill names the layout each time it changes, whatever changed it: your xkb switch key (`kb_options = "grp:alt_shift_toggle"`), the palette's "Keyboard layout: …" entries, or `hyprctl switchxkblayout`. The palette switches every keyboard that has the layout; one with fewer layouts of its own keeps its own. Add `keyboard` to [`overlay.tiles`](configuration.md#overlay) for a tile in the shade that shows the layout and switches to the next one. strata sets no key for it. The layout lasts until you log out; the next login starts on the first one.
+
 ### Home
 
 Home is your home directory, and it is every numbered workspace (`1`, `2`, …). Each monitor starts on one after login, so you are always in a project.

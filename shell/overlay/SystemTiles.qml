@@ -1,8 +1,8 @@
 // The overlay's control block beside the clock (#196): a row of wide
 // sliders (volume, strata's own sounds, #425, the mic, brightness) over rows of toggle tiles (Wi-Fi or
 // the network, Bluetooth, keep awake, running timers, #436, spend, power mode
-// and the charge limit, #244, the VPN, #255, night light, #252, and
-// location, #431), and
+// and the charge limit, #244, the VPN, #255, night light, #252, location,
+// #431, and the keyboard layout, #439), and
 // below them, while media
 // plays or is paused, the now-playing card (MediaCard). Which sliders and
 // tiles show, and in what order, is
@@ -30,6 +30,7 @@
 import QtQuick
 import ".."
 import "../capture.js" as Capture
+import "../display.js" as Display
 import "../nightlight.js" as NightLight
 import "../timers.js" as Timers
 
@@ -68,6 +69,10 @@ Column {
     // through GeoClue, and whether one reads it; null while strata-core is
     // down. Without GeoClue (`installed` false) its tile drops out.
     property var location: null
+    // The `keyboard` part (#439): the main keyboard's layouts and the
+    // active one, or null while strata-core is down. Its tile, which is not
+    // in the default list, shows only with more than one layout.
+    property var keyboard: null
     // The `sound` part (#425): strata's own sound level and mute
     // ({enabled, level, muted}), or null while strata-core is down. With
     // sounds turned off (`enabled` false) the slider drops out.
@@ -141,7 +146,8 @@ Column {
             "charge-limit": hasChargeTile,
             "vpn": hasVpnTile,
             "night-light": !nightLightOff,
-            "location": location?.installed ?? true
+            "location": location?.installed ?? true,
+            "keyboard": (keyboard?.layouts?.length ?? 0) > 1
         })
 
     // The names with `external` spelled out: each approved external tile
@@ -971,6 +977,24 @@ Column {
         daemon?.call("location.set", { enabled: enabled });
     }
 
+    // The keyboard layout (#439): its name, and the round button switches
+    // to the next one.
+    readonly property var keyboardState: {
+        const k = keyboard;
+        const layouts = k?.layouts ?? [];
+        const l = layouts[k?.active ?? -1];
+        if (!l)
+            return { value: "--", detail: "" };
+        return {
+            value: Display.activeLayout(k),
+            detail: l.code + " · " + ((k.active ?? 0) + 1) + " of " + layouts.length
+        };
+    }
+
+    function nextLayout() {
+        daemon?.call("keyboard.setLayout", {});
+    }
+
     // Charge limit (#244): UPower's charge threshold, for a battery that
     // has one. The round button charges to 100% once (until the next
     // unplug), or cancels that; with the limit off, it turns it on.
@@ -1700,6 +1724,25 @@ Column {
                 if (block.location?.available)
                     block.setLocation(!block.location.enabled);
             }
+        }
+
+        Tile {
+            id: keyboardTile
+
+            readonly property var slot: block.tileSlot("keyboard")
+
+            objectName: "keyboardTile"
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
+            glyph: "keyboard"
+            iconKind: "on"
+            eyebrow: "Keyboard"
+            value: block.keyboardState.value
+            detail: block.keyboardState.detail
+            host: block.host
+            onIconClicked: block.nextLayout()
         }
 
         // External tiles (#367): a toggle's round button sends `toggle`

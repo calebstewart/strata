@@ -40,17 +40,28 @@ GlassPanel {
     property string saverWord: ""
     property string saverDetail: ""
     property string saverGlyph: "leaf"
+    // The display pill (#439): the monitor's name and how it sits, or
+    // "unplugged"; and the keyboard layout pill: the layout's name and its
+    // place in the list.
+    property string displayWord: ""
+    property string displayDetail: ""
+    property bool displayPlugged: true
+    property string layoutWord: ""
+    property string layoutDetail: ""
 
     readonly property bool hasLevel: percent >= 0
     readonly property bool isPower: kind === "power"
     readonly property bool isFocus: kind === "focus"
     readonly property bool isNight: kind === "night"
     readonly property bool isSaver: kind === "saver"
-    // A word and a detail, the focus and night light pills.
-    readonly property bool isWorded: isFocus || isNight || isSaver
-    readonly property string word: isSaver ? saverWord : isNight ? nightWord : focusWord
-    readonly property string wordDetail: isSaver ? saverDetail : isNight ? nightDetail : focusDetail
-    readonly property bool wordOn: isSaver || (isNight ? nightOn : focusOn)
+    readonly property bool isDisplay: kind === "display"
+    readonly property bool isLayout: kind === "layout"
+    // A word and a detail, the focus, night light, power saver, display and
+    // layout pills.
+    readonly property bool isWorded: isFocus || isNight || isSaver || isDisplay || isLayout
+    readonly property string word: isLayout ? layoutWord : isDisplay ? displayWord : isSaver ? saverWord : isNight ? nightWord : focusWord
+    readonly property string wordDetail: isLayout ? layoutDetail : isDisplay ? displayDetail : isSaver ? saverDetail : isNight ? nightDetail : focusDetail
+    readonly property bool wordOn: isSaver || isLayout || (isDisplay ? displayPlugged : isNight ? nightOn : focusOn)
     // The mic-mute key has no level to show, only on or muted; the charging
     // pill has its word and figure; the focus and night light pills their
     // word and detail.
@@ -81,7 +92,7 @@ GlassPanel {
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.iconSize * 1.25
             height: width
-            name: pill.isSaver ? pill.saverGlyph : pill.isNight ? "sunset" : pill.isFocus ? (pill.focusOn ? "moon" : "moon-off") : pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.kind === "sounds" ? (pill.muted ? "bell-off" : "bell") : pill.muted ? "mute" : "volume"
+            name: pill.isLayout ? "keyboard" : pill.isDisplay ? "display" : pill.isSaver ? pill.saverGlyph : pill.isNight ? "sunset" : pill.isFocus ? (pill.focusOn ? "moon" : "moon-off") : pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.kind === "sounds" ? (pill.muted ? "bell-off" : "bell") : pill.muted ? "mute" : "volume"
             color: pill.dimmed ? Theme.text3 : Theme.foreground
         }
 

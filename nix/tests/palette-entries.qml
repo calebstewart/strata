@@ -303,6 +303,68 @@ TestCase {
         compare(list[0].key, "toggle:location");
     }
 
+    function mon(name, model, extra) {
+        return Object.assign({ name: name, model: model, scale: 1, disabled: false, mirrorOf: null, focused: false, changed: null }, extra ?? {});
+    }
+
+    // Display (#439): the laptop alone only scales; a projector beside it
+    // mirrors the focused one, goes left or right, and turns off.
+    function test_display_changes_until_unplugged() {
+        compare(Entries.display(null), []);
+        compare(Entries.display({ available: false, monitors: [mon("eDP-1", "Panel", { focused: true })] }), []);
+        let list = Entries.display({ available: true, monitors: [mon("eDP-1", "Panel", { focused: true, scale: 1.25 })] });
+        compare(keys(list), ["display:scale-1:eDP-1", "display:scale-1.5:eDP-1", "display:scale-2:eDP-1", "display:copy-rule:eDP-1"]);
+        compare(list[0].label, "Scale Panel to 1×");
+        compare(list[0].hint, "now 1.25× · until unplugged");
+        compare(list[0].powerCall, { method: "display.set", params: { monitor: "eDP-1", scale: 1 } });
+        compare(list[3].powerCall, { method: "display.copyRule", params: { monitor: "eDP-1" } });
+
+        const laptop = mon("eDP-1", "Panel", { focused: true });
+        list = Entries.display({ available: true, monitors: [laptop, mon("HDMI-A-1", "EB-W49")] });
+        const projector = list.filter(e => e.key.endsWith(":HDMI-A-1"));
+        compare(keys(projector).slice(0, 4), ["display:mirror:HDMI-A-1", "display:off:HDMI-A-1", "display:left:HDMI-A-1", "display:right:HDMI-A-1"]);
+        compare(projector[0].label, "Mirror Panel on EB-W49");
+        compare(projector[0].powerCall, { method: "display.set", params: { monitor: "HDMI-A-1", placement: "mirror" } });
+        compare(projector[1].label, "Turn off EB-W49");
+        // The focused screen never mirrors or goes off.
+        const own = keys(list.filter(e => e.key.endsWith(":eDP-1")));
+        verify(own.indexOf("display:mirror:eDP-1") < 0);
+        verify(own.indexOf("display:off:eDP-1") < 0);
+        verify(own.indexOf("display:left:eDP-1") >= 0);
+
+        // Mirroring: no mirror again, and it can be set back.
+        list = Entries.display({ available: true, monitors: [laptop, mon("HDMI-A-1", "EB-W49", { mirrorOf: "eDP-1", changed: { placement: "mirror", mirror: "eDP-1", scale: null } })] });
+        const k = keys(list);
+        verify(k.indexOf("display:mirror:HDMI-A-1") < 0);
+        verify(k.indexOf("display:reset:HDMI-A-1") >= 0);
+        compare(list.find(e => e.key === "display:reset:HDMI-A-1").label, "Set EB-W49 back");
+
+        // Turned off by strata: only back on.
+        list = Entries.display({ available: true, monitors: [laptop, mon("HDMI-A-1", "", { disabled: true, changed: { placement: "off", mirror: null, scale: null } })] });
+        const off = list.filter(e => e.key.endsWith(":HDMI-A-1"));
+        compare(keys(off), ["display:reset:HDMI-A-1"]);
+        // No model: its connector.
+        compare(off[0].label, "Turn HDMI-A-1 back on");
+        // Turned off some other way: nothing.
+        list = Entries.display({ available: true, monitors: [laptop, mon("HDMI-A-1", "", { disabled: true })] });
+        compare(list.filter(e => e.key.endsWith(":HDMI-A-1")), []);
+    }
+
+    // Keyboard layouts (#439): each but the active one, with more than one.
+    function test_keyboard_layouts() {
+        compare(Entries.keyboard(null), []);
+        compare(Entries.keyboard({ layouts: [{ code: "us", variant: "", name: "English (US)" }], active: 0 }), []);
+        const list = Entries.keyboard({
+            active: 0,
+            layouts: [{ code: "us", variant: "", name: "English (US)" }, { code: "de", variant: "nodeadkeys", name: null }, { code: "fr", variant: "", name: "French" }]
+        });
+        compare(keys(list), ["keyboard:layout:1", "keyboard:layout:2"]);
+        compare(list[0].label, "Keyboard layout: de (nodeadkeys)");
+        compare(list[1].label, "Keyboard layout: French");
+        compare(list[0].hint, "now English (US)");
+        compare(list[1].powerCall, { method: "keyboard.setLayout", params: { index: 2 } });
+    }
+
     // Screen recording (#434): start one, cancel its pick, stop it.
     function test_recording_starts_cancels_and_stops() {
         compare(Entries.recording(null, 0), []);

@@ -216,6 +216,98 @@ function location(part) {
         }];
 }
 
+// A monitor's name for people: its model, else its connector.
+function monitorName(m) {
+    return (m.model || "").trim() || m.name;
+}
+
+// Temporary display changes (#439), from strata-core's `display` part (or
+// null without it). For each monitor that is on: mirror the focused one,
+// left or right of the others, a scale, off; for any strata changed, back
+// as it was; and the Nix line to keep it. Mirror and off only for a
+// monitor other than the focused one, so the screen you work on stays.
+// A monitor strata turned off only turns back on. Each lasts until the
+// monitor is unplugged.
+function display(part) {
+    if (!part || !part.available)
+        return [];
+    const monitors = part.monitors ?? [];
+    const on = monitors.filter(m => !m.disabled);
+    const focused = on.find(m => m.focused) ?? null;
+    const scales = [1, 1.25, 1.5, 2];
+    const out = [];
+    const extra = "display monitor screen projector tv output";
+    const add = (m, key, glyph, label, hint, call, more) => out.push({
+            kind: "action",
+            key: "display:" + key + ":" + m.name,
+            glyph: glyph,
+            label: label,
+            extra: extra + " " + m.name + " " + (more ?? ""),
+            hint: hint,
+            powerCall: call
+        });
+    for (const m of monitors) {
+        const name = monitorName(m);
+        const changed = m.changed ?? null;
+        const set = params => ({ method: "display.set", params: Object.assign({ monitor: m.name }, params) });
+        const reset = { method: "display.reset", params: { monitor: m.name } };
+        if (m.disabled) {
+            if (changed)
+                add(m, "reset", "▭", "Turn " + name + " back on", "turned off until unplugged", reset, "on enable");
+            continue;
+        }
+        const others = on.filter(o => o.name !== m.name && !o.mirrorOf);
+        if (others.length > 0 && !m.focused) {
+            const of = focused && focused.name !== m.name ? focused : others[0];
+            if (m.mirrorOf !== of.name)
+                add(m, "mirror", "⧉", "Mirror " + monitorName(of) + " on " + name, "until unplugged", set({ placement: "mirror" }), "mirror duplicate clone same present");
+            add(m, "off", "◌", "Turn off " + name, "until unplugged", set({ placement: "off" }), "off disable blank");
+        }
+        if (others.length > 0) {
+            const placement = changed?.placement ?? null;
+            if (placement !== "left")
+                add(m, "left", "▭", "Extend " + name + " to the left", "until unplugged", set({ placement: "left" }), "extend left arrange position");
+            if (placement !== "right")
+                add(m, "right", "▭", "Extend " + name + " to the right", "until unplugged", set({ placement: "right" }), "extend right arrange position");
+        }
+        for (const x of scales) {
+            if (Math.abs((m.scale ?? 0) - x) < 0.001)
+                continue;
+            add(m, "scale-" + x, "⤢", "Scale " + name + " to " + x + "×", "now " + (Math.round((m.scale ?? 1) * 100) / 100) + "× · until unplugged", set({ scale: x }), "scale size zoom bigger smaller hidpi");
+        }
+        if (changed)
+            add(m, "reset", "↺", "Set " + name + " back", "as it was before", reset, "reset undo back config");
+        add(m, "copy-rule", "⎘", "Copy " + name + "'s Nix line", "to keep it in your Hyprland config", { method: "display.copyRule", params: { monitor: m.name } }, "nix config rule copy keep");
+    }
+    return out;
+}
+
+// The keyboard layouts (#439), from strata-core's `keyboard` part (or null
+// without it): one entry per layout but the active one, with more than one
+// configured.
+function keyboard(part) {
+    const layouts = part?.layouts ?? [];
+    if (layouts.length < 2)
+        return [];
+    const label = l => l.name || (l.code + (l.variant ? " (" + l.variant + ")" : ""));
+    const now = layouts[part.active] ? label(layouts[part.active]) : "";
+    const out = [];
+    layouts.forEach((l, i) => {
+        if (i === part.active)
+            return;
+        out.push({
+            kind: "action",
+            key: "keyboard:layout:" + i,
+            glyph: "⌨",
+            label: "Keyboard layout: " + label(l),
+            extra: "keyboard layout language xkb input switch " + l.code + " " + (l.variant ?? ""),
+            hint: now ? "now " + now : "keyboard layout",
+            powerCall: { method: "keyboard.setLayout", params: { index: i } }
+        });
+    });
+    return out;
+}
+
 // A clock for how long something ran: "0:42", "12:05", "1:02:03".
 function elapsedText(ms) {
     const secs = Math.max(0, Math.floor(ms / 1000));
