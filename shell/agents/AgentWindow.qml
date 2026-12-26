@@ -10,7 +10,9 @@
 // conversation, and the proposal card (ProposalCard) when the orchestrator
 // has proposed a session, or the GitHub write card (GithubWriteCard) when
 // it proposed filing, editing or closing an issue: nothing is posted until
-// the user approves it there (project.intake.github.approve). Under the snapshot, the repository's open GitHub
+// the user approves it there (project.intake.github.approve), or the message
+// card (MessageCard) when its SendMessage to a running session waits for the
+// user's Send (project.intake.message.send). Under the snapshot, the repository's open GitHub
 // issues (IssueList): a row's click fills the same card from the issue
 // (project.issue.card), its Start starts it at once (project.issue.start).
 // The receipt of an issue the orchestrator filed has the same Start, and
@@ -159,6 +161,12 @@ FloatingWindow {
     readonly property var githubWrite: intake ? intake.githubWrite ?? null : null
     readonly property var githubReceipt: intake ? intake.githubReceipt ?? null : null
     property bool githubApproving: false
+    // The message to a running session the orchestrator wants to send,
+    // waiting for Send or Decline (MessageCard, #375), and how the last
+    // one ended, until the next prompt. It too closes the proposal.
+    readonly property var intakeMessage: intake ? intake.message ?? null : null
+    readonly property var intakeMessageReceipt: intake ? intake.messageReceipt ?? null : null
+    property bool messageSending: false
     // Parked ideas (#147): the part's own, else the snapshot's.
     readonly property var ideas: intake ? (intake.ideas ?? (intake.snapshot ? intake.snapshot.ideas ?? [] : [])) : []
     // A conversation could not be opened (a project outside a repository).
@@ -214,7 +222,7 @@ FloatingWindow {
     // The card on the project tab: the orchestrator's proposal, else an
     // issue's while the tab is blank, or one opened from a filed issue's
     // receipt (`fromReceipt`).
-    readonly property var cardProposal: githubWrite ? null : proposal ?? (intakeStarted && !(issueCard && issueCard.fromReceipt) ? null : issueCard)
+    readonly property var cardProposal: githubWrite || intakeMessage ? null : proposal ?? (intakeStarted && !(issueCard && issueCard.fromReceipt) ? null : issueCard)
     onSnapshotShownChanged: {
         if (snapshotShown)
             fetchIssues(false);
@@ -264,7 +272,7 @@ FloatingWindow {
     // mauve when the orchestrator waits on you, the accent while a
     // proposal waits or a conversation is under way.
     readonly property color intakeBadge: {
-        if (intakeAgent && (intakeAgent.state === "needs_permission" || intakeAgent.state === "waiting_input" || (intakeAgent.live?.held?.length ?? 0) > 0))
+        if (intakeMessage || (intakeAgent && (intakeAgent.state === "needs_permission" || intakeAgent.state === "waiting_input" || (intakeAgent.live?.held?.length ?? 0) > 0)))
             return Theme.attention;
         if (proposal || githubWrite || intakeStarted)
             return Theme.accent;
@@ -934,6 +942,43 @@ FloatingWindow {
         reply.forceActiveFocus();
     }
 
+    // Send on the message card, to the session and with the text as the
+    // user left them: strata-core answers the orchestrator's waiting
+    // SendMessage, and the receipt comes back in the part. A failure stays
+    // on the card.
+    function sendIntakeMessage(agent, text) {
+        if (messageSending || !intakeMessage)
+            return;
+        messageSending = true;
+        messageCard.error = "";
+        StrataState.call("project.intake.message.send", {
+            project: projectId,
+            id: intakeMessage.id,
+            to: agent,
+            text: text
+        }, err => {
+            messageSending = false;
+            if (err)
+                messageCard.error = err.message;
+            else
+                reply.forceActiveFocus();
+        });
+    }
+
+    function declineIntakeMessage() {
+        if (messageSending || !intakeMessage)
+            return;
+        messageCard.error = "";
+        StrataState.call("project.intake.message.decline", {
+            project: projectId,
+            id: intakeMessage.id
+        }, err => {
+            if (err)
+                messageCard.error = err.message;
+        });
+        reply.forceActiveFocus();
+    }
+
     // Opens a GitHub page the write card names (strata-core builds them).
     function openGithubUrl(url) {
         if ((url ?? "").startsWith("https://github.com/"))
@@ -941,8 +986,8 @@ FloatingWindow {
     }
 
     // The card docked above the reply box, if one shows: the proposal's,
-    // else the GitHub write's.
-    readonly property Item dock: card.visible ? card : sessionCard.visible ? sessionCard : writeCard.visible ? writeCard : null
+    // else the GitHub write's, else the message's.
+    readonly property Item dock: card.visible ? card : sessionCard.visible ? sessionCard : writeCard.visible ? writeCard : messageCard.visible ? messageCard : null
 
     // ---- Open issues ----
 
@@ -3090,7 +3135,7 @@ FloatingWindow {
         GithubWriteCard {
             id: writeCard
 
-            visible: win.intakeShown && !card.visible && (!!win.githubWrite || !!win.githubReceipt)
+            visible: win.intakeShown && !card.visible && !win.intakeMessage && (!!win.githubWrite || !!win.githubReceipt)
             anchors.bottom: reply.top
             anchors.bottomMargin: Theme.spaceS
             x: Theme.spaceL + Theme.spaceXs
@@ -3106,6 +3151,27 @@ FloatingWindow {
             startingSession: win.receiptIssue > 0 && (win.issueLoading === win.receiptIssue || win.startingIssues[win.receiptIssue] === true)
             onStartSession: (issue, repo) => win.startReceiptIssue(issue, repo, win.intakeReceipt(win.intake ? win.intake.agent : "", true))
             onEditSession: (issue, repo) => win.editReceiptIssue(issue, repo, win.intakeReceipt(win.intake ? win.intake.agent : "", true))
+            onOpenSession: agent => win.selectTab(agent)
+        }
+
+        // The orchestrator's message to a running session, sent only on
+        // Send; then its receipt until the next prompt.
+        MessageCard {
+            id: messageCard
+
+            objectName: "messageCard"
+            visible: win.intakeShown && !card.visible && (!!win.intakeMessage || (!!win.intakeMessageReceipt && !writeCard.visible))
+            anchors.bottom: reply.top
+            anchors.bottomMargin: Theme.spaceS
+            x: Theme.spaceL + Theme.spaceXs
+            width: parent.width - 2 * x
+            height: visible ? implicitHeight : 0
+            message: win.intakeMessage
+            receipt: win.intakeMessageReceipt
+            agents: StrataState.parts.agents ?? []
+            sending: win.messageSending
+            onSend: (agent, text) => win.sendIntakeMessage(agent, text)
+            onDecline: win.declineIntakeMessage()
             onOpenSession: agent => win.selectTab(agent)
         }
 

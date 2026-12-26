@@ -68,6 +68,7 @@ pub mod host;
 pub mod idea;
 pub mod intake;
 pub mod intake_github;
+pub mod intake_message;
 pub mod issues;
 pub mod limits;
 mod link;
@@ -467,6 +468,11 @@ impl AgentService {
                 BTreeMap::new()
             }
         };
+        // The messages the user sent from intake, to read back as such
+        // (`intake_message`).
+        if let Err(err) = intake_message::load_sent(&store.conn()) {
+            tracing::warn!("cannot load intake's sent messages: {err}");
+        }
         // Each project's intake conversation, and its agent. Either one
         // without the other is what is left of a crash (or of a deleted
         // project): dropped.

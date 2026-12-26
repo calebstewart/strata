@@ -1,6 +1,7 @@
 // The agent window's project tab (#149): the tab itself, the blank tab's
 // snapshot, its open issues, the proposal card (also an issue's), the
-// GitHub write card, a brief from intake and the tab's menu.
+// GitHub write card, the message card, a brief from intake and the tab's
+// menu.
 // Run by nix/tests/intake-tab.nix. Everything here is synthetic.
 import QtQuick
 import QtTest
@@ -95,6 +96,43 @@ Rectangle {
 
         target: writeCard
         signalName: "openSession"
+    }
+
+    // Off to the side, as the write card.
+    MessageCard {
+        id: messageCard
+
+        x: 1000
+        width: 900
+        agents: [
+            { id: "claude-code:a", state: "running" },
+            { id: "claude-code:t", state: "idle" }
+        ]
+    }
+
+    SignalSpy {
+        id: messageSends
+
+        target: messageCard
+        signalName: "send"
+    }
+
+    SignalSpy {
+        id: messageDeclines
+
+        target: messageCard
+        signalName: "decline"
+    }
+
+    SignalSpy {
+        id: messageOpens
+
+        target: messageCard
+        signalName: "openSession"
+    }
+
+    function messageTarget(agent, title, branch, terminal) {
+        return { agent: agent, title: title, branch: branch, name: title, terminal: terminal };
     }
 
     function issueRef(n, extra) {
@@ -306,6 +344,9 @@ Rectangle {
             sessionStarts.clear();
             sessionEdits.clear();
             sessionOpens.clear();
+            messageSends.clear();
+            messageDeclines.clear();
+            messageOpens.clear();
         }
 
         // Whatever a test moved on top goes back, even if it failed.
@@ -325,6 +366,83 @@ Rectangle {
             writeCard.approving = false;
             writeCard.sessionAgent = "";
             writeCard.startingSession = false;
+            messageCard.message = null;
+            messageCard.receipt = null;
+            messageCard.error = "";
+            messageCard.sending = false;
+        }
+
+        // ---- The message card (#375) ----
+
+        function test_a_message_is_sent_as_edited() {
+            const drawer = messageTarget("claude-code:a", "Drawer: group rows", "drawer", false);
+            const pairing = messageTarget("claude-code:t", "Bluetooth pairing", "pairing", true);
+            messageCard.message = { id: 1, to: drawer, text: "<b>The API</b> changed.", targets: [pairing, drawer], mark: "<strata-from-intake>…", proposedAt: 1 };
+            const shown = texts(messageCard, []);
+            verify(shown.indexOf("Message session") >= 0, shown);
+            verify(shown.indexOf("Drawer: group rows") >= 0, shown);
+            verify(shown.indexOf("drawer") >= 0, shown);
+            verify(shown.indexOf("running · takes it mid-turn") >= 0, shown);
+            // Plain text, as it would arrive, with strata's line under it.
+            compare(find(messageCard, "text").textFormat, TextEdit.PlainText);
+            compare(find(messageCard, "text").text, "<b>The API</b> changed.");
+            verify(find(messageCard, "mark").text.indexOf("on your approval") >= 0);
+            // Another recipient: the list shows the project's sessions,
+            // a terminal one tagged.
+            compare(find(messageCard, "targets"), null);
+            messageCard.picking = true;
+            const listed = texts(find(messageCard, "targets"), []);
+            verify(listed.indexOf("Bluetooth pairing") >= 0, listed);
+            verify(listed.indexOf("terminal") >= 0, listed);
+            messageCard.pick("claude-code:t");
+            compare(find(messageCard, "targets"), null);
+            find(messageCard, "text").text = "The API changed: ids now.";
+            find(messageCard, "send").clicked();
+            compare(messageSends.count, 1);
+            compare(messageSends.signalArguments[0][0], "claude-code:t");
+            compare(messageSends.signalArguments[0][1], "The API changed: ids now.");
+            // The same message again keeps the edits; a new one replaces them.
+            messageCard.message = Object.assign({}, messageCard.message);
+            compare(find(messageCard, "text").text, "The API changed: ids now.");
+            messageCard.message = { id: 2, to: drawer, text: "Rebase.", targets: [drawer], mark: "", proposedAt: 2 };
+            compare(find(messageCard, "text").text, "Rebase.");
+            // One session: nothing to change.
+            compare(find(messageCard, "change"), null);
+        }
+
+        function test_an_empty_message_cannot_be_sent() {
+            const drawer = messageTarget("claude-code:a", "Drawer", "drawer", false);
+            messageCard.message = { id: 3, to: drawer, text: "Hi", targets: [drawer], mark: "", proposedAt: 3 };
+            find(messageCard, "text").text = "  ";
+            find(messageCard, "send").clicked();
+            compare(messageSends.count, 0);
+            find(messageCard, "text").text = "Hi";
+            // Sending: no second Send, no Decline.
+            messageCard.sending = true;
+            compare(find(messageCard, "send").label, "Sending…");
+            find(messageCard, "send").clicked();
+            find(messageCard, "decline").clicked();
+            compare(messageSends.count, 0);
+            compare(messageDeclines.count, 0);
+            messageCard.sending = false;
+            find(messageCard, "decline").clicked();
+            compare(messageDeclines.count, 1);
+            messageCard.error = "that session is not open in this project any more: pick another";
+            verify(texts(messageCard, []).indexOf("that session is not open in this project any more: pick another") >= 0);
+        }
+
+        function test_the_message_receipt_folds_the_card() {
+            messageCard.receipt = { status: "sent", text: "Sent to \"Drawer\"", agent: "claude-code:a" };
+            compare(find(messageCard, "send"), null);
+            compare(find(messageCard, "receiptText").text, "Sent to \"Drawer\"");
+            compare(find(messageCard, "receiptText").color, Theme.ok);
+            find(messageCard, "openSession").clicked();
+            compare(messageOpens.signalArguments[0][0], "claude-code:a");
+            messageCard.receipt = { status: "failed", text: "Not sent to \"Drawer\": no such session", agent: "claude-code:a" };
+            compare(find(messageCard, "receiptText").color, Theme.error);
+            compare(find(messageCard, "openSession"), null);
+            messageCard.receipt = { status: "declined", text: "Declined: message to \"Drawer\"", agent: null };
+            compare(find(messageCard, "openSession"), null);
         }
 
         // ---- The GitHub write card ----

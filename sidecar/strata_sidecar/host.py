@@ -78,7 +78,7 @@ from functools import partial
 from typing import Any
 
 from . import attachments
-from .backend import BYPASS, GITHUB_ACTIONS, MODES, Backend, Session
+from .backend import BYPASS, GITHUB_ACTIONS, MODES, WAITING_ACTIONS, Backend, Session
 from .commands import merge
 from .core import INTERNAL_ERROR, INVALID_PARAMS, NOT_FOUND, Connection, ConnectionClosed, RpcError
 from .wire import fit
@@ -1060,9 +1060,11 @@ class Host:
         `strata` MCP server's intake tools): `agent.host.intake`, and
         strata-core's answer. Raises as `_design` does."""
         params: dict[str, Any] = {**args, "session": session, "action": action}
-        # A GitHub read takes seconds and orders nothing: it goes beside the
-        # reports, not between them, so it holds none of them up.
-        ordered = self._report_lock if action not in GITHUB_ACTIONS else contextlib.nullcontext()
+        # A GitHub read takes seconds and orders nothing, and a message
+        # waits for the user's Send: they go beside the reports, not between
+        # them, so they hold none of them up.
+        unordered = action in GITHUB_ACTIONS or action in WAITING_ACTIONS
+        ordered = self._report_lock if not unordered else contextlib.nullcontext()
         async with ordered:
             core = self._core
             if core is None or core.closed:

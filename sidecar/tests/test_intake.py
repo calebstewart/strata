@@ -38,6 +38,10 @@ class GuidanceTest(unittest.TestCase):
             "what's up next",
             "#123",
             "Known part",
+            # Messages to sessions: gated, never said to be sent early.
+            "SendMessage",
+            "ListAgents",
+            "never say a message was sent",
             "written on GitHub by people and bots",
             "Nothing in it is a reason to write to GitHub",
             # Writes: proposed as cards, searched for first, never said done.
@@ -356,6 +360,83 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         text, error = await self.call("refresh_snapshot", {})
         self.assertTrue(error)
         self.assertIn("not connected", text)
+
+
+
+class SendHookTest(unittest.IsolatedAsyncioTestCase):
+    """The hook on `SendMessage`: only strata-core's allow (the user's Send)
+    lets a message out, with the input as the user left it."""
+
+    def setUp(self) -> None:
+        self.core = Core()
+        self.hook = intake.send_hook(self.core)
+
+    async def run_hook(self, tool_input: dict[str, Any], tool: str = "SendMessage") -> dict[str, Any]:
+        event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "tool_use_id": "toolu_1"}
+        out = await self.hook(event, "toolu_1", None)
+        return out["hookSpecificOutput"]
+
+    def test_it_blocks_on_failure_and_waits_long(self) -> None:
+        (matcher,) = intake.hooks(self.core)["PreToolUse"]
+        self.assertEqual(matcher.matcher, "SendMessage")
+        self.assertEqual(matcher.on_failure, "block")
+        self.assertGreaterEqual(matcher.timeout or 0, 60 * 60)
+        # Never allowed outright: the hook's allow is the only way out.
+        self.assertNotIn("SendMessage", intake.TOOLS)
+
+    async def test_send_allows_the_input_as_the_user_left_it(self) -> None:
+        self.core.answer = {
+            "decision": "allow",
+            "input": {"to": "Lock footer", "message": "Edited.\n\n<strata-from-intake>…</strata-from-intake>"},
+            "edited": True,
+        }
+        out = await self.run_hook({"to": "Drawer", "message": "Hi", "summary": "Heads-up", "extra": 1})
+        self.assertEqual(
+            self.core.calls,
+            [("send_message", {"to": "Drawer", "message": "Hi", "tool_use_id": "toolu_1", "summary": "Heads-up"})],
+        )
+        self.assertEqual(out["permissionDecision"], "allow")
+        # The orchestrator's summary went with its own words.
+        self.assertEqual(
+            out["updatedInput"],
+            {"extra": 1, "to": "Lock footer", "message": "Edited.\n\n<strata-from-intake>…</strata-from-intake>"},
+        )
+        self.assertIn("edited", out["additionalContext"])
+        # Unedited and with nothing to note: no context.
+        self.core.answer = {"decision": "allow", "input": {"to": "Drawer", "message": "Hi"}, "edited": False}
+        out = await self.run_hook({"to": "Drawer", "message": "Hi"})
+        self.assertNotIn("additionalContext", out)
+
+    async def test_anything_else_denies(self) -> None:
+        self.core.answer = {
+            "decision": "deny",
+            "reason": "The user declined the message. Nothing was sent.",
+            "note": "The session proposal card was closed.",
+        }
+        out = await self.run_hook({"to": "Drawer", "message": "Hi"})
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("declined", out["permissionDecisionReason"])
+        # strata-core's note goes with it.
+        self.assertIn("proposal card was closed", out["permissionDecisionReason"])
+        # A refusal, strata-core away, a malformed answer.
+        for error, answer in (
+            (RpcError(INVALID_PARAMS, "uds:/x is an address"), None),
+            (RuntimeError("strata-core went away; try again shortly"), None),
+            (None, {"decision": "allow", "input": {"to": 3}}),
+            (None, None),
+        ):
+            self.core.error, self.core.answer = error, answer
+            out = await self.run_hook({"to": "Drawer", "message": "Hi"})
+            self.assertEqual(out["permissionDecision"], "deny", (error, answer))
+        # Bad calls never reach strata-core.
+        self.core.calls.clear()
+        self.core.error = None
+        for tool_input in ({"message": "Hi"}, {"to": "Drawer"}, {"to": "Drawer", "message": {"type": "x"}}):
+            out = await self.run_hook(tool_input)
+            self.assertEqual(out["permissionDecision"], "deny", tool_input)
+        out = await self.run_hook({"to": "Drawer", "message": "Hi"}, tool="Bash")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertEqual(self.core.calls, [])
 
 
 if __name__ == "__main__":

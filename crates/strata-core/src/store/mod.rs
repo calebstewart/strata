@@ -292,6 +292,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "location",
         sql: include_str!("migrations/0054_location.sql"),
     },
+    Migration {
+        version: 55,
+        name: "intake_messages_sent",
+        sql: include_str!("migrations/0055_intake_messages_sent.sql"),
+    },
 ];
 
 /// A shared handle to the database. The daemon's queries are few and tiny,

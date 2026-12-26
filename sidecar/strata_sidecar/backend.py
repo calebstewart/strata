@@ -47,6 +47,10 @@ SessionTool = Callable[[str, dict[str, Any]], Awaitable[Any]]
 GITHUB_ACTIONS = frozenset(
     {"github_search", "github_get", "github_create_issue", "github_update_issue", "github_close_duplicate"}
 )
+# The intake actions that wait for the user (the hook on `SendMessage`
+# waits for the card's Send): they too go beside the reports, which must
+# not wait that long (`Host._intake`).
+WAITING_ACTIONS = frozenset({"send_message"})
 
 
 class Session(Protocol):

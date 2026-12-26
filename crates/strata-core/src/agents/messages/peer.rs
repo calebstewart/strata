@@ -9,7 +9,9 @@
 //!   reply goes to) and `origin.body` (the message). The text around it is
 //!   the envelope Claude Code wraps it in for the model,
 //!   `<cross-session-message from="…" from-name="…">body</…>`, read only
-//!   when `origin` lacks a field.
+//!   when `origin` lacks a field. A body that ends in strata's attribution
+//!   (`intake_message::MARK`) came from a project's intake on the user's
+//!   Send: it is taken out, and the message marked `viaIntake`.
 //! - **Hand-backs:** a background subagent's final report comes back the
 //!   same way, with `origin.handback` set, `origin.from` the subagent's id,
 //!   `origin.name` its type and `handbackReportText` the report.
@@ -225,6 +227,9 @@ pub fn incoming(origin: &Value, text: &str, mid_turn: bool, names: &Names) -> Op
         .or_else(|| wrapped.as_ref().and_then(|e| e.from_name.clone()))
         .or_else(|| address.clone())
         .unwrap_or_else(|| "another session".to_owned());
+    // Sent from a project's intake on the user's Send: strata's
+    // attribution after the text says so (`intake_message`).
+    let (body, via_intake) = crate::agents::intake_message::split(&body);
     let (text, truncated) = cut_text(body.trim(), TEXT_MAX);
     let blocks = markdown::render_plain(&text);
     Some(Body::PeerMessage {
@@ -234,6 +239,7 @@ pub fn incoming(origin: &Value, text: &str, mid_turn: bool, names: &Names) -> Op
         truncated,
         blocks,
         mid_turn,
+        via_intake,
     })
 }
 

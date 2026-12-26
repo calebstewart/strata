@@ -55,7 +55,10 @@
 //!   brief, and ends the conversation as [`Outcome::Started`]. The agent
 //!   host's own connection cannot call it ([`AgentService::start_intake`]),
 //!   so nothing an agent says can start a session. Approving a GitHub
-//!   write (`project.intake.github.approve`) is the user's in the same way.
+//!   write (`project.intake.github.approve`) is the user's in the same way,
+//!   and so is sending a message to a running session: the orchestrator's
+//!   `SendMessage` waits, through a hook (`send_message`), for the user's
+//!   `project.intake.message.send` ([`super::intake_message`]).
 //!
 //! An intake agent is in the `agents` part with `intake: true`. It is left
 //! out of the inbox and the overlay's agent list, never awaits review, and
@@ -78,6 +81,7 @@ use super::host::Spawned;
 use super::host::{hosted_id, new_session_id, HOSTED_ADAPTER};
 use super::idea::{self, IdeaRecord};
 use super::intake_github::{GithubState, GithubWrite, Receipt};
+use super::intake_message::{MessageCard, MessageReceipt, MessageState};
 use super::machine::{Agent, AgentState};
 use super::model::{check_model, Start};
 use super::title::{self, MAX_TITLE_CHARS};
@@ -215,6 +219,9 @@ pub(super) struct Intake {
     /// Its pending GitHub write, receipt and what the orchestrator is still
     /// to be told ([`super::intake_github`]). Not stored.
     pub github: GithubState,
+    /// Its message to a session waiting for the user's Send, and the last
+    /// one's receipt ([`super::intake_message`]). Not stored.
+    pub message: MessageState,
     /// Prompts sent to it since strata-core started: a Start from one of
     /// its receipts ends it only if none was sent meanwhile. Not stored.
     pub prompts: u64,
@@ -247,6 +254,12 @@ pub struct IntakeInfo {
     pub github_write: Option<GithubWrite>,
     /// How the last answered write ended, until the user's next prompt.
     pub github_receipt: Option<Receipt>,
+    /// The message to a session the orchestrator wants to send, waiting
+    /// for the user's Send ([`super::intake_message`]); `null` without one.
+    pub message: Option<MessageCard>,
+    /// How the last message the user answered ended, until their next
+    /// prompt.
+    pub message_receipt: Option<MessageReceipt>,
     /// Prompts sent to it since strata-core started ([`Intake::prompts`]).
     pub prompts: u64,
     /// The project's intake is on the phone (`project.intake.remote`).
@@ -270,6 +283,8 @@ impl Intake {
             ideas_total,
             github_write: self.github.write.clone(),
             github_receipt: self.github.receipt.clone(),
+            message: self.message.card.clone(),
+            message_receipt: self.message.receipt.clone(),
             prompts: self.prompts,
             remote: false,
         }
@@ -625,6 +640,7 @@ pub(super) fn load(conn: &Connection) -> rusqlite::Result<Vec<Intake>> {
             first_prompt: r.get(7)?,
             park: None,
             github: Default::default(),
+            message: Default::default(),
             prompts: 0,
         })
     })?;
@@ -736,6 +752,7 @@ impl AgentService {
             first_prompt: None,
             park: None,
             github: Default::default(),
+            message: Default::default(),
             prompts: 0,
         };
         let title = title::clean(&format!("{name} intake"));
@@ -1150,6 +1167,9 @@ impl AgentService {
             if intake.started_at.is_none() && intake.first_prompt.is_none() {
                 intake.first_prompt = Some(brief::clean(text)).filter(|t| !t.is_empty());
             }
+            if intake.message.card.is_none() {
+                intake.message.receipt = None;
+            }
             intake.started_at.get_or_insert(now);
             intake.snapshot_due = false;
             intake.prompts += 1;
@@ -1161,6 +1181,7 @@ impl AgentService {
 
     /// Intake agent `id` finished a turn.
     pub(super) fn touch_intake_locked(&self, inner: &mut Inner, id: &str, now: i64) {
+        Self::drop_intake_message_locked(inner, id, "the orchestrator's turn ended");
         if let Some(intake) = Self::intake_of(inner, id) {
             intake.last_activity = now;
             self.save_intake_locked(inner, id);
@@ -1388,6 +1409,7 @@ impl AgentService {
             "github_create_issue" | "github_update_issue" | "github_close_duplicate" => {
                 self.propose_github_write(project, &id, &p).await
             }
+            "send_message" => self.host_send_message(project, &id, &p).await,
             "park_idea" => {
                 let title = p
                     .title
@@ -1473,6 +1495,12 @@ impl AgentService {
             return Err(RpcError::invalid_params(
                 "a GitHub write waits for the user's approve or decline: propose the session \
                  once it is answered (you are told with their next message)",
+            ));
+        }
+        if intake.message.card.is_some() {
+            return Err(RpcError::invalid_params(
+                "a message to a session waits for the user's Send: propose the session once \
+                 it is answered",
             ));
         }
         intake.proposal = Some(proposal.clone());
@@ -1686,8 +1714,9 @@ pub struct HostIntakeParams {
     pub session: String,
     /// `refresh_snapshot`, `get_brief`, `get_diff_stat`, `search_history`,
     /// `github_get`, `github_search`, `github_create_issue`,
-    /// `github_update_issue`, `github_close_duplicate`, `propose_session`
-    /// or `park_idea`.
+    /// `github_update_issue`, `github_close_duplicate`, `propose_session`,
+    /// `park_idea`, or `send_message` (the hook on `SendMessage`,
+    /// [`super::intake_message`]).
     pub action: String,
     /// `get_brief`, `get_diff_stat`: an agent id or a branch.
     #[serde(default)]
@@ -1730,6 +1759,17 @@ pub struct HostIntakeParams {
     /// `github_close_duplicate`'s: the one `number` duplicates.
     #[serde(default)]
     pub duplicate_of: Option<u64>,
+    /// `send_message`'s (the hook on `SendMessage`): its recipient,
+    /// message and optional summary, as the orchestrator called it, and
+    /// the call's id.
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
     /// `github_search`'s filters (with `query` and `kind`): `open`,
     /// `closed` or `all`; one label; `updated`, `created`, `comments` or
     /// `reactions`.
