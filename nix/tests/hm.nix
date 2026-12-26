@@ -276,6 +276,8 @@ let
   noShareFiles =
     (hm.extendModules { modules = [ { programs.strata.sharePicker.enable = false; } ]; })
     .config.home-files;
+  # Hyprland's dialogs (#456) left to hyprland-guiutils.
+  noDialogsHm = hm.extendModules { modules = [ { programs.strata.dialogs.enable = false; } ]; };
   # strata's portal routing turned off: no strata-portals.conf, and
   # Hyprland's own XDG_CURRENT_DESKTOP.
   xdgAutostartFiles =
@@ -863,6 +865,23 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   ${luaOnly ''
     test ! -e ${noShareFiles}/.config/hypr/xdph.conf \
       || { echo "sharePicker.enable = false still writes xdph.conf"; exit 1; }
+  ''}
+
+  # Hyprland's dialogs (#456): the profile's hyprland-dialog runs `strata
+  # dialog`, falling back to guiutils' own. It is found first only because
+  # nixpkgs' Hyprland wrapper appends guiutils to PATH, so that is checked
+  # too.
+  stand=${hm.config.home.path}/bin/hyprland-dialog
+  grep -qE '^exec /nix/store/[^ ]*/bin/strata dialog --fallback /nix/store/[^ ]*-hyprland-guiutils-[^ ]*/bin/hyprland-dialog -- "\$@"$' "$stand" \
+    || { echo "the profile's hyprland-dialog does not run strata dialog:"; cat "$stand"; exit 1; }
+  if test -e ${noDialogsHm.config.home.path}/bin/hyprland-dialog; then
+    echo "dialogs.enable = false still puts hyprland-dialog in the profile"; exit 1
+  fi
+  ${luaOnly ''
+    if test -e ${hyprland}/bin/.Hyprland-wrapped; then
+      grep -aqF -- "--suffix 'PATH'" ${hyprland}/bin/Hyprland \
+        || { echo "Hyprland's wrapper no longer appends to PATH: the profile's hyprland-dialog may not come first"; exit 1; }
+    fi
   ''}
 
   # Portals (#286): strata's routing, read because the session's desktop is

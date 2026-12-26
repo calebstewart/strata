@@ -105,6 +105,14 @@ When something asks polkit for your password (`pkexec`, mounting a disk, restart
 
 Locked, the card waits: it appears after you unlock, empty. One card is up at a time: a portal card already up stays until answered, and one that comes later waits for this one.
 
+### An app not responding
+
+When a window stops answering, Hyprland asks what to do with it, and strata shows the question on the same card: "GIMP isn't responding", with the window's title. **Wait** has the keyboard: `Enter` (half a second after the card appears) or `Esc` waits, and Hyprland asks again if the app is still stuck. `Tab` to **Force quit** to kill it. The card goes by itself when the app recovers or its window closes.
+
+Hyprland's other questions (a permission request with `ecosystem:enforce_permissions`) come on the card too, with Hyprland's own words and buttons. No button has the keyboard until `Tab` gives it one; `Esc` closes the card without answering.
+
+When strata can't show the card (strata-core or the shell is not running, or after a crash, when Hyprland starts in safe mode), Hyprland's own dialog shows instead, so a stuck app can always be killed. To always have Hyprland's own, turn [`dialogs.enable`](configuration.md#hyprlands-dialogs) off.
+
 ### The tray
 
 Apps that put an icon in a system tray (Discord, Steam, Slack, nm-applet, Syncthing) put it in strata's: the overlay's "In the background" box shows one chip per app, three to a line, with what the app says about itself ("2 mentions"). An app that is also running in the background is one chip.

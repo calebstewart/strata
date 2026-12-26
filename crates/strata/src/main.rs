@@ -16,6 +16,7 @@ const BYPASS: &str = "bypassPermissions";
 const BYPASS_WARNING: &str = "bypassPermissions lets Claude Code run every tool without asking, \
      commands and edits included, in the agent's worktree; add --yes to confirm";
 
+mod dialog;
 mod hook;
 mod share_picker;
 mod tile;
@@ -64,6 +65,19 @@ enum Command {
         /// "Don't ask again" starts on (xdph's allow_token_by_default).
         #[arg(long)]
         allow_token: bool,
+    },
+    /// Hyprland's dialogs (an app not responding, a permission) as a
+    /// strata card: takes hyprland-dialog's arguments and prints the chosen
+    /// button's label. strata's stand-in hyprland-dialog runs it; not for
+    /// running by hand.
+    Dialog {
+        /// The real hyprland-dialog, run with the same arguments whenever
+        /// the card cannot be shown.
+        #[arg(long)]
+        fallback: Option<PathBuf>,
+        /// hyprland-dialog's: --title, --apptitle, --text, --buttons "A;B".
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Keep awake: hold off the idle chain (lock, screens off, suspend).
     /// Without a subcommand, shows whether it is on.
@@ -783,6 +797,10 @@ fn main() -> ExitCode {
     if let Command::SharePicker { allow_token } = &cli.command {
         return share_picker::run(*allow_token);
     }
+    // The dialog answers Hyprland on stdout, and falls back on any error.
+    if let Command::Dialog { fallback, args } = &cli.command {
+        return dialog::run(fallback.as_deref(), args);
+    }
     // Completions need no daemon.
     if let Command::Completions { shell } = &cli.command {
         use clap::CommandFactory;
@@ -1134,6 +1152,7 @@ fn run(cli: Cli) -> Result<(), String> {
             });
         }
         Command::SharePicker { .. } => unreachable!("handled in main"),
+        Command::Dialog { .. } => unreachable!("handled in main"),
         Command::Completions { .. } => unreachable!("handled in main"),
         Command::Tile(_) => unreachable!("handled in main"),
         Command::Screenshot { target } => {
