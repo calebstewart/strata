@@ -342,6 +342,7 @@ async fn it_looks_at_the_clock_at_least_once_a_minute() {
 #[tokio::test(start_paused = true)]
 async fn the_task_rings_on_its_own_and_on_waking() {
     let f = Fixture::new();
+    (f.timers.lock_sink())(false);
     tokio::spawn(f.timers.clone().run());
     f.timer(30, "tea");
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -354,6 +355,72 @@ async fn the_task_rings_on_its_own_and_on_waking() {
     tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(f.history().len(), 1);
     assert_eq!(f.part(), json!([]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_ring_waits_for_the_lock_state() {
+    let mut f = Fixture::new();
+    f.timer(60, "alarm");
+    // Restarted, locked, after its time.
+    f.advance(10 * MIN);
+    f.restart();
+    tokio::spawn(f.timers.clone().run());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        f.history().is_empty(),
+        "rang before the lock state was known"
+    );
+
+    // logind::watch tells the router first, then the timers.
+    f.router.set_locked(true);
+    (f.timers.lock_sink())(true);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(f.history().len(), 1);
+    // Routed as locked: no toast over the lock screen.
+    assert_eq!(f.hub.snapshot().parts["notifications"]["toasts"], json!([]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_logind_the_first_ring_waits_a_little() {
+    let mut f = Fixture::new();
+    f.timer(60, "tea");
+    f.advance(10 * MIN);
+    f.restart();
+    tokio::spawn(f.timers.clone().run());
+    tokio::time::sleep(LOCK_WAIT - Duration::from_millis(10)).await;
+    assert!(f.history().is_empty());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(f.history().len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_notification_keeps_the_timer_and_tries_again() {
+    let f = Fixture::new();
+    f.timer(60, "tea");
+    f.advance(MIN);
+    // The router cannot write its history.
+    let break_it = |from: &str, to: &str| {
+        f.store
+            .conn()
+            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+            .unwrap();
+    };
+    break_it("notifications", "gone");
+    assert!(f.timers.ring_due().is_empty());
+    assert_eq!(f.part().as_array().unwrap().len(), 1);
+    assert_eq!(load(&f.store.conn()).unwrap().len(), 1);
+    // Not again at once (the task would spin), but after a while.
+    assert_eq!(
+        f.timers.next_wait(),
+        Some(Duration::from_millis(RETRY_MS as u64))
+    );
+    break_it("gone", "notifications");
+    assert!(f.timers.ring_due().is_empty());
+    f.advance(RETRY_MS);
+    assert_eq!(f.timers.ring_due().len(), 1);
+    assert_eq!(f.part(), json!([]));
+    assert!(load(&f.store.conn()).unwrap().is_empty());
+    assert_eq!(f.history()[0]["summary"], json!("tea"));
 }
 
 #[test]

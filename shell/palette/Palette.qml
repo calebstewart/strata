@@ -434,6 +434,15 @@ PanelWindow {
     // of the state parts, which is far more often than a toggle's.
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
 
+    // The running timers (#436): one that rang or was cancelled elsewhere
+    // loses its "Cancel" row while the list is up.
+    readonly property string timerIds: (StrataState.parts.timers ?? []).map(t => t.id).join(",")
+
+    onTimerIdsChanged: {
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
+            refresh(false);
+    }
+
     onToggleLabelsChanged: {
         if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
             refresh(false);
@@ -1349,7 +1358,7 @@ PanelWindow {
             StrataState.call("awake.set", entry.awake, err => err ? fail(err.message) : done(entry));
         } else if (entry.timerCall) {
             // Not recorded: a timer's row is the query itself.
-            StrataState.call(entry.timerCall.method, entry.timerCall.params, err => err ? fail(err.message) : close());
+            StrataState.call(entry.timerCall.method, Timers.callParams(entry.timerCall, Date.now()), err => err ? fail(err.message) : close());
         } else if (entry.timerHint) {
             fail(entry.timerHint);
         } else if (entry.powerCall) {

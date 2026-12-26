@@ -84,7 +84,7 @@ function dayWord(at, now) {
 
 // What a query asks for, if it starts with `timer` or `alarm`: null for
 // anything else, else `{kind, ...}` with `seconds` (a timer) or `at` (an
-// alarm), and `label` (or null); or `{kind, error}` when what follows
+// alarm, with the `time` of day it was read from), and `label` (or null); or `{kind, error}` when what follows
 // does not read, and `{kind, empty: true}` for the bare word.
 function parse(query, now) {
     const words = String(query ?? "").trim().split(/\s+/);
@@ -112,7 +112,7 @@ function parse(query, now) {
     }
     if (time === null)
         return { kind: kind, error: "Not a time: try alarm 7:30, alarm 19:30 or alarm 7pm" };
-    return { kind: kind, at: nextAt(time, now), label: rest.slice(taken).join(" ") || null };
+    return { kind: kind, time: time, at: nextAt(time, now), label: rest.slice(taken).join(" ") || null };
 }
 
 // Seconds in words: "10 min", "1 h 30 min", "1 min 30 s", "45 s", "2 h".
@@ -191,14 +191,24 @@ function head(query, now, clock) {
     const params = { at: p.at };
     if (p.label)
         params.label = p.label;
+    // `at` again on Enter (callParams): typed at 07:29:50 and chosen after
+    // 07:30, it is tomorrow's.
     return [{
             kind: "action",
             key: "timer-start",
             glyph: glyph,
             label: "Set an alarm for " + clock(p.at) + " " + dayWord(p.at, now) + (p.label ? ": " + p.label : ""),
             hint: "in " + spanWords(Math.ceil((p.at - now) / 60000) * 60),
-            timerCall: { method: "timer.start", params: params }
+            timerCall: { method: "timer.start", params: params, time: p.time }
         }];
+}
+
+// The params to send for a row's `timerCall` at `now`: an alarm's `at` is
+// worked out again from its time of day, so it is never in the past.
+function callParams(call, now) {
+    if (!call.time)
+        return call.params;
+    return Object.assign({}, call.params, { at: nextAt(call.time, now) });
 }
 
 // A "Cancel" entry for each running timer (the `timers` part), soonest

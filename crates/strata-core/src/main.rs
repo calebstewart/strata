@@ -692,12 +692,13 @@ async fn run(config: Config) -> Result<(), String> {
     awake.recover(awake_fd).await;
 
     // Only once the socket is ours, so a second strata-core about to fail
-    // rings nothing. Those due while it was down ring first; logind's
+    // rings nothing. Those due while it was down ring first, once the
+    // router has the lock state (`timers.lock_sink()` below); logind's
     // PrepareForSleep (both ways) makes it look again on waking.
     {
         let woke = timers.clone();
         tokio::spawn(logind::watch_sleep(move || woke.wake()));
-        tokio::spawn(timers.run());
+        tokio::spawn(timers.clone().run());
     }
 
     // Only once the socket is ours: starting empties the images' directory,
@@ -712,6 +713,8 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(logind::watch(
         vec![
             logind::notifications(notifications.clone()),
+            // After the router's: the timers' first ring waits for it.
+            timers.lock_sink(),
             awake.lock_sink(),
             inhibits.lock_sink(),
             focus_time.lock_sink(),

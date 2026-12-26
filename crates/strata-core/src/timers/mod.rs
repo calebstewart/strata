@@ -32,6 +32,7 @@ pub mod rpc;
 mod tests;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,6 +41,7 @@ use serde_json::{json, Value};
 use strata_ipc::RpcError;
 use tokio::sync::{mpsc, Notify};
 
+use crate::logind::LockSink;
 use crate::notifications::sound::Hint;
 use crate::notifications::{
     Action, Incoming, Notifications, Outcome, Sink, Source, Timeout, Urgency,
@@ -65,6 +67,13 @@ pub const SNOOZE_SECONDS: i64 = 5 * 60;
 
 /// How often the task looks at the wall clock, at most.
 const TICK_MS: i64 = 60_000;
+
+/// How long after the router refused a notification it is tried again.
+const RETRY_MS: i64 = 5_000;
+
+/// The longest the task waits for the session's lock state before its
+/// first ring (logind may be missing).
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Later than this, the notification says how late.
 const LATE_MS: i64 = 60_000;
@@ -156,6 +165,8 @@ struct Inner {
     /// Rung ones whose notification is still open, by its id: what Snooze
     /// sets again.
     rung: HashMap<u32, Timer>,
+    /// The router refused a notification: nothing rings again before then.
+    retry_at: Option<i64>,
 }
 
 pub struct Timers {
@@ -169,6 +180,9 @@ pub struct Timers {
     inner: Mutex<Inner>,
     /// Wakes the task: a new timer, a cancel, the machine waking.
     wakeup: Notify,
+    /// The router has been told whether the session is locked.
+    lock_known: AtomicBool,
+    lock_told: Notify,
     sink: Sink,
     outcomes: Mutex<Option<mpsc::UnboundedReceiver<(u32, Outcome)>>>,
 }
@@ -205,9 +219,11 @@ impl Timers {
             since,
             inner: Mutex::new(Inner {
                 running,
-                rung: HashMap::new(),
+                ..Inner::default()
             }),
             wakeup: Notify::new(),
+            lock_known: AtomicBool::new(false),
+            lock_told: Notify::new(),
             sink,
             outcomes: Mutex::new(Some(outcomes)),
         });
@@ -307,34 +323,51 @@ impl Timers {
         Ok(())
     }
 
+    /// A sink for the session's lock state (`logind::watch`), placed after
+    /// the router's: the first ring waits for it, so one that came due
+    /// while strata-core was down is routed as locked if it is.
+    pub fn lock_sink(self: &Arc<Self>) -> LockSink {
+        let this = self.clone();
+        Box::new(move |_| {
+            if !this.lock_known.swap(true, Ordering::SeqCst) {
+                this.lock_told.notify_one();
+            }
+        })
+    }
+
     /// Looks at the clock again now: the machine woke (logind).
     pub fn wake(&self) {
         self.wakeup.notify_one();
     }
 
-    /// Rings every timer that is due; returns their notifications' ids.
+    /// Rings every timer that is due; returns their notifications' ids. A
+    /// timer leaves the part and the store only once its notification is
+    /// out: one the router refused (a database error) stays, and is tried
+    /// again after [`RETRY_MS`].
     pub fn ring_due(&self) -> Vec<u32> {
         let now = (self.clock)();
         let due: Vec<Timer> = {
-            let mut inner = self.lock();
-            let (due, running): (Vec<Timer>, Vec<Timer>) =
-                inner.running.drain(..).partition(|t| t.until <= now);
-            inner.running = running;
-            if due.is_empty() {
+            let inner = self.lock();
+            if inner.retry_at.is_some_and(|at| now < at) {
                 return Vec::new();
             }
-            let conn = self.store.conn();
-            for t in &due {
-                if let Err(err) = remove(&conn, t.id) {
-                    tracing::warn!("cannot forget timer {}: {err}", t.id);
-                }
-            }
-            drop(conn);
-            self.publish(&inner);
-            due
+            inner
+                .running
+                .iter()
+                .filter(|t| t.until <= now)
+                .cloned()
+                .collect()
         };
+        if due.is_empty() {
+            return Vec::new();
+        }
         let mut ids = Vec::new();
+        let mut refused = false;
         for timer in due {
+            // Cancelled since.
+            if !self.lock().running.iter().any(|t| t.id == timer.id) {
+                continue;
+            }
             let late = now - timer.until;
             tracing::info!(
                 "{} {} rings{}",
@@ -351,17 +384,28 @@ impl Timers {
                 .notify(self.notification(&timer, now), Some(self.sink.clone()))
             {
                 Ok(id) => {
-                    self.lock().rung.insert(id, timer);
+                    if let Err(err) = remove(&self.store.conn(), timer.id) {
+                        tracing::warn!("cannot forget timer {}: {err}", timer.id);
+                    }
+                    let mut inner = self.lock();
+                    inner.running.retain(|t| t.id != timer.id);
+                    inner.rung.insert(id, timer);
                     ids.push(id);
                 }
-                Err(err) => tracing::warn!(
-                    "cannot ring {} {}: {}",
-                    timer.kind.as_str(),
-                    timer.id,
-                    err.message
-                ),
+                Err(err) => {
+                    tracing::warn!(
+                        "cannot ring {} {}: {}; trying again",
+                        timer.kind.as_str(),
+                        timer.id,
+                        err.message
+                    );
+                    refused = true;
+                }
             }
         }
+        let mut inner = self.lock();
+        inner.retry_at = refused.then_some(now + RETRY_MS);
+        self.publish(&inner);
         ids
     }
 
@@ -448,15 +492,23 @@ impl Timers {
     fn next_wait(&self) -> Option<Duration> {
         let now = (self.clock)();
         let inner = self.lock();
-        let next = inner.running.first()?;
-        Some(Duration::from_millis(
-            (next.until - now).clamp(0, TICK_MS) as u64
-        ))
+        let next = inner.running.first()?.until;
+        let next = inner.retry_at.map_or(next, |at| next.max(at));
+        Some(Duration::from_millis((next - now).clamp(0, TICK_MS) as u64))
     }
 
     /// Rings timers as they come due, for the daemon's lifetime. Starts
-    /// with those that came due while strata-core was not running.
+    /// with those that came due while strata-core was not running, once
+    /// the router knows whether the session is locked ([`LOCK_WAIT`] at
+    /// most).
     pub async fn run(self: Arc<Self>) {
+        if !self.lock_known.load(Ordering::SeqCst)
+            && tokio::time::timeout(LOCK_WAIT, self.lock_told.notified())
+                .await
+                .is_err()
+        {
+            tracing::info!("timers: no lock state from logind yet; ringing as unlocked");
+        }
         let Some(mut outcomes) = self
             .outcomes
             .lock()

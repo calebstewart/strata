@@ -333,7 +333,7 @@ While keep awake is on and the session is unlocked, strata-core holds a logind `
 - **`timer.start`**: params `{"seconds": 600, "label": "tea"}` (a timer) or `{"at": 1798356600000}` (an alarm, unix ms), one of `seconds` (1 to 604800) and `at` (in the future, at most a week away); `label` is optional (trimmed, control characters dropped, at most 80 characters, blank is none). Returns the timer as listed in the [`timers` part](#parts). At most 50 run at once.
 - **`timer.cancel`**: params `{"id": 3}`. Returns `{}`; `-32001` for an id not running.
 
-A timer rings when the wall clock reaches `until`, checked at least once a minute and at once when logind says the machine woke, as one critical notification (app `Timers`, the `alarm-clock-elapsed` sound) with the actions `snooze` (the same timer again, for 5 minutes, `snoozed: true`) and `dismiss`. It then leaves the part. Timers are kept in the database, so they survive a restart and a reboot; one due while strata-core was not running rings when it starts. More than a minute late, the body says how late and why.
+A timer rings when the wall clock reaches `until`, checked at least once a minute and at once when logind says the machine woke, as one critical notification (app `Timers`, the `alarm-clock-elapsed` sound) with the actions `snooze` (the same timer again, for 5 minutes, `snoozed: true`) and `dismiss`. It then leaves the part. Timers are kept in the database, so they survive a restart and a reboot; one due while strata-core was not running rings when it starts, once logind has said whether the session is locked (5 s at most). A notification the router cannot write is tried again after 5 s; the timer stays until it is out. More than a minute late, the body says how late and why.
 
 ### Power
 

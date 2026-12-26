@@ -68,9 +68,9 @@ TestCase {
         compare(Timers.parse("  Timer 10m tea  time ", now), { kind: "timer", seconds: 600, label: "tea time" });
         compare(Timers.parse("timer 90s", now), { kind: "timer", seconds: 90, label: null });
         verify(Timers.parse("timer tea", now).error.startsWith("Not a duration"));
-        compare(Timers.parse("alarm 7:30", now), { kind: "alarm", at: at(7, 30, 1), label: null });
-        compare(Timers.parse("alarm 7:30 pm call mum", now), { kind: "alarm", at: at(19, 30), label: "call mum" });
-        compare(Timers.parse("alarm 7 pm", now), { kind: "alarm", at: at(19, 0), label: null });
+        compare(Timers.parse("alarm 7:30", now), { kind: "alarm", time: { hour: 7, minute: 30 }, at: at(7, 30, 1), label: null });
+        compare(Timers.parse("alarm 7:30 pm call mum", now), { kind: "alarm", time: { hour: 19, minute: 30 }, at: at(19, 30), label: "call mum" });
+        compare(Timers.parse("alarm 7 pm", now), { kind: "alarm", time: { hour: 19, minute: 0 }, at: at(19, 0), label: null });
         verify(Timers.parse("alarm soon", now).error.startsWith("Not a time"));
         compare(Timers.parse("alarm", now), { kind: "alarm", empty: true });
     }
@@ -87,7 +87,16 @@ TestCase {
         const [a] = Timers.head("alarm 7:30 wake", now, clock);
         compare(a.label, "Set an alarm for 07:30 tomorrow: wake");
         compare(a.hint, "in 17 h 3 min");
-        compare(a.timerCall, { method: "timer.start", params: { at: at(7, 30, 1), label: "wake" } });
+        compare(a.timerCall, { method: "timer.start", params: { at: at(7, 30, 1), label: "wake" }, time: { hour: 7, minute: 30 } });
+        compare(Timers.callParams(a.timerCall, now), { at: at(7, 30, 1), label: "wake" });
+        compare(Timers.callParams(t.timerCall, now), { seconds: 600, label: "tea" });
+
+        // Typed just before the time, chosen just after: tomorrow's, not
+        // one in the past.
+        const before = at(19, 29) + 50000;
+        const [late] = Timers.head("alarm 19:30", before, clock);
+        compare(late.timerCall.params.at, at(19, 30));
+        compare(Timers.callParams(late.timerCall, at(19, 30) + 1000).at, at(19, 30, 1));
         compare(Timers.head("alarm 19:30", now, clock)[0].label, "Set an alarm for 19:30 today");
 
         // Not understood, or not finished: a row that says how.
