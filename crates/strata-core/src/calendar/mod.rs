@@ -23,6 +23,7 @@
 pub mod agenda;
 pub mod fetch;
 pub mod ics;
+pub mod links;
 pub mod repeat;
 pub mod rpc;
 pub mod secret;
@@ -526,8 +527,15 @@ impl Calendar {
                             e["start"] = json!(s);
                             e["end"] = json!(end);
                         }
-                        if let Some(l) = &i.location {
-                            e["location"] = json!(l);
+                        for (key, value) in [
+                            ("location", &i.location),
+                            ("meeting", &i.meeting),
+                            ("url", &i.url),
+                            ("description", &i.description),
+                        ] {
+                            if let Some(v) = value {
+                                e[key] = json!(v);
+                            }
                         }
                         e
                     })

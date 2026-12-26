@@ -21,6 +21,9 @@ pub type Resolve<'a> = &'a dyn Fn(&str) -> Option<TimeZone>;
 pub struct Item {
     pub title: String,
     pub location: Option<String>,
+    pub meeting: Option<String>,
+    pub url: Option<String>,
+    pub description: Option<String>,
     pub all_day: bool,
     /// Milliseconds since the epoch; `None` for all-day events.
     pub start: Option<i64>,
@@ -258,6 +261,9 @@ pub fn days(feeds: &[&Feed], today: Date, local: &TimeZone, resolve: Resolve<'_>
                         (first <= day.date && day.date <= last).then(|| Item {
                             title: event.title.clone(),
                             location: event.location.clone(),
+                            meeting: event.meeting.clone(),
+                            url: event.url.clone(),
+                            description: event.description.clone(),
                             all_day: true,
                             start: None,
                             end: None,
@@ -276,6 +282,9 @@ pub fn days(feeds: &[&Feed], today: Date, local: &TimeZone, resolve: Resolve<'_>
                         overlaps.then(|| Item {
                             title: event.title.clone(),
                             location: event.location.clone(),
+                            meeting: event.meeting.clone(),
+                            url: event.url.clone(),
+                            description: event.description.clone(),
                             all_day: false,
                             start: Some(s),
                             end: Some(e),

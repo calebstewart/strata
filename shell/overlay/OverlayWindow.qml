@@ -118,11 +118,14 @@ PanelWindow {
     }
 
     // A list open when the shade closes is closed the next time it opens,
-    // and the now-playing card starts on the first player again: once it
+    // the agenda shows its list rather than an event's card (#376), and
+    // the now-playing card starts on the first player again: once it
     // has slid away, so the shade does not change as it goes.
     onVisibleChanged: {
-        if (!visible)
+        if (!visible) {
             tiles.reset();
+            agenda.reset();
+        }
     }
 
     // The shade opening reads the calendars again if they are a few
@@ -189,7 +192,11 @@ PanelWindow {
 
                 // The day's events, in the room the tiles leave under the
                 // clock: never more, so the shade is as tall as without.
+                // A row opens its detail card in the same room, and a
+                // meeting's Join chip opens it (#376).
                 Agenda {
+                    id: agenda
+
                     visible: root.hasAgenda
                     anchors {
                         top: clock.bottom
@@ -200,6 +207,9 @@ PanelWindow {
                     height: Math.max(0, tiles.height - clock.height - Theme.spaceL)
                     part: root.calendar
                     now: root.host.now
+                    interactive: true
+                    joinable: true
+                    host: root.host
                 }
 
                 // The control block beside the clock: the sliders over the

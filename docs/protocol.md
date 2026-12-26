@@ -971,7 +971,9 @@ The rule, with the threshold `battery.powerSaver` (default 20, 0 off), follows U
  "days": [{"date": "2026-12-24", "events": [
             {"title": "Christmas Eve", "allDay": true, "continues": false, "calendar": "Family", "color": 1},
             {"title": "Standup", "allDay": false, "continues": false, "start": 1798120800000, "end": 1798122600000,
-             "calendar": "Work", "color": 0, "location": "Room 2"}]},
+             "calendar": "Work", "color": 0, "location": "Room 2",
+             "meeting": "https://meet.google.com/abc-defg-hij", "url": "https://calendar.example.com/e/1",
+             "description": "Notes for the standup."}]},
           {"date": "2026-12-25", "events": []}],
  "calendars": [{"id": "c19b4…", "name": "Work", "color": 0, "fetched": 1798122000000, "error": null},
                {"id": "c19b5…", "name": "Family", "color": 1, "fetched": null, "error": "not found (the address may have been reset)"}],
@@ -979,7 +981,7 @@ The rule, with the threshold `battery.powerSaver` (default 20, 0 off), follows U
  "keyringLocked": false}
 ```
 
-`days` is today and tomorrow in the local zone, each with every event that overlaps it, ended ones included (the shell drops those): all-day events first, then by `start`. `start` and `end` (unix ms) are there for timed events only; an all-day event covers its whole day. `continues`: it began on an earlier day. `color` is an index into the project colours (`Theme.projectColor`), handed out per calendar. `calendars` is in the order they were added; `fetched` is when it was last read or found unchanged (unix ms; `null` before the first read since strata-core started), and `error` why the last read failed (`not found (the address may have been reset)`, `cannot connect (offline?)`, `timed out`, `the server answered 500`, `not an iCalendar feed`, …), else `null`. `skipped` counts repeating events not fully expanded. `keyringLocked`: the last round found the keyring locked.
+`days` is today and tomorrow in the local zone, each with every event that overlaps it, ended ones included (the shell drops those): all-day events first, then by `start`. `start` and `end` (unix ms) are there for timed events only; an all-day event covers its whole day. `continues`: it began on an earlier day. `color` is an index into the project colours (`Theme.projectColor`), handed out per calendar. What a row opens (#376), each there only when the feed has it: `meeting` is a Google Meet, Zoom or Teams link (`https://` on `meet.google.com`, `zoom.us`, `zoomgov.com` and their subdomains, `teams.microsoft.com` or `teams.live.com`, with that service's meeting path, and no user or port). It is the first found in `X-GOOGLE-CONFERENCE` or Microsoft's `X-MICROSOFT-*` meeting properties, then `LOCATION`, then `URL`, then `DESCRIPTION`. Any other address is never taken for a meeting. `url` is the event's page: its `URL` when that is https and not a meeting, else the Google Calendar event link in its description. Both are at most 1024 characters. `description` is the `DESCRIPTION` as plain text, at most 500 characters: Google's invitation block (between its `-::~:~::~:` lines) is cut out, simple HTML tags are dropped, and blank lines are folded. `calendar.lock` sends none of these. `calendars` is in the order they were added; `fetched` is when it was last read or found unchanged (unix ms; `null` before the first read since strata-core started), and `error` why the last read failed (`not found (the address may have been reset)`, `cannot connect (offline?)`, `timed out`, `the server answered 500`, `not an iCalendar feed`, …), else `null`. `skipped` counts repeating events not fully expanded. `keyringLocked`: the last round found the keyring locked.
 
 **`nightLight`**: night light (#252; `nightLight.*`), while `nightLight.enable` is on.
 

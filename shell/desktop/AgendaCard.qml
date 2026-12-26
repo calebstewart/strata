@@ -2,7 +2,9 @@
 // have (there even when the day is empty), over the overlay's (Agenda,
 // agenda.js), as tall as its rows, up to `maxRows`. Past those, its last
 // row says how many more.
-// Not clickable, as in the overlay (#376).
+// A row with a meeting link has the overlay's Join chip (#376), which
+// opens the meeting; rows open no detail card here, which needs the
+// shade's pin to stay up while it is read.
 import QtQuick
 import ".."
 import "../overlay"
@@ -54,6 +56,7 @@ DesktopCard {
             height: agenda.rowHeight * card.rowCount
             part: card.part
             now: card.now
+            joinable: true
         }
     }
 }
