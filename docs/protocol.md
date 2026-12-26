@@ -430,6 +430,15 @@ Times are read in their `TZID`'s zone: an IANA name (also at the end of a path s
 
 strata-core tells hyprsunset over its socket (`$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.hyprsunset.sock`, or `$XDG_RUNTIME_DIR/hypr/.hyprsunset.sock`): `temperature <K>` to tint, `identity` to stop. It asks `identity get` at least every 10 s and on every change, and puts hyprsunset right when it differs, so a restarted hyprsunset is tinted again. The schedule goes by the wall clock and the system time zone, read again each time, so a suspend, a clock change or a new time zone is caught within 10 s.
 
+### Display and keyboard
+
+Temporary display changes and the keyboard layout (#439), in the [`display` and `keyboard` parts](#parts). strata sets no permanent monitor or input setting. Each change here is a monitor rule set at run time (`eval hl.monitor({…})` with the Lua config, `keyword monitor …` with hyprlang) on `desc:` and the monitor's make, model and serial, so it follows the screen, not the port. A screen whose EDID has none of them, or one with the same description as another plugged in (two of a model with no serial), is named by its connector instead. It lasts until the monitor is unplugged. Then strata sets the rule to the monitor's preferred mode, at `auto`, at the scale it had before strata's first change, so the screen comes back as a new one would (not where it was, which another screen may have taken), until the config reloads. A config reload drops every rule set at run time, and strata forgets its changes then too. A restart of strata-core forgets them as well, and leaves the rules as they are.
+
+- **`display.set`**: params `{"monitor": "HDMI-A-1", "placement"?: "mirror" | "left" | "right" | "off", "scale"?: number}`, at least one of the two. `mirror` shows the focused monitor (or else another one that is on and not mirroring); `left` and `right` put it at `auto-left` or `auto-right` and end a mirror; `off` turns it off (-32602 when no other monitor is on). `scale` is 0.25 to 4. What is not given stays as strata last set it. -32602 for a monitor that is off (`display.reset` turns one strata turned off back on). Returns the monitor's `changed` (below). -32001 for an unknown monitor, -32003 when Hyprland refuses the rule.
+- **`display.reset`**: params `{"monitor"}`. Sets its rule back to how the monitor was before strata's first change: its mode, position and scale as `hyprctl monitors` had them (a monitor strata turned off comes back on). Unplugged later, it gets the rule above. Returns `{"changed": bool}`, false when strata had not changed it.
+- **`display.copyRule`**: params `{"monitor"}`. Puts the line for `wayland.windowManager.hyprland.settings.monitor` that keeps the monitor as it is now on the clipboard (through wl-copy): an attribute set with the Lua config, a hyprlang string otherwise. Returns `{"line"}`.
+- **`keyboard.setLayout`**: params `{"index"?: int}`. Switches the main keyboard to that layout (`switchxkblayout <keyboard> <index>`), or to the next one without `index`, and every other keyboard that has that many layouts. One with fewer (a YubiKey, a device rule of its own) keeps its own. -32602 with one layout, or an index past the last.
+
 ### Weather
 
 The desktop's weather card (#406), in the [`weather` part](#parts), from Open-Meteo. Nothing is fetched without `weather.enable` and a `location` in the config ([configuration.md](configuration.md#weather) says exactly what a request carries).
@@ -1008,6 +1017,30 @@ The rule, with the threshold `battery.powerSaver` (default 20, 0 off), follows U
 ```
 
 `available`: hyprsunset answered the last request. `on` is whether it is tinted (or would be, while hyprsunset is down). `schedule` is the configured one as written, or `null`; `scheduled` whether it is in use (a sun end with no location is not). `held`: turned against the schedule. `next` is when it next turns on or off by itself (unix ms), and `nextIfToggled` when it would after a `nightLight.set` the other way; both `null` without a schedule, or when that is more than a few days out (a polar night). `error` is why hyprsunset could not be told, or why the schedule is not used; else `null`.
+
+**`display`**: every monitor plugged in, and strata's temporary change to each (#439; [Display and keyboard](#display-and-keyboard)).
+
+```json
+{"available": true,
+ "monitors": [{"name": "eDP-1", "description": "BOE NE135A1M-NY1", "make": "BOE", "model": "NE135A1M-NY1",
+               "width": 2256, "height": 1504, "refreshRate": 60.0, "scale": 1.25, "x": 0, "y": 0,
+               "disabled": false, "mirrorOf": null, "focused": true, "changed": null},
+              {"name": "HDMI-A-1", "description": "Epson EB-W49 X5JK", "make": "Epson", "model": "EB-W49",
+               "width": 1280, "height": 800, "refreshRate": 60.0, "scale": 1.0, "x": 0, "y": 0,
+               "disabled": false, "mirrorOf": "eDP-1", "focused": false,
+               "changed": {"placement": "mirror", "mirror": "eDP-1", "scale": null}}]}
+```
+
+`available`: Hyprland answered. `monitors` includes those turned off (`disabled`). `mirrorOf` is the connector it mirrors, or `null`. `changed` is strata's change, `null` when there is none: `placement` is `mirror`, `left`, `right`, `off` or `null` (only the scale changed), `mirror` the connector it was set to mirror, `scale` the scale strata set or `null`.
+
+**`keyboard`**: the main keyboard's layouts (#439). The keyboard Hyprland calls main, else the first with more than one layout, else the first.
+
+```json
+{"keyboard": "at-translated-set-2-keyboard", "active": 1, "name": "German",
+ "layouts": [{"code": "us", "variant": "", "name": "English (US)"}, {"code": "de", "variant": "nodeadkeys", "name": "German"}]}
+```
+
+`layouts` follows the config's `kb_layout` (and `kb_variant`), empty without Hyprland. `active` is the index of the active one and `name` its name. A layout's `name` is `null` until it has been active once since strata-core started (Hyprland names only the active one). Updated on Hyprland's `activelayout` event.
 
 **`weather`**: the desktop's weather (#406; [Weather](#weather)). `null` unless `weather.enable` is on and a location is set; otherwise always there.
 

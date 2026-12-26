@@ -166,6 +166,14 @@ pub struct Monitor {
     pub scale: f64,
     #[serde(default)]
     pub disabled: bool,
+    /// Where it sits in the layout, in logical pixels (#439).
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    /// The monitor it mirrors: `none` (or absent) when it mirrors none.
+    #[serde(default)]
+    pub mirror_of: String,
     /// The (regular) workspace it shows.
     pub active_workspace: Option<WorkspaceRef>,
     /// The special workspace shown on it; `name` is empty when none is.
@@ -189,6 +197,37 @@ impl Monitor {
     pub fn active_workspace(&self) -> &str {
         self.active_workspace.as_ref().map_or("", |w| w.key())
     }
+
+    /// The monitor it mirrors, if any.
+    pub fn mirroring(&self) -> Option<&str> {
+        let m = self.mirror_of.trim();
+        (!m.is_empty() && m != "none").then_some(m)
+    }
+}
+
+/// A keyboard as `j/devices` reports it (#439): its layouts, as the
+/// comma-separated lists of the config, and which one is active.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+pub struct Keyboard {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub layout: String,
+    #[serde(default)]
+    pub variant: String,
+    #[serde(default)]
+    pub active_layout_index: usize,
+    /// The active layout's name (`English (US)`).
+    #[serde(default)]
+    pub active_keymap: String,
+    #[serde(default)]
+    pub main: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Devices {
+    #[serde(default)]
+    pub(crate) keyboards: Vec<Keyboard>,
 }
 
 /// A workspace as `j/workspaces` reports it: which monitor it is on.
@@ -329,7 +368,7 @@ impl Dispatch {
 
 /// A Lua string literal. strata's names are slugs, but quoting properly
 /// costs nothing and keeps a bad name from becoming code.
-fn lua_str(s: &str) -> String {
+pub(crate) fn lua_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -412,6 +451,33 @@ impl Hypr {
     /// The monitors, with the workspace and special workspace each shows.
     pub async fn monitors(&self) -> Result<Vec<Monitor>, HyprError> {
         self.json("monitors").await
+    }
+
+    /// Every monitor plugged in, those turned off (`disabled`) included.
+    pub async fn monitors_all(&self) -> Result<Vec<Monitor>, HyprError> {
+        self.json("monitors all").await
+    }
+
+    /// The keyboards.
+    pub async fn keyboards(&self) -> Result<Vec<Keyboard>, HyprError> {
+        let devices: Devices = self.json("devices").await?;
+        Ok(devices.keyboards)
+    }
+
+    /// A request that answers `ok` when it worked (a keyword, an eval,
+    /// `switchxkblayout`).
+    pub async fn command(&self, command: &str) -> Result<(), HyprError> {
+        tracing::debug!("request {command}");
+        let reply = self.request(command).await?;
+        if reply.trim() == "ok" {
+            Ok(())
+        } else {
+            Err(HyprError::Failed(format!("{command}: {}", reply.trim())))
+        }
+    }
+
+    pub fn syntax(&self) -> DispatchSyntax {
+        self.syntax
     }
 
     /// `j/version`, as Hyprland answers it.
@@ -523,6 +589,13 @@ mod tests {
         let monitors: Vec<Monitor> = serde_json::from_str(json).unwrap();
         assert_eq!(monitors[0].description(), "Dell Inc. DELL U2723QE 8XK2");
         assert_eq!(monitors[0].active_workspace(), "strata");
+        assert_eq!(monitors[0].mirroring(), None);
+        let mirrored: Vec<Monitor> = serde_json::from_str(
+            r#"[{"name": "HDMI-A-1", "x": 2560, "y": 0, "mirrorOf": "eDP-1", "disabled": false}]"#,
+        )
+        .unwrap();
+        assert_eq!(mirrored[0].mirroring(), Some("eDP-1"));
+        assert_eq!(mirrored[0].x, 2560);
         let ws: Vec<Workspace> = serde_json::from_str(
             r#"[{"address": "2", "id": 2, "name": "2", "monitor": "eDP-1", "monitorID": 0}]"#,
         )

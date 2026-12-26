@@ -2497,6 +2497,29 @@ Rectangle {
             compare(daemon.calls.length, 2);
         }
 
+        // The keyboard layout (#439): opt-in, and only with two layouts.
+        function keyboardTile() {
+            return tiles().find(t => t.eyebrow === "Keyboard");
+        }
+
+        function test_keyboard_shows_the_layout_and_switches_it() {
+            block.tileNames = ["network", "keyboard", "spend"];
+            block.keyboard = { keyboard: "kb", active: 0, name: "English (US)", layouts: [{ code: "us", variant: "", name: "English (US)" }] };
+            compare(block.shownTiles, ["network", "spend"]);
+            block.keyboard = { keyboard: "kb", active: 1, name: "German", layouts: [{ code: "us", variant: "", name: "English (US)" }, { code: "de", variant: "", name: "German" }] };
+            compare(block.shownTiles, ["network", "keyboard", "spend"]);
+            const t = keyboardTile();
+            verify(t.visible);
+            compare(t.glyph, "keyboard");
+            compare(t.value, "German");
+            compare(t.detail, "de · 2 of 2");
+            daemon.calls = [];
+            mouseClick(find(t, TileIcon, [])[0]);
+            compare(daemon.calls, [["keyboard.setLayout", {}]]);
+            block.keyboard = null;
+            compare(block.shownTiles, ["network", "spend"]);
+        }
+
         function test_never_more_than_the_limit_and_missing_ones_make_room() {
             block.power = { profiles: profilesPart({}), charge: chargePart({}) };
             block.tileLimit = 4;

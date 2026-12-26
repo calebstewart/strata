@@ -51,6 +51,9 @@
 //!   shows.
 //! - `bluetooth`: the BlueZ pairing agent, for the palette's "Pair a
 //!   Bluetooth device…" and the shell's pairing card.
+//! - `display`: temporary monitor changes from the palette (mirror, left or
+//!   right, scale, off) until the monitor is unplugged, and the keyboard
+//!   layout, shown and switched.
 //! - `drives`: a notice when a removable drive is plugged in, and Mount,
 //!   Unlock, Open in terminal and Eject, from udisks.
 //! - `firmware`: a notice for each new firmware release fwupd offers,
@@ -71,6 +74,7 @@ mod capture;
 mod clipboard;
 mod config;
 mod desktop;
+mod display;
 mod drives;
 mod fdstore;
 mod firmware;
@@ -445,6 +449,15 @@ async fn run(config: Config) -> Result<(), String> {
         .then(|| start_shortcuts(store.clone(), hub.clone(), hypr.clone()));
     // The Background portal (#297).
     let background = start_background(hub.clone(), hypr.clone());
+    // Temporary display changes and the keyboard layout (#439).
+    let display = start_display(
+        hub.clone(),
+        hypr.clone(),
+        clipboard::WlCopy {
+            program: config.screenshots.copy.clone(),
+            launcher: config.terminal.launcher.clone(),
+        },
+    );
 
     let power_store = store.clone();
     let polkit_config = config.polkit.clone();
@@ -780,6 +793,7 @@ async fn run(config: Config) -> Result<(), String> {
         recording::register(&mut registry, recorder);
     }
     awake::rpc::register(&mut registry, awake.clone());
+    display::rpc::register(&mut registry, display);
     timers::rpc::register(&mut registry, timers.clone());
     portal::inhibit::rpc::register(&mut registry, inhibits.clone());
     power::rpc::register(&mut registry, power);
@@ -1285,6 +1299,27 @@ fn polkit_agent(config: &config::PolkitConfig, hub: Arc<StateHub>) -> Arc<polkit
         config.max_failures,
         status,
     )
+}
+
+/// Temporary display changes and the keyboard layout (#439), on a
+/// connection of its own to the event socket.
+fn start_display(
+    hub: Arc<StateHub>,
+    hypr: hypr::Hypr,
+    copier: clipboard::WlCopy,
+) -> Arc<display::Display> {
+    let events = hypr.locator().clone();
+    let syntax = hypr.syntax();
+    let display = display::Display::new(
+        hub,
+        Arc::new(display::Hyprland(hypr)),
+        Arc::new(copier),
+        syntax,
+    );
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(hypr::events::run(events, tx));
+    tokio::spawn(display.clone().follow(rx));
+    display
 }
 
 fn start_background(hub: Arc<StateHub>, hypr: hypr::Hypr) -> Arc<portal::background::Background> {

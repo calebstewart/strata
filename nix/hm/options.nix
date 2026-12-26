@@ -520,6 +520,7 @@ in
           "vpn"
           "night-light"
           "location"
+          "keyboard"
           "external"
         ]) externalTile
       );
@@ -547,7 +548,9 @@ in
         Bluetooth adapter, no power-profiles-daemon, a battery without a
         charge limit, no saved VPN) drops out and the next one in the list
         takes its place. `vpn` (saved NetworkManager VPN and WireGuard
-        connections) is not in the default; add it to show it. `timers`
+        connections) is not in the default; add it to show it. Nor is
+        `keyboard` (the keyboard layout, its round button the next one),
+        which shows only with more than one layout in `kb_layout`. `timers`
         shows only while a timer or alarm from the palette runs. Night
         light's tile is left out while
         {option}`programs.strata.nightLight.enable` is off. At most 8 are shown; further names are fallbacks for a

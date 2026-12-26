@@ -145,6 +145,8 @@ wayland.windowManager.hyprland.settings = {
 
 [`ui.scale`](#general) scales strata's own surfaces on top of a monitor's scale; it does not replace it.
 
+For a monitor plugged in once (a projector, a TV), the palette mirrors, extends, scales or turns it off until it is unplugged, and copies the line that keeps it here, without a rebuild ([A projector or TV](usage.md#a-projector-or-tv)). With more than one layout in `kb_layout`, a pill names the layout when it changes, and the palette and an opt-in `keyboard` tile switch it ([Keyboard layouts](usage.md#keyboard-layouts)). Touchpad settings have no such switch: they stay here.
+
 ## Keys
 
 | Option | Default | |
@@ -223,7 +225,7 @@ programs.strata.overlay = {
 | `overlay.key` | `"SUPER"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`: the key held for the shade (the left one, bound as `binds.overlay`). Apart from `modifier`: by default shortcuts are on Alt and the overlay on Super |
 | `overlay.holdDelay` | `0` | Milliseconds the key is held before the shade shows; 0 shows it at once |
 | `overlay.sliders` | `[ "volume" "sounds" "mic" "brightness" "external" ]` | The sliders, in order, in one row of at most 4. `sounds` is strata's own sound level. With a mic and a backlight the first four fill the row, so an external slider shows only if one of them is left out. `[ ]` leaves out the row |
-| `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "timers" "spend" "power-mode" "charge-limit" "night-light" "location" "external" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
+| `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "timers" "spend" "power-mode" "charge-limit" "night-light" "location" "external" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders. `vpn` and `keyboard` (the keyboard layout, with more than one) are not in the default |
 
 The key still reaches apps and binds while it is held, so with no delay any chord on it (a Hyprland bind, a launcher) shows the shade for as long as the key is down. A delay of about 300 ms keeps quick chords from showing it. Set one when `overlay.key` is the same key as `modifier` (`modifier = "SUPER"` with the default key), or every strata shortcut shows the shade, and a screenshot taken with `Mod+Shift+P` or `Mod+Shift+W` can catch it.
 

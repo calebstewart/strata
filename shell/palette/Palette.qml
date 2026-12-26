@@ -1181,6 +1181,11 @@ PanelWindow {
         const night = StrataState.connected ? (StrataState.parts.nightLight ?? null) : null;
         for (const e of Entries.nightLight(night, NightLight.afterToggle(night, Date.now(), Theme)))
             out.push(e);
+        // Temporary display changes and the keyboard layout (#439).
+        for (const e of Entries.display(StrataState.connected ? (StrataState.parts.display ?? null) : null))
+            out.push(e);
+        for (const e of Entries.keyboard(StrataState.connected ? (StrataState.parts.keyboard ?? null) : null))
+            out.push(e);
         // Location (location.set, #431).
         for (const e of Entries.location(StrataState.connected ? (StrataState.parts.location ?? null) : null))
             out.push(e);

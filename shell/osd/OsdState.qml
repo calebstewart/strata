@@ -16,14 +16,16 @@ QtObject {
     // charging pill, #244), "focus" (focus mode starting or ending, #248)
     // "night" (night light turning on or off, #252) or "saver" (power
     // saver at low battery, and the profile back, #412) or "sounds"
-    // (strata's own sound level, #425); empty before the first call.
+    // (strata's own sound level, #425) or "display" (a monitor plugged in
+    // or unplugged, #439) or "layout" (the keyboard layout switched,
+    // #439); empty before the first call.
     property string kind: ""
     property bool shown: false
     // The overlay is open: hide, and ignore calls until it closes.
     property bool suppressed: false
     property int hold: 1200
-    // The charging and power saver pills stay longer: nothing the user
-    // pressed caused them.
+    // The charging, power saver and display pills stay longer: nothing the
+    // user pressed caused them.
     property int powerHold: 2000
     property int focusHold: 1500
 
@@ -32,7 +34,7 @@ QtObject {
 
     // A key changed `k`'s level. False for an unknown kind.
     function show(k) {
-        if (k !== "volume" && k !== "sounds" && k !== "brightness" && k !== "mic" && k !== "power" && k !== "focus" && k !== "night" && k !== "saver")
+        if (k !== "volume" && k !== "sounds" && k !== "brightness" && k !== "mic" && k !== "power" && k !== "focus" && k !== "night" && k !== "saver" && k !== "display" && k !== "layout")
             return false;
         if (suppressed)
             return true;
@@ -41,7 +43,7 @@ QtObject {
             showing();
             shown = true;
         }
-        holdTimer.interval = k === "power" || k === "saver" ? powerHold : k === "focus" || k === "night" ? focusHold : hold;
+        holdTimer.interval = k === "power" || k === "saver" || k === "display" ? powerHold : k === "focus" || k === "night" || k === "layout" ? focusHold : hold;
         holdTimer.restart();
         return true;
     }
