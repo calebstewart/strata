@@ -136,6 +136,12 @@ let
           programs.strata.overlay.key = "ALT";
           programs.strata.overlay.holdDelay = 300;
           programs.strata.sharePicker.rememberByDefault = true;
+          # A wallpaper (#448) whose path systemd must not split or expand.
+          programs.strata.wallpaper = {
+            image = "/home/strata/My Pictures/100% $HOME.png";
+            mode = "fit";
+            color = "0A0b0C";
+          };
           programs.strata.agents.design.approve = {
             pullRequest = false;
             message = "Ship it.";
@@ -1107,6 +1113,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # viewer.
   ${pkgs.lib.getExe pkgs.jq} -e '.design.approve == {"pullRequest": false, "message": "Ship it."} and (.design.viewer | length == 1)' "$altCore" >/dev/null \
     || { echo "design.approve is not in strata-core's config as set:"; cat "$altCore"; exit 1; }
+
+  # The wallpaper (#448): no unit until an image is set; then swaybg under
+  # strata.target, with the path as one argument that systemd leaves as
+  # written (`%` and `$` doubled).
+  test ! -e "$units/strata-wallpaper.service" \
+    || { echo "strata-wallpaper.service without wallpaper.image"; exit 1; }
+  altUnits=${altFiles}/.config/systemd/user
+  grep -qxE 'ExecStart=/nix/store/[^ ]*-swaybg-[^/]*/bin/swaybg --mode fit --color "#0A0b0C" --image "/home/strata/My Pictures/100%% \$\$HOME\.png"' "$altUnits/strata-wallpaper.service" \
+    || { echo "strata-wallpaper.service does not run swaybg with the image, mode and colour"; cat "$altUnits/strata-wallpaper.service"; exit 1; }
+  grep -qx 'PartOf=strata.target' "$altUnits/strata-wallpaper.service" \
+    && test -e "$altUnits/strata.target.wants/strata-wallpaper.service" \
+    || { echo "strata-wallpaper.service is not part of strata.target"; exit 1; }
 
   # Night light (#252): hyprsunset under strata.target, untinted and with
   # no profiles of its own, and the schedule in strata-core's config.

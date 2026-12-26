@@ -210,7 +210,7 @@ programs.strata.desktop.widgets = [ "clock" "agenda" "agents" ];
 
 | Option | Default | |
 |---|---|---|
-| `desktop.enable` | `true` | Widgets on a workspace with no windows. strata draws no background: your wallpaper stays |
+| `desktop.enable` | `true` | Widgets on a workspace with no windows. They sit on the [wallpaper](#wallpaper), strata's or your own |
 | `desktop.widgets` | `[ "clock" "weather" "agenda" "agents" "issues" "projects" "system" "media" ]` | The widgets, in order, filling a column at each edge of the screen |
 
 | Widget | | Drops out when |
@@ -225,6 +225,26 @@ programs.strata.desktop.widgets = [ "clock" "agenda" "agents" ];
 | `media` | Now playing | no player plays or is paused |
 
 The list is split into a left and a right column, each a run of the list, as evenly as the widgets' heights allow. Widgets that do not fit drop out from the end. Each name can appear once.
+
+### Wallpaper
+
+strata draws no background until you give it an image:
+
+```nix
+programs.strata.wallpaper = {
+  image = ./wall.png;
+  mode = "fill";
+};
+```
+
+It then runs swaybg as `strata-wallpaper.service`, with the image on every monitor, under the desktop widgets. A new image or mode applies at the next home-manager switch. With `image` unset there is no unit, so a wallpaper daemon of your own (hyprpaper, swaybg, swww) is left alone; do not run one beside strata's.
+
+| Option | Default | |
+|---|---|---|
+| `wallpaper.image` | `null` | The image, as a path. `null`: no wallpaper from strata. A Nix path (`./wall.png`) is copied to the store; a string (`"/home/me/wall.png"`) is read where it is, at login |
+| `wallpaper.mode` | `"fill"` | `fill` (cover the screen, cropping), `fit` (the whole image, with bars), `center` (unscaled), `tile` or `stretch` |
+| `wallpaper.color` | the palette's `base00` | The colour behind the image, hex without `#`: the bars of `fit` and `center`, and the whole screen when the image cannot be read |
+| `wallpaper.package` | `pkgs.swaybg` | The swaybg to run |
 
 ### Weather
 
