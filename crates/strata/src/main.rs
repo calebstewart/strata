@@ -109,6 +109,12 @@ enum Command {
     /// nm-applet…).
     #[command(subcommand)]
     Tray(TrayCommand),
+    /// Location (#431): whether apps may have it through GeoClue, and
+    /// whether one is reading it. Without a subcommand, shows it.
+    Location {
+        #[command(subcommand)]
+        command: Option<LocationCommand>,
+    },
     /// The desktop's weather: what strata-core last read from Open-Meteo
     /// for programs.strata.location, with programs.strata.weather.enable on.
     /// Reading it sends nothing.
@@ -777,6 +783,14 @@ enum MuteTo {
     On,
     Off,
     Toggle,
+}
+
+#[derive(Subcommand)]
+enum LocationCommand {
+    /// Let apps have the location (Flatpaks are still asked).
+    On,
+    /// No app gets the location, until turned on again.
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -1873,6 +1887,18 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             print_or(json_out, &reply, || describe_sound(&reply));
         }
+        Command::Location { command } => {
+            let reply = match command {
+                None => call(&mut client, "location.get", Value::Null)?,
+                Some(LocationCommand::On) => {
+                    call(&mut client, "location.set", json!({ "enabled": true }))?
+                }
+                Some(LocationCommand::Off) => {
+                    call(&mut client, "location.set", json!({ "enabled": false }))?
+                }
+            };
+            print_or(json_out, &reply, || describe_location(&reply));
+        }
         Command::Awake { command } => {
             let reply = match command {
                 None => call(&mut client, "awake.get", Value::Null)?,
@@ -2195,6 +2221,25 @@ fn describe_shortcuts(list: &Value) -> String {
         ));
     }
     lines.join("\n")
+}
+
+/// The `location` part: "on", "on, in use", "off"; with why GeoClue
+/// cannot be reached, if it cannot.
+fn describe_location(part: &Value) -> String {
+    let mut text = if part["enabled"] == json!(true) {
+        "on"
+    } else {
+        "off"
+    }
+    .to_owned();
+    if part["inUse"] == json!(true) {
+        text.push_str(", in use");
+    }
+    if part["available"] != json!(true) {
+        let why = part["error"].as_str().unwrap_or("not reached yet");
+        text.push_str(&format!("\nGeoClue: {why}"));
+    }
+    text
 }
 
 fn describe_awake(part: &Value) -> String {
@@ -2989,6 +3034,20 @@ mod tests {
         assert!(parse_minutes("").is_err());
         assert!(parse_minutes("2x").is_err());
         assert!(parse_minutes("1h30").is_err());
+    }
+
+    #[test]
+    fn location_lines() {
+        let on = json!({"available": true, "enabled": true, "inUse": false, "error": null});
+        assert_eq!(describe_location(&on), "on");
+        let reading = json!({"available": true, "enabled": true, "inUse": true, "error": null});
+        assert_eq!(describe_location(&reading), "on, in use");
+        let missing = json!({"available": false, "enabled": false, "inUse": false,
+            "error": "GeoClue is not installed"});
+        assert_eq!(
+            describe_location(&missing),
+            "off\nGeoClue: GeoClue is not installed"
+        );
     }
 
     #[test]

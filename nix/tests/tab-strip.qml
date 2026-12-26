@@ -89,6 +89,11 @@ Item {
             compare(Capture.label([use("mic", "Discord", { muted: true }), use("mic", "Discord")]), "Microphone: Discord");
             compare(Capture.label([use("mic", "Discord", { muted: true }), use("camera", "Discord")]), "Camera, mic (muted): Discord");
             compare(Capture.label([]), "");
+            // The location (#431), last, named when it could be.
+            compare(Capture.label([use("location", "Maps")]), "Location: Maps");
+            compare(Capture.label([use("location", null)]), "Location in use");
+            compare(Capture.label([use("location", "Firefox"), use("mic", "Discord")]), "Mic: Discord · Location: Firefox");
+            compare(Capture.label([use("location", "Firefox"), use("location", "Maps")]), "Location: Firefox, Maps");
             // strata's own recording (#434) first, with how long it has run.
             const rec = use("screen", "strata", { recording: 1000 });
             compare(Capture.label([rec], 1000 + 42 * 1000), "Recording 0:42");

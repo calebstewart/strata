@@ -29,6 +29,9 @@ pub enum Kind {
     Screen,
     Camera,
     Mic,
+    /// GeoClue says an app is reading the location (#431,
+    /// crate::location); never from PipeWire.
+    Location,
 }
 
 impl Kind {
@@ -37,6 +40,7 @@ impl Kind {
             Kind::Screen => "screen",
             Kind::Camera => "camera",
             Kind::Mic => "mic",
+            Kind::Location => "location",
         }
     }
 }

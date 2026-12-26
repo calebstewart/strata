@@ -266,6 +266,22 @@ TestCase {
         compare(list[0].key, "toggle:night-light");
     }
 
+    // Location (#431): one switch over every app, while GeoClue has the
+    // agent.
+    function test_location_turns_off_and_on() {
+        compare(Entries.location(null), []);
+        compare(Entries.location({ available: false, enabled: true }), []);
+        let list = Entries.location({ available: true, enabled: true, inUse: true });
+        compare(list.length, 1);
+        compare(list[0].label, "Turn location off");
+        compare(list[0].hint, "location on · in use");
+        compare(list[0].powerCall, { method: "location.set", params: { enabled: false } });
+        list = Entries.location({ available: true, enabled: false, inUse: false });
+        compare(list[0].label, "Turn location on");
+        compare(list[0].hint, "location off");
+        compare(list[0].key, "toggle:location");
+    }
+
     // Screen recording (#434): start one, cancel its pick, stop it.
     function test_recording_starts_cancels_and_stops() {
         compare(Entries.recording(null, 0), []);

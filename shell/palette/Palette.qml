@@ -1162,6 +1162,9 @@ PanelWindow {
         const night = StrataState.connected ? (StrataState.parts.nightLight ?? null) : null;
         for (const e of Entries.nightLight(night, NightLight.afterToggle(night, Date.now(), Theme)))
             out.push(e);
+        // Location (location.set, #431).
+        for (const e of Entries.location(StrataState.connected ? (StrataState.parts.location ?? null) : null))
+            out.push(e);
         // Screen recording (#434): start one, or stop it.
         for (const e of Entries.recording(StrataState.connected ? (StrataState.parts.recording ?? null) : null, Date.now()))
             out.push(e);

@@ -382,23 +382,26 @@ in
 
     # Where you are (#406): night light's sunset and sunrise
     # (nightlight.nix) and the desktop's weather card. Replaces
-    # nightLight.location, which now fails evaluation.
+    # nightLight.location, which now fails evaluation. "geoclue" asks
+    # GeoClue instead (#431, crates/strata-core/src/location).
     location = lib.mkOption {
       type = lib.types.nullOr (
-        lib.types.submodule {
-          options = {
-            latitude = lib.mkOption {
-              type = lib.types.numbers.between (-90) 90;
-              example = 51.5;
-              description = "Degrees north (south is negative).";
+        lib.types.either (lib.types.enum [ "geoclue" ]) (
+          lib.types.submodule {
+            options = {
+              latitude = lib.mkOption {
+                type = lib.types.numbers.between (-90) 90;
+                example = 51.5;
+                description = "Degrees north (south is negative).";
+              };
+              longitude = lib.mkOption {
+                type = lib.types.numbers.between (-180) 180;
+                example = -0.1;
+                description = "Degrees east (west is negative).";
+              };
             };
-            longitude = lib.mkOption {
-              type = lib.types.numbers.between (-180) 180;
-              example = -0.1;
-              description = "Degrees east (west is negative).";
-            };
-          };
-        }
+          }
+        )
       );
       default = null;
       example = {
@@ -410,6 +413,13 @@ in
         {option}`weather.enable`, the desktop's `weather` widget. Nothing
         is sent anywhere for night light. `null`: no weather, and night
         light reckons the sun for the main city of the system's time zone.
+
+        `"geoclue"`: ask GeoClue, at city accuracy, once an hour. That
+        needs GeoClue on the system with strata as its agent (the NixOS
+        module's `programs.strata.geolocation`), and the location switch
+        on; what GeoClue sends to find you depends on its source. Until it
+        answers, night light uses the time zone's city and the weather the
+        last place it had.
       '';
     };
 
@@ -507,6 +517,7 @@ in
           "charge-limit"
           "vpn"
           "night-light"
+          "location"
           "external"
         ]) externalTile
       );
@@ -519,6 +530,7 @@ in
         "power-mode"
         "charge-limit"
         "night-light"
+        "location"
         "external"
       ];
       example = [

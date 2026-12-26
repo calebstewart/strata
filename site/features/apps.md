@@ -36,6 +36,6 @@ strata tells apps whether your palette is light or dark, and gives them its acce
 - [Choosing a file](../../docs/usage.md#choosing-a-file): where it starts, paths, saving, filters.
 - [Apps in the background](../../docs/usage.md#apps-in-the-background): the card and the list.
 - [The tray](../../docs/usage.md#the-tray): chips, menus, and keeping an item out.
-- [Camera, microphone and screen in use](../../docs/usage.md#camera-microphone-and-screen-in-use): what lights the segment, and what can't.
+- [Camera, microphone, screen and location in use](../../docs/usage.md#camera-microphone-screen-and-location-in-use): what lights the segment, and what can't.
 - [Configuration: Look](../../docs/configuration.md#look) and [Portals](../../docs/configuration.md#portals): the palette, and your own routes.
 - [Design: Portals](../../docs/design.md#portals): which portals strata serves, and why.

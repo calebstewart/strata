@@ -30,6 +30,9 @@
 //! - `nightlight`: night light, hyprsunset's tint on a schedule or by hand.
 //! - `weather`: the desktop's weather card, from Open-Meteo, fetched only
 //!   with a location set and while a desktop shows.
+//! - `location`: GeoClue's agent, so apps can ask where you are (the
+//!   portal's on the Access card), with one switch over all of them; and
+//!   night light's and the weather's place, with `location = "geoclue"`.
 //! - `power`: the power profile, the battery's charge limit and power saver
 //!   at low battery, through
 //!   power-profiles-daemon and UPower.
@@ -68,6 +71,7 @@ mod fdstore;
 mod hypr;
 mod hyprdialog;
 mod keys;
+mod location;
 mod logind;
 mod nightlight;
 mod notifications;
@@ -443,8 +447,12 @@ async fn run(config: Config) -> Result<(), String> {
     let night_store = store.clone();
     let calendar_store = store.clone();
     let weather_store = store.clone();
-    // Weather is opt-in twice over: enabled, and a location set.
-    let weather_location = config.location.filter(|_| config.weather.enable);
+    // Weather is opt-in twice over: enabled, and a location set (or asked
+    // of GeoClue).
+    let weather_location = config.place().filter(|_| config.weather.enable);
+    let geoclue_place = config.geoclue();
+    let weather_geoclue = geoclue_place && config.weather.enable;
+    let location_store = store.clone();
     let weather_units = config.weather.units;
     let lock_agenda = config.calendar.lock;
     let night_config = config.night_light.clone();
@@ -466,8 +474,10 @@ async fn run(config: Config) -> Result<(), String> {
             .clone()
             .run(project::idle::start(hypr::Locator::Env)),
     );
-    {
+    let location = {
         let (tx, rx) = mpsc::unbounded_channel();
+        // Location (#431): who reads it goes to the capture part.
+        let location = location::Location::new(hub.clone(), Some(location_store), Some(tx.clone()));
         let windows: capture::Windows = {
             let projects = projects.clone();
             Arc::new(move || {
@@ -488,7 +498,8 @@ async fn run(config: Config) -> Result<(), String> {
         shares.on_pick(Arc::new(move |target, requester| {
             let _ = tx.send(capture::Input::Picked { target, requester });
         }));
-    }
+        location
+    };
     agents.use_terminals(Arc::new(HandOffTerminals(projects.clone())));
 
     // Agents that need the user go through the attention router; a click
@@ -701,10 +712,26 @@ async fn run(config: Config) -> Result<(), String> {
     let weather = weather::Weather::new(
         hub.clone(),
         weather_location,
+        weather_geoclue,
         weather_units,
         weather::Parts::system(weather_store),
     );
     tokio::spawn(weather.clone().run());
+    // Their place from GeoClue, with `location = "geoclue"`.
+    let mut located: Vec<location::Located> = Vec::new();
+    if geoclue_place {
+        if let Some(n) = &night_light {
+            let n = n.clone();
+            located.push(Arc::new(move |lat, lon| n.locate(lat, lon)));
+        }
+        if weather_geoclue {
+            let w = weather.clone();
+            located.push(Arc::new(move |lat, lon| {
+                let w = w.clone();
+                tokio::spawn(async move { w.locate(lat, lon).await });
+            }));
+        }
+    }
 
     let mut registry = Registry::new();
     register_core(&mut registry, hub.clone());
@@ -764,6 +791,7 @@ async fn run(config: Config) -> Result<(), String> {
     }
     calendar::rpc::register(&mut registry, calendar.clone(), lock_agenda);
     weather::rpc::register(&mut registry, weather);
+    location::rpc::register(&mut registry, location.clone());
     // The system monitor popup (#397): samples only while it watches.
     sysmon::register(&mut registry, sysmon::Sysmon::new(), about_sources);
     share::register(
@@ -864,6 +892,8 @@ async fn run(config: Config) -> Result<(), String> {
     if secrets_config.enable {
         tokio::spawn(secrets::dbus::run(secrets_agent));
     }
+    // Likewise: GeoClue's agent for the user.
+    tokio::spawn(start_location(location, portal_dialogs.clone(), located));
     // Both intakes' clicks carry a token, so the app's window comes forward.
     let tokens = notifications::activation::start(hypr::Locator::Env);
     tokio::spawn(start_notification_server(
@@ -1033,6 +1063,28 @@ fn default_theme_path() -> Option<String> {
 /// Reaches the portal frontend's permission store, and follows it, on a
 /// session bus connection of its own: the palette lists it whether or not
 /// the backend's name is ours.
+/// GeoClue's agent on the system bus, and the portal's `location` table on
+/// the session bus's permission store (#431).
+async fn start_location(
+    location: Arc<location::Location>,
+    dialogs: Arc<portal::dialog::Dialogs>,
+    located: Vec<location::Located>,
+) {
+    match zbus::Connection::session().await {
+        Ok(session) => {
+            tokio::spawn(location::dbus::follow_store(location.clone(), session));
+        }
+        Err(err) => tracing::warn!("location: no session bus ({err})"),
+    }
+    match zbus::Connection::system().await {
+        Ok(system) => location::dbus::run(location, Some(dialogs), system, located).await,
+        Err(err) => {
+            tracing::warn!("location: no system bus ({err})");
+            location.set_status(false, Some("no system bus".into()));
+        }
+    }
+}
+
 async fn start_permissions(permissions: Arc<portal::permissions::Permissions>, hub: Arc<StateHub>) {
     match zbus::Connection::session().await {
         Ok(connection) => portal::permissions::follow(permissions, hub, connection).await,

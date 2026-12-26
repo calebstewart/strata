@@ -173,7 +173,7 @@ programs.strata.overlay = {
 | `overlay.key` | `"SUPER"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`: the key held for the shade (the left one, bound as `binds.overlay`). Apart from `modifier`: by default shortcuts are on Alt and the overlay on Super |
 | `overlay.holdDelay` | `0` | Milliseconds the key is held before the shade shows; 0 shows it at once |
 | `overlay.sliders` | `[ "volume" "sounds" "mic" "brightness" "external" ]` | The sliders, in order, in one row of at most 4. `sounds` is strata's own sound level. With a mic and a backlight the first four fill the row, so an external slider shows only if one of them is left out. `[ ]` leaves out the row |
-| `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "timers" "spend" "power-mode" "charge-limit" "night-light" "external" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
+| `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "timers" "spend" "power-mode" "charge-limit" "night-light" "location" "external" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
 
 The key still reaches apps and binds while it is held, so with no delay any chord on it (a Hyprland bind, a launcher) shows the shade for as long as the key is down. A delay of about 300 ms keeps quick chords from showing it. Set one when `overlay.key` is the same key as `modifier` (`modifier = "SUPER"` with the default key), or every strata shortcut shows the shade, and a screenshot taken with `Mod+Shift+P` or `Mod+Shift+W` can catch it.
 
@@ -205,6 +205,7 @@ Each name can appear once. Apps can add tiles of their own over D-Bus ([External
 | `charge-limit` | Charge limit | the battery has no limit |
 | `vpn` | VPN (not in the default) | NetworkManager has no saved VPN or WireGuard connection (`--` without NetworkManager or strata-core) |
 | `night-light` | Night light | [`nightLight.enable`](#night-light) is off (`--` without strata-core or hyprsunset) |
+| `location` | Location | there is no GeoClue on the system ([Location](#location); `--` without strata-core, or while GeoClue refuses strata's agent) |
 
 Tiles fill rows of four in list order. The last row never holds a tile alone: five tiles are laid out 3 + 2. The tiles in a row share its width. When a tile's device is missing, the next tile in the list takes its place. The shade shows at most 8 tiles (two rows), so you can list more than that: on a machine that lacks some of the devices, the extra names fill in.
 
@@ -268,7 +269,7 @@ programs.strata.weather.units = "imperial";  # °F; the default is "metric", °C
 
 | Option | Default | |
 |---|---|---|
-| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative). `null`: no weather, and night light uses the main city of the system's time zone. Replaces `nightLight.location`, which now fails the build |
+| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative), or `"geoclue"` to ask GeoClue ([Location](#location)). `null`: no weather, and night light uses the main city of the system's time zone. Replaces `nightLight.location`, which now fails the build |
 | `weather.enable` | `false` | The weather widget, and its requests to Open-Meteo. Needs `location`: on without one, the build warns and nothing is fetched |
 | `weather.units` | `"metric"` | `"metric"` (°C) or `"imperial"` (°F) |
 
@@ -289,6 +290,8 @@ https://api.open-meteo.com/v1/forecast?latitude=51.5&longitude=-0.1
 - **What any server sees:** your IP address and the time of the request. strata can't hide those; a VPN can.
 
 It is sent only while the weather card shows (on a workspace with no windows, on any monitor, with `weather` in `desktop.widgets`): when it appears and the last forecast is over 30 minutes old, then every 30 minutes while it stays. A failed request is tried again after 5 minutes, while the card shows. Nothing is sent while windows, comms, research or the lock screen cover the desktop. `strata weather` reads the last forecast without sending anything; `strata weather --refresh` asks again at once.
+
+With `location = "geoclue"`, the coordinates are GeoClue's answer, asked for once an hour at city accuracy; what GeoClue itself sends to find you depends on its [source](#location). Until it first answers, the card shows the last forecast it had.
 
 The last forecast is kept in strata-core's database, with the rounded coordinates it was for, so the card has something to show straight after login. It is deleted when `location` is unset or changed. After 2 hours without a new one, the card shows its age ("as of 07:10 · offline"). Open-Meteo's free API is for non-commercial use; see its terms.
 
@@ -486,9 +489,30 @@ programs.strata.location = { latitude = 51.5; longitude = -0.1; };
 | `nightLight.package` | `pkgs.hyprsunset` | hyprsunset 0.2 or later (its socket) |
 | `nightLight.temperature` | `4000` | The tint, in kelvin, 1000 to 20000. Lower is warmer; 6500 is about neutral |
 | `nightLight.schedule` | `null` | `{ from; to; }`: when it comes on and goes off by itself. Each end is `"HH:MM"` (local time), `"sunset"` or `"sunrise"`, so `{ from = "sunset"; to = "06:30"; }` works too. `null` makes it a plain switch |
-| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative), for sunset and sunrise; the [weather](#weather) uses it too, when turned on. `null`: the main city of the system's time zone, from tzdata's `zone1970.tab`, which in a wide zone can put them up to about an hour out. With neither (a zone such as `UTC`), a sun schedule is not used and the tile says so. Replaces `nightLight.location`, which now fails the build |
+| `location` | `null` | `{ latitude; longitude; }` in degrees (south and west negative), for sunset and sunrise, or `"geoclue"` to ask [GeoClue](#location) (the time zone's city until it answers); the [weather](#weather) uses it too, when turned on. `null`: the main city of the system's time zone, from tzdata's `zone1970.tab`, which in a wide zone can put them up to about an hour out. With neither (a zone such as `UTC`), a sun schedule is not used and the tile says so. Replaces `nightLight.location`, which now fails the build |
 
 hyprsunset is started untinted and with an empty config, so profiles in `~/.config/hypr/hyprsunset.conf` are ignored: the schedule is strata's.
+
+## Location
+
+Apps that ask where you are (maps, weather apps, a browser) get an answer through GeoClue, once the system has it. strata's NixOS module sets it up, with strata as GeoClue's agent:
+
+```nix
+# configuration.nix, or the system's modules in a flake
+imports = [ strata.nixosModules.default ];
+programs.strata.geolocation.enable = true;
+location = { latitude = 51.5; longitude = -0.1; };  # for source = "static"
+```
+
+| Option | Where | Default | |
+|---|---|---|---|
+| `geolocation.enable` | NixOS | `false` | `services.geoclue2`, with `strata` added to its whitelisted agents (nixpkgs' own kept) and its demo agent off |
+| `geolocation.source` | NixOS | `"static"` | `"static"`: every app gets NixOS's `location.latitude` and `location.longitude` (needed: the build fails without them), with an accuracy of 1 km (`services.geoclue2.staticAccuracy`); nothing is sent anywhere, and GeoClue's other sources are off. `"wifi"`: GeoClue sends the Wi-Fi networks around you to [BeaconDB](https://beacondb.net) (`services.geoclue2.geoProviderUrl`) for a position, and uses modem GPS and 3G where there is hardware |
+| `location` | home-manager | `null` | `"geoclue"` gives night light and the [weather](#weather) GeoClue's answer too |
+
+**Who is asked.** A Flatpak asks through the Location portal, and strata asks you on the [permission card](usage.md#permissions); the portal remembers the answer, and "Permissions…" in the palette revokes it. GeoClue lets an unsandboxed app through without asking anyone: it cannot tell such apps apart. For them there is one switch, the overlay's Location tile (or the palette's "Turn location off", or `strata location off`), which refuses every app at once, Flatpaks included. The status line's [privacy mark](usage.md#camera-microphone-screen-and-location-in-use) shows while an app reads the location.
+
+**Without NixOS**, enable GeoClue on the host and add `strata` to `whitelist` under `[agent]` in `/etc/geoclue/geoclue.conf`. Without that, GeoClue refuses strata's agent, and every app's request fails after 5 seconds; the Location tile says why.
 
 ## Clipboard history
 

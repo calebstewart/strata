@@ -247,6 +247,10 @@ Rectangle {
         host: host
         daemon: daemon
         now: new Date(2026, 11, 20, 14, 27, 0)
+        // One row of tiles here, for the now-playing card's tests: the
+        // default list less location (#431), whose tile shows as "--"
+        // without a part.
+        tileNames: ["network", "bluetooth", "keep-awake", "timers", "spend", "power-mode", "charge-limit", "night-light"]
         power: ({ profiles: null, charge: null })
         projects: [
             { id: 1, name: "strata", color: 0 },
@@ -420,6 +424,7 @@ Rectangle {
             block.power = { profiles: null, charge: null };
             block.nightLight = null;
             block.nightLightOff = false;
+            block.location = null;
             block.sound = null;
             block.battery = null;
             block.vpn = null;
@@ -2435,6 +2440,61 @@ Rectangle {
             compare(t.detail, "hyprsunset is not running");
             mouseClick(find(t, TileIcon, [])[0]);
             compare(daemon.calls, []);
+        }
+
+        // Location (#431): GeoClue's agent, one switch over every app.
+        function locationTile() {
+            return tiles().find(t => t.eyebrow === "Location");
+        }
+
+        function locationPart(fields) {
+            return Object.assign({ installed: true, available: true, enabled: true, inUse: false, error: null }, fields);
+        }
+
+        function test_location_is_a_tile_unless_geoclue_is_missing() {
+            block.tileNames = ["network", "location", "spend"];
+            block.location = locationPart({});
+            const t = locationTile();
+            verify(t.visible);
+            compare(t.glyph, "pin");
+            compare(t.value, "On");
+            compare(t.detail, "apps may ask");
+            verify(!t.connected);
+            block.location = locationPart({ inUse: true });
+            compare(t.detail, "in use");
+            verify(t.connected);
+            block.location = locationPart({ enabled: false });
+            compare(t.value, "Off");
+            compare(t.iconKind, "off");
+            compare(t.detail, "apps get no location");
+            // Not refused yet, but not registered: why.
+            block.location = locationPart({ available: false, error: "agent not whitelisted" });
+            compare(t.value, "--");
+            compare(t.detail, "agent not whitelisted");
+            // No GeoClue on this machine: the next takes its place.
+            block.location = locationPart({ installed: false, available: false, error: "GeoClue is not installed" });
+            compare(block.shownTiles, ["network", "spend"]);
+            verify(!locationTile().visible);
+            // strata-core down: "--", as the others.
+            block.location = null;
+            verify(locationTile().visible);
+            compare(locationTile().detail, "no strata-core");
+        }
+
+        function test_location_button_toggles_it() {
+            block.tileNames = ["network", "location"];
+            daemon.calls = [];
+            block.location = locationPart({ enabled: true });
+            const icon = find(locationTile(), TileIcon, [])[0];
+            mouseClick(icon);
+            compare(daemon.calls, [["location.set", { enabled: false }]]);
+            block.location = locationPart({ enabled: false });
+            mouseClick(icon);
+            compare(daemon.calls[1], ["location.set", { enabled: true }]);
+            // Not registered: nothing to switch.
+            block.location = locationPart({ available: false });
+            mouseClick(icon);
+            compare(daemon.calls.length, 2);
         }
 
         function test_never_more_than_the_limit_and_missing_ones_make_room() {

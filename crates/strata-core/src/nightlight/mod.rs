@@ -10,7 +10,8 @@
 //! is tinted again within [`POLL`].
 //!
 //! The schedule ([`schedule`]) is local times, sunset or sunrise. The sun is
-//! reckoned for `nightLight.location`, or the time zone's main city
+//! reckoned for `location`, GeoClue's answer with `location = "geoclue"`
+//! ([`NightLight::locate`], #431), or the time zone's main city
 //! ([`location`]). It goes by the wall clock and the system time zone, read
 //! again on every look, so a suspend, a clock change or a new time zone is
 //! caught within [`POLL`].
@@ -113,7 +114,8 @@ pub struct NightLight {
     ends: Result<Option<(End, End)>, String>,
     /// The configured ends as written, for the part.
     written: Option<(String, String)>,
-    place: Option<Place>,
+    /// The configured place, or GeoClue's.
+    place: std::sync::Mutex<Option<Place>>,
     inner: Mutex<Inner>,
     wake: Notify,
 }
@@ -152,10 +154,10 @@ impl NightLight {
             temperature,
             ends,
             written,
-            place: config.location.map(|l| Place {
+            place: std::sync::Mutex::new(config.location.map(|l| Place {
                 latitude: l.latitude,
                 longitude: l.longitude,
-            }),
+            })),
             parts,
             inner: Mutex::new(Inner {
                 switch,
@@ -187,6 +189,25 @@ impl NightLight {
     /// The part's current value.
     pub async fn get(&self) -> Value {
         self.inner.lock().await.shown.clone()
+    }
+
+    fn place(&self) -> Option<Place> {
+        *self.place.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// GeoClue's place (main.rs calls it only with `location =
+    /// "geoclue"`): the sun is reckoned for it from the next look on.
+    pub fn locate(&self, latitude: f64, longitude: f64) {
+        let new = Some(Place {
+            latitude,
+            longitude,
+        });
+        let mut place = self.place.lock().unwrap_or_else(|e| e.into_inner());
+        if *place != new {
+            *place = new;
+            drop(place);
+            self.wake.notify_one();
+        }
     }
 
     /// Turns night light on or off: against the schedule until its next
@@ -221,7 +242,7 @@ impl NightLight {
         let Some((from, to)) = self.ends.clone()? else {
             return Ok(None);
         };
-        let place = self.place.or_else(|| {
+        let place = self.place().or_else(|| {
             let name = zone.iana_name()?.to_owned();
             *inner
                 .located

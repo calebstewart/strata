@@ -2,24 +2,28 @@
 // status line's peek and the overlay's tab strip (the red segment's label),
 // and for the overlay's mic tile and share row.
 //
-// A use is {kind: "screen" | "camera" | "mic", app, class, project, device,
-// muted, target, recording} (docs/protocol.md). `app` may be null: nothing
+// A use is {kind: "screen" | "camera" | "mic" | "location", app, class,
+// project, device, muted, target, recording} (docs/protocol.md). A
+// `location` use is GeoClue's (#431): "Location: Maps", or "Location in
+// use" when nothing named the app. `app` may be null: nothing
 // named it. `recording` is set (when it started, Unix ms) on strata's own
 // screen recording (#434), which reads "Recording 0:42".
 .pragma library
 
 // Most revealing first.
-var ORDER = ["screen", "camera", "mic"];
+var ORDER = ["screen", "camera", "mic", "location"];
 // A kind alone in the label, and one among others.
 var LONG = {
     screen: "Screen",
     camera: "Camera",
-    mic: "Microphone"
+    mic: "Microphone",
+    location: "Location"
 };
 var SHORT = {
     screen: "Screen",
     camera: "Camera",
-    mic: "Mic"
+    mic: "Mic",
+    location: "Location"
 };
 
 function uses(part) {

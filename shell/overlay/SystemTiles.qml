@@ -1,7 +1,8 @@
 // The overlay's control block beside the clock (#196): a row of wide
 // sliders (volume, strata's own sounds, #425, the mic, brightness) over rows of toggle tiles (Wi-Fi or
 // the network, Bluetooth, keep awake, running timers, #436, spend, power mode
-// and the charge limit, #244, the VPN, #255, and night light, #252), and
+// and the charge limit, #244, the VPN, #255, night light, #252, and
+// location, #431), and
 // below them, while media
 // plays or is paused, the now-playing card (MediaCard). Which sliders and
 // tiles show, and in what order, is
@@ -63,6 +64,10 @@ Column {
     // strata-core is up and has night light turned off (no `nightLight`
     // part, as without the home-manager module): its tile drops out.
     property bool nightLightOff: false
+    // The `location` part (#431): whether apps may have the location
+    // through GeoClue, and whether one reads it; null while strata-core is
+    // down. Without GeoClue (`installed` false) its tile drops out.
+    property var location: null
     // The `sound` part (#425): strata's own sound level and mute
     // ({enabled, level, muted}), or null while strata-core is down. With
     // sounds turned off (`enabled` false) the slider drops out.
@@ -91,7 +96,7 @@ Column {
     // overlaySliders and overlayTiles. Unknown names, and a name again, are
     // left out.
     property var sliderNames: ["volume", "sounds", "mic", "brightness"]
-    property var tileNames: ["network", "bluetooth", "keep-awake", "timers", "spend", "power-mode", "charge-limit", "night-light"]
+    property var tileNames: ["network", "bluetooth", "keep-awake", "timers", "spend", "power-mode", "charge-limit", "night-light", "location"]
     // The most tiles shown: two rows of four, so the shade grows no taller
     // than that whatever is listed. Fixed; a property so the test can
     // lower it below the catalogue.
@@ -135,7 +140,8 @@ Column {
             "power-mode": hasProfileTile,
             "charge-limit": hasChargeTile,
             "vpn": hasVpnTile,
-            "night-light": !nightLightOff
+            "night-light": !nightLightOff,
+            "location": location?.installed ?? true
         })
 
     // The names with `external` spelled out: each approved external tile
@@ -942,6 +948,29 @@ Column {
         daemon?.call("nightLight.set", { on: on });
     }
 
+    // Location (#431): the one switch over every app's location, GeoClue's
+    // agent. Flatpaks are still asked on the Access card while it is on.
+    readonly property var locationState: {
+        const l = location;
+        if (!l)
+            return { iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: "no strata-core" };
+        if (!l.available)
+            return { iconKind: "disabled", value: "--", valueColor: Theme.text3, detail: l.error || "GeoClue is not running" };
+        if (!l.enabled)
+            return { iconKind: "off", value: "Off", valueColor: Theme.text3, detail: "apps get no location" };
+        return {
+            iconKind: "on",
+            value: "On",
+            valueColor: Theme.foreground,
+            connected: l.inUse,
+            detail: l.inUse ? "in use" : "apps may ask"
+        };
+    }
+
+    function setLocation(enabled) {
+        daemon?.call("location.set", { enabled: enabled });
+    }
+
     // Charge limit (#244): UPower's charge threshold, for a battery that
     // has one. The round button charges to 100% once (until the next
     // unplug), or cancels that; with the limit off, it turns it on.
@@ -1646,6 +1675,30 @@ Column {
             onIconClicked: {
                 if (block.nightLight?.available)
                     block.setNightLight(!block.nightLight.on);
+            }
+        }
+
+        Tile {
+            id: locationTile
+
+            readonly property var slot: block.tileSlot("location")
+
+            objectName: "locationTile"
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
+            glyph: "pin"
+            iconKind: block.locationState.iconKind
+            eyebrow: "Location"
+            value: block.locationState.value
+            valueColor: block.locationState.valueColor ?? Theme.foreground
+            detail: block.locationState.detail
+            connected: block.locationState.connected ?? false
+            host: block.host
+            onIconClicked: {
+                if (block.location?.available)
+                    block.setLocation(!block.location.enabled);
             }
         }
 

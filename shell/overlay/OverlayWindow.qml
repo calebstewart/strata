@@ -231,6 +231,7 @@ PanelWindow {
                     vpn: StrataState.connected ? (StrataState.parts.vpn ?? null) : null
                     nightLight: StrataState.connected ? (StrataState.parts.nightLight ?? null) : null
                     nightLightOff: StrataState.connected && StrataState.parts.nightLight === undefined
+                    location: StrataState.connected ? (StrataState.parts.location ?? null) : null
                     sound: StrataState.connected ? (StrataState.parts.sound ?? null) : null
                     external: StrataState.connected ? (StrataState.parts.tiles ?? null) : null
                     iconPath: name => Quickshell.iconPath(name, true)

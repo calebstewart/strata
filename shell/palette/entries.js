@@ -200,6 +200,22 @@ function nightLight(part, after) {
         }];
 }
 
+// Location (#431), from strata-core's `location` part (or null without
+// it): "Turn location off" or "… on", while GeoClue has strata's agent.
+function location(part) {
+    if (!part || !part.available)
+        return [];
+    return [{
+            kind: "action",
+            key: "toggle:location",
+            glyph: "⌖",
+            label: "Turn location " + (part.enabled ? "off" : "on"),
+            extra: "location geolocation gps where am i geoclue privacy maps",
+            hint: part.enabled ? (part.inUse ? "location on · in use" : "location on") : "location off",
+            powerCall: { method: "location.set", params: { enabled: !part.enabled } }
+        }];
+}
+
 // A clock for how long something ran: "0:42", "12:05", "1:02:03".
 function elapsedText(ms) {
     const secs = Math.max(0, Math.floor(ms / 1000));

@@ -42,10 +42,11 @@ pub struct Config {
     pub spend: SpendConfig,
     pub battery: BatteryConfig,
     pub night_light: NightLightConfig,
-    /// `programs.strata.location`, in degrees (north and east positive):
-    /// where night light reckons the sun and weather is forecast for.
-    /// Nothing is fetched for weather without it and `weather.enable`.
-    pub location: Option<LocationConfig>,
+    /// `programs.strata.location`: where night light reckons the sun and
+    /// weather is forecast for, in degrees (north and east positive), or
+    /// `"geoclue"` to ask GeoClue (#431, crate::location). Nothing is
+    /// fetched for weather without it and `weather.enable`.
+    pub location: Option<Where>,
     pub weather: WeatherConfig,
     pub calendar: CalendarConfig,
     pub notifications: NotificationsConfig,
@@ -384,6 +385,31 @@ impl Default for NightLightConfig {
 pub struct ScheduleConfig {
     pub from: String,
     pub to: String,
+}
+
+/// The top-level `location`: a place, or where to ask for one.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Where {
+    Here(LocationConfig),
+    From(Source),
+}
+
+/// Where to ask for the place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// GeoClue, at city accuracy (crate::location::dbus::locate).
+    Geoclue,
+}
+
+impl Where {
+    pub fn place(&self) -> Option<LocationConfig> {
+        match self {
+            Where::Here(l) => Some(*l),
+            Where::From(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -877,7 +903,20 @@ impl Config {
                 path.display()
             );
         }
-        self.night_light.location = self.location.or(self.night_light.location);
+        self.night_light.location = self
+            .location
+            .and_then(|w| w.place())
+            .or(self.night_light.location);
+    }
+
+    /// A fixed place, when `location` is one.
+    pub fn place(&self) -> Option<LocationConfig> {
+        self.location.and_then(|w| w.place())
+    }
+
+    /// Night light and the weather ask GeoClue for their place.
+    pub fn geoclue(&self) -> bool {
+        self.location == Some(Where::From(Source::Geoclue))
     }
 }
 
@@ -1076,7 +1115,8 @@ mod tests {
             latitude: 51.5,
             longitude: -0.1,
         });
-        assert_eq!(config.location, here);
+        assert_eq!(config.place(), here);
+        assert!(!config.geoclue());
         assert_eq!(config.night_light.location, here);
         assert_eq!(config.weather.units, Units::Imperial);
 
@@ -1106,6 +1146,22 @@ mod tests {
         let on: Config = serde_json::from_str(r#"{"weather": {"enable": true}}"#).unwrap();
         assert!(on.weather.enable);
         assert!(serde_json::from_str::<Config>(r#"{"weather": {"units": "kelvin"}}"#).is_err());
+    }
+
+    #[test]
+    fn location_may_come_from_geoclue() {
+        let mut config: Config = serde_json::from_str(
+            r#"{"location": "geoclue", "nightLight": {"location": {"latitude": 51.5, "longitude": -0.1}}}"#,
+        )
+        .unwrap();
+        config.share_location(Path::new("core.json"));
+        assert!(config.geoclue());
+        assert_eq!(config.place(), None);
+        // A hand-written nightLight.location still holds for night light
+        // until GeoClue answers.
+        assert_eq!(config.night_light.location.unwrap().latitude, 51.5);
+        assert!(serde_json::from_str::<Config>(r#"{"location": "gps"}"#).is_err());
+        assert!(serde_json::from_str::<Config>(r#"{"location": {"latitude": 1}}"#).is_err());
     }
 
     #[test]

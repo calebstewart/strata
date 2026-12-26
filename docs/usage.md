@@ -107,7 +107,7 @@ Allowed shortcuts work in every project, even when the app is not focused. strat
 
 ### Permissions
 
-When an app asks through a portal for something it needs your say on (the camera, or a screenshot taken without you choosing it), strata asks on a card: `Enter` allows, `Esc` denies. The portal remembers the answer, so the app is not asked again. Other portals remember answers too (notifications, running in the background, location), without a card from strata.
+When an app asks through a portal for something it needs your say on (the camera, or a screenshot taken without you choosing it), strata asks on a card: `Enter` allows, `Esc` denies. The portal remembers the answer, so the app is not asked again. The location portal asks on the same card ([Location](configuration.md#location)). Other portals remember answers too (notifications, running in the background), without a card from strata.
 
 "Permissions…" in the palette lists every answer it remembers, one row per app and permission: "Firefox · Camera", with allowed, denied or ask beside it. Apps outside a sandbox share one answer, listed as "Unsandboxed apps". A share you let an app repeat without asking ([sharing the screen](#sharing-the-screen)) is listed too: "Firefox · Window share, without asking", with the window, screen or workspace beside it ("Screen share, without asking" when strata can't tell what it shares); likewise "Remote desktop" and "Input capture".
 
@@ -215,7 +215,7 @@ The status line is the 3px line along the top of each monitor:
 - **Cyan**: unread notifications.
 - **Pulsing mauve**: an agent needs you.
 - **Grey**: the battery level.
-- **Red, at the far right**: a camera or microphone is in use, or the screen is shared. It is dimmed while all that is in use is a microphone you have muted. See [Camera, microphone and screen in use](#camera-microphone-and-screen-in-use).
+- **Red, at the far right**: a camera or microphone is in use, or the screen is shared. It is dimmed while all that is in use is a microphone you have muted. See [Camera, microphone, screen and location in use](#camera-microphone-screen-and-location-in-use).
 
 **Hover** the line for a moment and a strip of labels slides down: project names, the battery, with the power profile when it is not Balanced and "held at limit" while the charge limit stops charging, what the unread and agent segments mean, and what is in use by whom ("Microphone: Discord"). Click a project's slot or label to switch to it.
 
@@ -234,6 +234,7 @@ The status line is the 3px line along the top of each monitor:
 - **Charge limit.** Shown when the battery supports a limit (UPower 1.90 or later), such as on a Framework laptop. The battery stops charging at the limit (80% unless you [set another](configuration.md#power)), which is easier on it. The button charges to 100% once, for a trip: the limit comes back on by itself when you next unplug. Pressing it again cancels that, and with the limit off it turns the limit on. The tile's list has the limit, one full charge, and no limit. UPower remembers your choice across reboots.
 - **VPN.** Not shown unless you [add it](configuration.md#overlay) (`vpn`), and then only when NetworkManager has a saved VPN or WireGuard connection. The value is the connection that is up, with its kind (OpenVPN, WireGuard) or "+1 more". The button brings up the connection you used last, and takes down every one that is up. Click the rest of the tile to list them all and connect or disconnect one. Only saved connections are listed, and strata never asks for a password: one that needs a password nobody gives fails with "needs a password" in its row. Add and edit connections with `nmcli` or your desktop's network settings.
 - **Night light.** A warm tint over every screen, through hyprsunset. The button turns it on or off. With a [schedule](configuration.md#night-light) (times, or sunset and sunrise), it comes on and goes off by itself, and the tile says what happens next ("off at 06:48", "on tomorrow at 16:32"). Turning it against the schedule lasts until the schedule's next change: off at 22:00, it stays off through the night and comes on again at the next sunset. Turning it back ends that at once. Without a schedule the tile shows the warmth ("4000 K") while on. Your choice is kept across restarts and logins. When night light turns on or off, however that happened, a small pill at the bottom of the screen says so for a moment ("Night light on · off at 06:48"); not when strata starts, nor while the overlay is up or the screen is locked. Screenshots and screen shares are not tinted.
+- **Location.** Shown when the system has GeoClue ([Location](configuration.md#location)). On, apps that ask where you are get an answer: a Flatpak is asked on the [permission card](#permissions) first, an unsandboxed app is not asked. The button turns it off for every app at once ("apps get no location"), and on again. While an app reads it, the tile says "in use". Your choice is kept across restarts.
 - **Spend · week.** What agents have spent since Monday, as an estimate. Once a hosted agent has run, the tile also shows the 5-hour and weekly [usage limits](agents.md#usage-limits) with their reset times. Click it for each project's share. `strata agent spend` breaks it down.
 - **Screen and camera in use.** While the screen is shared or a camera is in use, a row under the tiles for each: the app, and what is shared (a project, with its colour, a window, a screen or a region) or which camera.
 - **Now playing.** A card under the tiles while a media player (anything speaking MPRIS) is playing or paused: album art, the title and artist, and previous, play/pause and next. A paused player stays until you click its ×, and comes back when it plays again. With several players, dots show how many, and a dot or a sideways scroll switches between them. Click the art or title to bring the player forward.
@@ -298,15 +299,16 @@ When the workspace a monitor shows has no windows, Home or a project, widgets si
 
 Each widget is a glass card, so it reads on any wallpaper. The scratch terminal does not count as a window. Comms and research, and the lock screen, cover the widgets, and nothing of theirs runs then: the clock ticks once a minute while they show, and the system card samples only while it is on screen. Widgets that do not fit (a short screen with every widget on) drop out from the end of the list. They take the pointer, never the keyboard.
 
-### Camera, microphone and screen in use
+### Camera, microphone, screen and location in use
 
-The red segment at the far right of the status line lights within a second of an app starting to read a camera or microphone, or to share the screen, and goes out when it stops. Hover the line to see what and who: `Microphone: Discord`, `Camera, mic: Discord`, `Screen: Firefox · Mic: Discord`. Every app counts, sandboxed or not: strata reads PipeWire's graph, Hyprland's screencast events, and which programs hold `/dev/video*` open, not the portal.
+The red segment at the far right of the status line lights within a second of an app starting to read a camera or microphone, or to share the screen, and goes out when it stops. With [location](configuration.md#location) set up, it lights too while an app reads where you are. Hover the line to see what and who: `Microphone: Discord`, `Camera, mic: Discord`, `Screen: Firefox · Mic: Discord`. Every app counts, sandboxed or not: strata reads PipeWire's graph, Hyprland's screencast events, and which programs hold `/dev/video*` open, not the portal.
 
 - **A microphone** counts when an app records from it. Noise filters in between (rnnoise, EasyEffects) are looked through, so an always-on filter does not light it. Recording the desktop's sound, and level meters, do not count.
 - **Muted.** If you mute the microphone (the mic-mute key, or the Mic tile), the segment dims and the label says "(muted)". A mute inside the app (its own mute button) is invisible to strata.
 - **A camera** counts while an app holds it open, through PipeWire or directly.
 - **Who.** An app is named from its window: the window of its process or of the nearest parent with one (Discord's audio runs in a child process). A program run in a terminal is named by its binary.
 - **strata's own [recording](#screen-recordings)** reads `Recording 0:42`, counting up, and its row in the overlay has **Stop**.
+- **The location** reads `Location: Maps`, or `Location in use` when strata cannot tell who. GeoClue only says whether anyone is reading it: a Flatpak is named from the portal's record of its last use, and an unsandboxed app by the name it gives GeoClue, when GeoClue lets strata read it. A name stays until nothing reads the location. Night light and the weather asking GeoClue (`location = "geoclue"`) read `Location: strata` for the moment they ask.
 
 What strata cannot see: a camera opened and closed again within a fraction of a second. A share already running when strata-core starts lights the segment only if PipeWire shows an app reading it.
 
@@ -499,7 +501,7 @@ The toast shows even in [focus mode](#notifications). Its buttons show when you 
 
 **Record the screen…** in the [palette](#palette) records a screen, a window, a project or a region. It asks first what sound to record: **No sound**, **Microphone** (your default input), **System sound** (what plays through your default output), or **Microphone and system sound**, mixed into one track. The one marked "default" is selected ([`recordings.audio`](configuration.md#general), no sound unless you set it). A muted mic records silence, so unmuting during the recording is heard; while the mic is recorded, the capture segment shows strata reading it. Then the [share picker](#sharing-the-screen) asks what, headed RECORD: screens, each project's workspace, the windows under their projects, and **A region…**, drawn with the pointer once the palette has closed. `Esc` cancels, and nothing is recorded. There is no "don't ask again": each recording asks. A window recording follows the window, wherever it goes.
 
-While it records, the red [capture segment](#camera-microphone-and-screen-in-use) says **Recording** and counts up in the peek ("Recording 0:42"), and the overlay's row for it has **Stop**. Toasts wait in the notification centre meanwhile, as they do while you share your screen, so none end up in the video.
+While it records, the red [capture segment](#camera-microphone-screen-and-location-in-use) says **Recording** and counts up in the peek ("Recording 0:42"), and the overlay's row for it has **Stop**. Toasts wait in the notification centre meanwhile, as they do while you share your screen, so none end up in the video.
 
 **Stop recording** in the palette (or Stop in the overlay) ends it. A toast then offers it as a [screenshot](#screenshots) is offered, without the preview:
 
@@ -718,6 +720,7 @@ The package installs completions for bash, zsh and fish, so `strata <Tab>` compl
 | `strata shortcuts list \| remove <app> [<id>]` | [App shortcuts](#app-shortcuts): list them, or take one (or all of an app's) back |
 | `strata sound [level 60 \| +5 \| -5]`, `strata sound mute [on \| off \| toggle]` | strata's own [sound level](#sounds) and mute |
 | `strata sound volume-changed` | Play the [volume keys' sound](#sounds), if it is on: for your own volume binds, after they change the volume |
+| `strata location [on \| off]` | [Location](configuration.md#location) for every app, and whether one reads it |
 | `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle), and the apps holding the machine up |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |
