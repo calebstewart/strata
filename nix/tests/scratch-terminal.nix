@@ -3,7 +3,8 @@
 # offscreen: the plugin loads on this Qt, runs a program on a pty with the
 # TERM strata gives it, finds the colour scheme generated from the palette
 # where a shell with the panel puts it, and paints a clear background when
-# asked. No window opens, no Quickshell and no tmux run: the panel itself
+# asked, and keeps its text across the 0×0 window of a reshow
+# (scratch-reshow.qml). No window opens, no Quickshell and no tmux run: the panel itself
 # (shell/scratch/ScratchPanel.qml) is a layer surface, which nothing
 # offscreen can map.
 {
@@ -50,7 +51,11 @@ pkgs.runCommand "strata-scratch-terminal-test"
 
     mkdir -p t/tests
     cp ${./scratch-terminal.qml} t/tests/tst_scratch_terminal.qml
+    # The panel's own TerminalArea, and a terminal in it shown again.
+    cp ${dir}/scratch/TerminalArea.qml t/tests/
+    cp ${./scratch-reshow.qml} t/tests/tst_scratch_reshow.qml
     printf 'printf %%s "$TERM" > term.txt\n' > probe.sh
+    printf 'for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo "line $i"; done\nexec sleep 60\n' > lines.sh
     qmltestrunner -input t/tests
     test "$(cat term.txt)" = xterm-256color || {
       echo "the terminal's TERM is '$(cat term.txt)', not xterm-256color"
