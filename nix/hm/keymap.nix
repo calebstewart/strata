@@ -6,8 +6,9 @@
 # Built around strata's model rather than a classic desktop's: a project is a
 # named workspace, so there are no numbered workspaces (the palette and
 # `Mod+Tab` switch projects, on the focused monitor), and the window keys move
-# through the layout: the main area and side column of strata's own
-# (./layout.lua), or the scrolling layout's columns.
+# through the main area and side column of strata's layout (./layout.lua).
+# With {option}`programs.strata.layout.enable` off they are the ones any
+# layout takes: focus and move by direction.
 #
 # Every binding is an ordinary `programs.strata.binds` entry at `mkDefault`,
 # so a host rebinds one (`binds.close-window.key = "W"`) or drops it
@@ -34,7 +35,7 @@ let
   # keys do not depend on where Hyprland finds a window by geometry: a side
   # window waiting off-screen is never the one a direction lands on.
   isLua = (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua";
-  strataLayout = isLua && (cfg.layout == "strata" || cfg.layout == "zones");
+  strataLayout = isLua && cfg.layout.enable;
   byLayout = strataMsg: other: if strataLayout then layoutMsg strataMsg else other;
 
   hyprDirection = {
@@ -180,44 +181,37 @@ let
     );
 
   binds = {
-    # Windows. h/j/k/l move through the columns (h/l) and through the windows
-    # stacked in one column (j/k). Under strata's layout: h the main area,
-    # l the side column, j/k the side column's windows, bringing one that
-    # waits off-screen into view.
+    # Windows. h the main area, l the side column, j/k the side column's
+    # windows, bringing one that waits off-screen into view. Without
+    # strata's layout, focus by direction.
     focus-left = bind ({ key = "H"; } // byLayout "focus left" (focus "left"));
     focus-down = bind ({ key = "J"; } // byLayout "focus down" (focus "down"));
     focus-up = bind ({ key = "K"; } // byLayout "focus up" (focus "up"));
     focus-right = bind ({ key = "L"; } // byLayout "focus right" (focus "right"));
 
-    # Shift moves instead: a whole column sideways, a window within its
-    # column. Under strata's layout, sideways swaps the focused window with
-    # the main one (and back), and up and down reorder the side column.
-    move-column-left = shifted ({ key = "H"; } // byLayout "swap" (layoutMsg "swapcol l"));
-    move-column-right = shifted ({ key = "L"; } // byLayout "swap" (layoutMsg "swapcol r"));
+    # Shift moves instead: sideways swaps the focused window with the main
+    # one (and back), and up and down reorder the side column. Without
+    # strata's layout, move by direction.
+    move-column-left = shifted ({ key = "H"; } // byLayout "swap" (moveWindow "left"));
+    move-column-right = shifted ({ key = "L"; } // byLayout "swap" (moveWindow "right"));
     move-window-down = shifted ({ key = "J"; } // byLayout "move down" (moveWindow "down"));
     move-window-up = shifted ({ key = "K"; } // byLayout "move up" (moveWindow "up"));
 
-    # Building columns: pull the next column's window into this one, or push
-    # the focused window out into a column of its own. Scrolling only.
-    consume-window = bind (
+    # The main area's share, by 5%. strata's layout only.
+    column-narrower = bind (
       {
-        key = "bracketleft";
-        enable = !strataLayout;
+        key = "minus";
+        enable = strataLayout;
       }
-      // layoutMsg "consume"
+      // layoutMsg "ratio -0.05"
     );
-    expel-window = bind (
+    column-wider = bind (
       {
-        key = "bracketright";
-        enable = !strataLayout;
+        key = "equal";
+        enable = strataLayout;
       }
-      // layoutMsg "expel"
+      // layoutMsg "ratio +0.05"
     );
-
-    # Column width, stepping through `scrolling.explicit_column_widths`;
-    # under strata's layout, the main area's share, by 5%.
-    column-narrower = bind ({ key = "minus"; } // byLayout "ratio -0.05" (layoutMsg "colresize -conf"));
-    column-wider = bind ({ key = "equal"; } // byLayout "ratio +0.05" (layoutMsg "colresize +conf"));
 
     close-window = bind ({ key = "Q"; } // dsp "hl.dsp.window.close()" "killactive,");
     fullscreen = shifted ({ key = "F"; } // dsp "hl.dsp.window.fullscreen()" "fullscreen, 0");

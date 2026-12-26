@@ -7,8 +7,7 @@ programs.strata = {
   enable = true;
   palette = config.colorScheme.palette;  # any base16 palette
   modifier = "SUPER";
-  layout = "strata";
-  layoutOptions.sideVisible = 1;  # a small screen: one side window at a time
+  layout.sideVisible = 1;  # a small screen: one side window at a time
   ui.scale = 1.25;
   lock.fingerprint.enable = true;
   idle.suspendAfter = null;
@@ -22,9 +21,9 @@ programs.strata = {
 |---|---|---|
 | `enable` | `false` | The daemon, CLI and UI |
 | `modifier` | `"ALT"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`; the `Mod` of every strata key. Alt leaves Super to the [overlay](#overlay) |
-| `layout` | `"strata"` with Hyprland's Lua config, else `"scrolling"` | `strata` places windows [by kind](usage.md#layout): the agent window on the left, its designs, terminals and other windows in a column beside it. `scrolling` is Hyprland's full-height columns. `zones` is the old name of `strata` (with the hyprlang config, which cannot load strata's Lua layout, still Hyprland's master layout) |
-| `layoutOptions.ratio` | `0.6` | The agent window's share of the width once anything is beside it (0.2 to 0.8); `Mod+-` / `Mod+=` change it per project until Hyprland restarts |
-| `layoutOptions.sideVisible` | `0` | How many windows the side column shows at once: `0` stacks them all; `1`, for a small screen, shows one at full height, the rest a key away |
+| `layout.enable` | `true` with Hyprland's Lua config | strata's layout, placing windows [by kind](usage.md#layout): the agent window on the left, its designs, terminals and other windows in a column beside it. A Lua layout, so it needs the Lua config. Off, `general.layout` is your Hyprland config's, and the window keys focus and move by direction |
+| `layout.ratio` | `0.6` | The agent window's share of the width once anything is beside it (0.2 to 0.8); `Mod+-` / `Mod+=` change it per project until Hyprland restarts |
+| `layout.sideVisible` | `0` | How many windows the side column shows at once: `0` stacks them all; `1`, for a small screen, shows one at full height, the rest a key away |
 | `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor scale |
 | `ui.reducedMotion` | `false` | Nothing in strata moves (no slides, scaling or growth; the agent pulse and spinner stand still), though it still fades. Apps are told too, through the Settings portal's `reduced-motion` |
 | `systemd.autostart` | `true` | Start `strata.target` with the graphical session; off to start it by hand |

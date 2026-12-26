@@ -73,7 +73,7 @@ let
   coreConfig = pkgs.writeText "strata-core.json" (
     builtins.toJSON (
       {
-        inherit (cfg) layout;
+        layout = if cfg.layout.enable then "strata" else "hyprland";
         # The theme file, which the Settings portal serves from
         # (crates/strata-core/src/portal/settings.rs). A path under
         # ~/.config, not the store file, so the theme does not make this a

@@ -55,7 +55,8 @@ let
 
         programs.strata = {
           enable = true;
-          layout = "zones";
+          # strata's layout is on by default with Lua (off with hyprlang).
+          layout.sideVisible = 1;
           ui.scale = 1.25;
           # A family of the user's own, which must reach both Theme.qml files;
           # its package stays the default and is still installed.
@@ -720,7 +721,7 @@ let
         ''["stay_focused"] = true''
         ''["dim_around"] = 0.45''
         ''if w ~= nil and w.class == "strata-scratch" then''
-        # The keymap (keymap.nix), under strata's layout (layout = "zones").
+        # The keymap (keymap.nix), under strata's layout.
         ''hl.bind("ALT + H", (hl.dsp.layout("focus left")), ({ description = "strata:''
         ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swap")), ({ description = "strata:''
         ''hl.bind("ALT + SHIFT + J", (hl.dsp.layout("move down")), ({ description = "strata:''
@@ -737,7 +738,6 @@ let
       ]
     else
       [
-        "layout=master"
         "gaps_out=0"
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
@@ -768,7 +768,8 @@ let
         "dim_around=0.45"
         # The keymap (keymap.nix).
         "bind=ALT, H, movefocus, l"
-        "bind=ALT SHIFT, H, layoutmsg, swapcol l"
+        # Without strata's layout, the window keys any layout takes.
+        "bind=ALT SHIFT, H, movewindow, l"
         "bind=ALT SHIFT, J, movewindow, d"
         "bind=ALT, Tab, exec, /nix/store/"
         "/bin/strata project previous"
@@ -787,10 +788,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   units=${files}/.config/systemd/user
   hypr=${files}/.config/hypr/${hyprFile}
 
-  # The layout (#442): `layout = "zones"` here, the old name of strata's.
-  # With Lua, it is the Lua layout, loaded before the settings that name
-  # it, with its options; the window keys send it layout messages. With
-  # hyprlang, which cannot load it, it is still Hyprland's master layout.
+  # The layout (#442), on by default with Lua: the Lua layout, loaded
+  # before the settings that name it, with its options; the window keys
+  # send it layout messages. Off with hyprlang, which cannot load it:
+  # `general.layout` is left to the Hyprland config.
   ${
     if isLua then
       ''
@@ -798,7 +799,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
         test -e "$layout" || { echo "no strata/layout.lua"; exit 1; }
         grep -qF 'hl.layout.register("strata"' "$layout" \
           && grep -qF '["terminal_class"] = "Alacritty"' "$layout" \
-          && grep -qF '["side_visible"] = 0' "$layout" \
+          && grep -qF '["side_visible"] = 1' "$layout" \
           && grep -qF '["ratio"] = 0.6' "$layout" \
           || { echo "strata/layout.lua lacks the layout or its options"; cat "$layout"; exit 1; }
         grep -qF 'require("strata.layout")' "$hypr" \
@@ -810,14 +811,13 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
           && grep -qF 'hl.dsp.layout("ratio +0.05")' "$hypr" \
           && grep -qF 'hl.dsp.layout("swap")' "$hypr" \
           || { echo "the window keys do not drive strata's layout"; exit 1; }
-        if grep -qF 'hl.dsp.layout("consume")' "$hypr"; then
-          echo "the scrolling layout's consume key is bound under strata's layout"; exit 1
-        fi
       ''
     else
       ''
-        grep -qx '  layout=master' "$hypr" || grep -qx 'layout=master' "$hypr" \
-          || { echo "zones is not the master layout with hyprlang"; grep -n layout "$hypr"; exit 1; }
+        ! grep -qE '^ *layout=' "$hypr" \
+          || { echo "general.layout is set without strata's layout"; grep -n layout "$hypr"; exit 1; }
+        ! grep -qE 'layoutmsg' "$hypr" \
+          || { echo "a layout message is bound without strata's layout"; grep -n layoutmsg "$hypr"; exit 1; }
         test ! -e ${files}/.config/hypr/strata/layout.lua \
           || { echo "a Lua layout is written for a hyprlang config"; exit 1; }
       ''
@@ -855,7 +855,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   core=$(grep -o -- '--config /nix/store/[^ ]*' "$units/strata-core.service" | cut -d' ' -f2)
   test -n "$core" || { echo "strata-core.service has no --config"; cat "$units/strata-core.service"; exit 1; }
   ${pkgs.lib.getExe pkgs.jq} -e '
-    .layout == "zones"
+    .layout == "${if isLua then "strata" else "hyprland"}"
     and .hyprland.dispatchSyntax == "${if isLua then "lua" else "hyprlang"}"
     and (.terminal.command[0] | endswith("/bin/alacritty"))
     and (.terminal.launcher[0] | endswith("/bin/systemd-run"))
