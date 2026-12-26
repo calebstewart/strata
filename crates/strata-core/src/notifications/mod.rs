@@ -98,6 +98,7 @@ pub mod sound;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod volume;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};

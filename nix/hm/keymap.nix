@@ -68,18 +68,39 @@ let
   # The calls run side by side, so a key press takes no longer for the
   # second.
   osdConfigs = [ strataShellConfig ] ++ lib.optional cfg.lock.enable strataLockConfig;
-  osdCalls =
-    args:
-    lib.concatMapStrings (
+  osdCalls = osdCallsAnd "";
+  # `also`: lines started beside the calls, each ending in `&`.
+  osdCallsAnd =
+    also: args:
+    also
+    + lib.concatMapStrings (
       shellConfig: "${quickshell} ipc -p ${shellConfig} call osd ${args} >/dev/null 2>&1 &\n"
     ) osdConfigs
     + "wait\n";
-  withOsd =
-    kind: command:
+  withOsd = withOsdAnd "";
+  withOsdAnd =
+    also: kind: command:
     "${pkgs.writeShellScript "strata-key-${kind}" ''
       "$@"
-      ${osdCalls kind}
+      ${osdCallsAnd also kind}
     ''} ${command}";
+
+  # The volume keys' sound (#422, `notifications.sound.events.volume`, off by
+  # default): strata-core plays it once `wpctl` has returned, so at the new
+  # level, on the default sink, the one the keys change. Beside the pill's
+  # calls, so the key takes no longer, and with no strata-core running it
+  # fails quietly. Off, the script has no such line. A held key's sounds
+  # are kept apart in strata-core, which also applies the lock, a screencast
+  # and strata's own level. The mute key calls it too: muting, the sink is
+  # silent, so only unmuting is heard.
+  volumeSound =
+    let
+      sound = cfg.notifications.sound;
+    in
+    lib.optionalString (
+      sound.enable && sound.events.volume.enable
+    ) "${strata} sound volume-changed >/dev/null 2>&1 &\n";
+  volumeWithOsd = withOsdAnd volumeSound "volume";
   # brightnessctl's own report of the level it set (`-m`: device, class,
   # current, percent, max), so the pill shows the device that changed, not
   # whichever backlight sysfs lists first.
@@ -137,7 +158,7 @@ let
     );
   # Hardware keys: no modifier (strata's sound keys add Shift), work on the
   # lock screen. The volume, mute, sound and brightness keys also show the
-  # level briefly (withOsd, soundsWithOsd, brightnessWithOsd).
+  # level briefly (withOsd, volumeWithOsd, soundsWithOsd, brightnessWithOsd).
   hardware =
     {
       repeat ? false,
@@ -205,19 +226,19 @@ let
       {
         key = "XF86AudioRaiseVolume";
       }
-      // exec (withOsd "volume" "${wpctl} set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+")
+      // exec (volumeWithOsd "${wpctl} set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+")
     );
     volume-down = hardware { repeat = true; } (
       {
         key = "XF86AudioLowerVolume";
       }
-      // exec (withOsd "volume" "${wpctl} set-volume @DEFAULT_AUDIO_SINK@ 5%-")
+      // exec (volumeWithOsd "${wpctl} set-volume @DEFAULT_AUDIO_SINK@ 5%-")
     );
     volume-mute = hardware { } (
       {
         key = "XF86AudioMute";
       }
-      // exec (withOsd "volume" "${wpctl} set-mute @DEFAULT_AUDIO_SINK@ toggle")
+      // exec (volumeWithOsd "${wpctl} set-mute @DEFAULT_AUDIO_SINK@ toggle")
     );
     # strata's own sounds: Shift with the volume keys. Hyprland matches
     # modifiers exactly, so these leave the plain volume keys alone.

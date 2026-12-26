@@ -723,6 +723,10 @@ enum SoundCommand {
         #[arg(value_enum, default_value = "toggle")]
         to: MuteTo,
     },
+    /// The system volume just changed: play the volume keys' sound, if
+    /// `notifications.sound.events.volume` is on (#422). The volume keys
+    /// run this; a held key's sounds are kept apart.
+    VolumeChanged,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1822,6 +1826,10 @@ fn run(cli: Cli) -> Result<(), String> {
                         MuteTo::Toggle => json!({ "toggleMute": true }),
                     };
                     call(&mut client, "sound.level", params)?
+                }
+                Some(SoundCommand::VolumeChanged) => {
+                    call(&mut client, "sound.volumeChanged", Value::Null)?;
+                    return Ok(());
                 }
             };
             print_or(json_out, &reply, || describe_sound(&reply));

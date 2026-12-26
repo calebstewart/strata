@@ -248,6 +248,13 @@ impl EventSound {
             name: name.into(),
         }
     }
+
+    fn off(name: &str) -> Self {
+        Self {
+            enable: false,
+            name: name.into(),
+        }
+    }
 }
 
 /// The sounds of strata's own events (#420), from
@@ -264,6 +271,8 @@ pub struct SoundEvents {
     pub battery_critical: EventSound,
     /// The sound level changed (#425): one sound at the new level.
     pub preview: EventSound,
+    /// The volume keys changed the system volume (#422): off by default.
+    pub volume: EventSound,
     /// A hosted agent's long turn ended well, or failed, while the user was
     /// elsewhere (#421).
     pub agent_done: EventSound,
@@ -279,6 +288,7 @@ impl Default for SoundEvents {
             battery_low: EventSound::on("battery-low"),
             battery_critical: EventSound::on("battery-caution"),
             preview: EventSound::on("audio-volume-change"),
+            volume: EventSound::off("audio-volume-change"),
             agent_done: EventSound::on("complete"),
             agent_failed: EventSound::on("dialog-error"),
         }
