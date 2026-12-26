@@ -48,6 +48,8 @@
 //!   shows.
 //! - `bluetooth`: the BlueZ pairing agent, for the palette's "Pair a
 //!   Bluetooth device…" and the shell's pairing card.
+//! - `firmware`: a notice for each new firmware release fwupd offers,
+//!   whose Update runs `fwupdmgr update` in a terminal.
 //! - `secrets`: NetworkManager's secret agent, whose prompt the palette
 //!   shows.
 //! - `fdstore`: systemd's fd store, which keeps keep awake's and the apps'
@@ -65,6 +67,7 @@ mod clipboard;
 mod config;
 mod desktop;
 mod fdstore;
+mod firmware;
 mod hypr;
 mod hyprdialog;
 mod keys;
@@ -440,6 +443,19 @@ async fn run(config: Config) -> Result<(), String> {
     let polkit_config = config.polkit.clone();
     let bluetooth_enable = config.bluetooth.enable;
     let secrets_config = config.secrets.clone();
+    // Firmware update notices (#437), started once the socket is ours.
+    let firmware_notices = config.firmware.enable.then(|| {
+        firmware::Firmware::new(
+            &config.firmware,
+            notifications.clone(),
+            store.clone(),
+            firmware::Launcher {
+                terminal: config.terminal.clone(),
+                spawner: Arc::new(spawn::ProcessSpawner),
+                fwupdmgr: config.firmware.fwupdmgr.clone(),
+            },
+        )
+    });
     let night_store = store.clone();
     let calendar_store = store.clone();
     let weather_store = store.clone();
@@ -864,6 +880,11 @@ async fn run(config: Config) -> Result<(), String> {
     if secrets_config.enable {
         tokio::spawn(secrets::dbus::run(secrets_agent));
     }
+    // Only once the socket is ours, so a second strata-core announces
+    // nothing.
+    if let Some(notices) = firmware_notices {
+        tokio::spawn(start_firmware(notices));
+    }
     // Both intakes' clicks carry a token, so the app's window comes forward.
     let tokens = notifications::activation::start(hypr::Locator::Env);
     tokio::spawn(start_notification_server(
@@ -987,6 +1008,25 @@ impl screenshot::Agents for ScreenshotAgents {
 
 /// Serves `org.freedesktop.Notifications` on the session bus, if no other
 /// notification daemon has it (see notifications::dbus).
+/// Asks fwupd on the system bus for firmware updates, for the daemon's
+/// lifetime. Without a system bus the notices say nothing.
+async fn start_firmware(notices: Arc<firmware::Firmware>) {
+    let (tx, rx) = mpsc::channel(1);
+    let fwupd: Arc<dyn firmware::Fwupd> = match zbus::Connection::system().await {
+        Ok(connection) => {
+            let dbus = Arc::new(firmware::dbus::Dbus::new(connection));
+            let follower = dbus.clone();
+            tokio::spawn(async move { follower.follow(tx).await });
+            dbus
+        }
+        Err(err) => {
+            tracing::info!("firmware: no system bus ({err}); no firmware notices");
+            Arc::new(firmware::dbus::Unavailable)
+        }
+    };
+    notices.run(fwupd, rx).await;
+}
+
 async fn start_notification_server(
     router: Arc<notifications::Notifications>,
     projects: Arc<project::ProjectService>,

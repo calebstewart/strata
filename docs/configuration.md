@@ -645,6 +645,30 @@ Options under `programs.strata.bluetooth`; see [Pairing a Bluetooth device](usag
 
 BlueZ keeps **one default agent**. With home-manager's `services.blueman-applet.enable` on, the configuration does not evaluate until one of the two is off. Another agent started some other way, and registered after strata-core, takes the default; strata's own pairings still work, but requests strata did not start go to that agent. Bluetooth itself is the system's (`hardware.bluetooth.enable` on NixOS). Without bluetoothd, strata-core waits and registers when it starts.
 
+## Firmware updates
+
+Options under `programs.strata.firmware`; see [Firmware updates](usage.md#firmware-updates). strata-core asks fwupd for updates and sends one low-urgency notification per new release.
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `true` | Announce firmware updates. Off: strata-core never asks fwupd |
+| `securityOnly` | `false` | Announce only releases that fwupd lists security issues for (CVE or vendor advisory ids). Most BIOS releases list none, so this is off by default |
+
+fwupd is the system's. strata's NixOS module turns it on, with its metadata refresh timer:
+
+```nix
+# configuration.nix, or the system's modules in a flake
+imports = [ strata.nixosModules.default ];
+# On by default; false leaves services.fwupd to the host.
+programs.strata.firmware.enable = true;
+```
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `firmware.enable` | `true` | Turn on `services.fwupd` (as a default, so a host's own `services.fwupd.enable = false` wins). fwupd's module turns polkit on as well |
+
+Without fwupd, or with its daemon not answering, strata-core says so once in its log and announces nothing.
+
 ## Agents
 
 Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.claude-code.enable` is set.

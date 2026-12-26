@@ -229,6 +229,9 @@ let
         # NetworkManager's secret agent (hm/network-secrets.nix,
         # crates/strata-core/src/secrets).
         secrets.enable = cfg.networkSecrets.enable;
+        # Firmware update notices (hm/firmware.nix,
+        # crates/strata-core/src/firmware).
+        firmware = { inherit (cfg.firmware) enable securityOnly; };
         # What a project with nothing in it opens with
         # (crates/strata-core/src/project/first_open.rs).
         projects.firstOpen = map (
