@@ -1,6 +1,7 @@
 // The slot badge (#442): on a screen whose project strata's layout shows
-// one side window at a time (`programs.strata.layoutOptions.sideVisible`),
-// "+n" in the top right corner, the side windows waiting off-screen.
+// fewer side windows than it has (`programs.strata.layout.sideVisible`),
+// "+n" in the top right corner, the side windows waiting off-screen
+// (docs/usage.md#the-badge).
 // Mod+J and Mod+K bring them in (nix/hm/layout.lua).
 //
 // The slot is always the rightmost column, so the corner needs no window
@@ -10,8 +11,8 @@
 // socket) a few times a second, and fades while the cursor is over it.
 //
 // The count is read from Hyprland's clients (`j/clients`): the tiled
-// windows on the workspace this screen shows that wait far below it
-// (slot.js). Asked again on the events that change it, a moment after
+// windows on the workspace this screen shows that wait wholly above or
+// below it (slot.js). Asked again on the events that change it, a moment after
 // each, once the layout has placed the windows.
 import Quickshell
 import Quickshell.Io

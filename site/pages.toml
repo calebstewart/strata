@@ -18,7 +18,7 @@
 source = "usage.md"
 title = "Using strata"
 group = "Guide"
-description = "First run, keys, the status line and overlay, palette, notifications, projects, spaces, lock and the CLI."
+description = "First run, keys, the layout, the status line and overlay, palette, notifications, projects, spaces, lock and the CLI."
 
 [[page.figure]]
 after = "Status line and overlay"
@@ -97,6 +97,17 @@ caption = "The status line with its labels down: a slot per project in its colou
 after = "The status line is the tab bar"
 name = "statusline-anatomy"
 caption = "The same line with nothing hovered, drawn taller than its 3px, and what each segment means."
+
+[[feature]]
+source = "layout.md"
+title = "Layout"
+key = "Mod+H/J/K/L"
+summary = "Windows placed by kind: the agent window on the left, designs and terminals in a column beside it. On a laptop, one at a time, with a badge counting the rest."
+
+[[feature.figure]]
+after = "Layout"
+name = "layout"
+caption = "A laptop with layout.sideVisible = 1: the agent window, the terminal shown in the slot, and the badge counting the two side windows that wait."
 
 [[feature]]
 source = "palette.md"

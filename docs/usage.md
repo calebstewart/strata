@@ -163,20 +163,49 @@ To keep an item out of the box, list it in [`programs.strata.tray.hidden`](confi
 
 ## Layout
 
-Under strata's layout ([`layout.enable`](configuration.md#general), on by default with Hyprland's Lua config), a project's windows are placed by kind:
+strata's layout places a project's windows by what they are, so a new window lands in a place you can predict. It is on by default with Hyprland's Lua config ([`layout.enable`](configuration.md#general)).
 
-- The **agent window** alone fills the screen. Once anything opens beside it, it keeps the main area on the left, 60% of the width by default (`layout.ratio`; `Mod+-` and `Mod+=` change it for the project).
-- **Designs**, **terminals** and **other windows** stack in a column on the right, designs first, then terminals, then the rest. `Mod+Shift+J` and `Mod+Shift+K` reorder it.
+### Where windows go
+
+- The **agent window** alone fills the screen. Once anything opens beside it, it keeps the main area on the left, 60% of the width by default (`layout.ratio`). `Mod+-` and `Mod+=` change that by 5% for the project, until Hyprland restarts.
+- **Designs**, **terminals** and **other windows** share a column on the right, in that order: designs first, then terminals, then the rest. A new window joins the end of its kind's group. `Mod+Shift+J` and `Mod+Shift+K` move the focused window down or up the column, and the column keeps that order.
 - A project with no agent window gives its first window the main area.
-- **Floating windows**, the scratch terminal among them, are not part of it.
+- **Floating windows**, the scratch terminal among them, are not part of the layout. Fullscreen works as usual.
+- Every workspace has its own column, ratio and order, the comms and research spaces included.
 
-`Mod+H` focuses the main area and `Mod+L` the side column. Past either edge they do what Hyprland does, so they still reach the other monitor. `Mod+J` and `Mod+K` move through the side column. `Mod+Shift+H` (or `L`) swaps the focused side window into the main area, and pressing it again puts the agent window back.
+A window's kind comes from its title and app id. The agent window's title starts with `Agents · `. The design viewer's app id is `strata-design`. A terminal has the app id of [`terminal.appId`](configuration.md#terminals). Everything else is another window. To choose a window's kind yourself, give it a `strata-agent`, `strata-design`, `strata-terminal` or `strata-other` tag with a window rule of your own. The tag wins over the rest.
 
-On a small screen, `layout.sideVisible = 1` shows one side window at a time, at full height (`2` shows two, each half the height). The others wait off-screen, and a badge in the top right corner says how many ("+2"). The badge takes no clicks and fades while the pointer is over it. `Mod+J` and `Mod+K` bring the others in, in the column's order: the windows shown slide along the column rather than wrap around it. So does anything that focuses one, such as strata opening a design again. A new window takes the slot, unless the window shown there has focus. A design that opens while you type in a terminal waits, and the badge counts it.
+### Keys
+
+`Mod+H` focuses the main area and `Mod+L` the side column. Past either edge they do what Hyprland does, so they still reach the other monitor. `Mod+J` and `Mod+K` step to the next or previous window in the side column, wrapping from the last to the first. `Mod+Shift+H` (or `L`) swaps the focused side window into the main area, and pressing it again puts the agent window back.
 
 Dragging a border does not resize windows under this layout: Hyprland 0.57 tells a Lua layout nothing about the drag. Use `Mod+-` and `Mod+=`.
 
-With `layout.enable = false`, strata leaves `general.layout` to your Hyprland config, and the window keys focus and move by direction.
+### Fewer side windows at once
+
+By default (`layout.sideVisible = 0`) the side column shows every side window, each an equal share of its height. On a small screen, `layout.sideVisible = 1` shows one side window at a time, at full height, and `2` shows two, each half the height.
+
+The windows shown are always a run of neighbours in the column's order. The rest wait off-screen, at the size they would have if shown:
+
+- **Where they wait.** The windows before the run wait just above the screen, and the windows after it just below, in the column's order, a short gap past the edge. When a spot like that would be on another monitor (one stacked above or below this one), the window waits far below instead. A waiting window keeps running; it is only placed where no screen shows it.
+- **Stepping through.** `Mod+J` and `Mod+K` move focus one window along the column. When the next window waits off-screen, the run slides one slot to bring it in: the windows shown move up or down together, and the next one slides in beside them. The order on screen is always the column's. Past the last window, the run goes back to the start of the column.
+- **Anything that focuses a waiting window** brings it in the same way, such as strata opening a design again, a notification or the palette.
+- **A new window** shows: the run slides to it. But the focused window is never moved off-screen. A design that opens while you type in a terminal waits, and the badge counts it. After a window closes or moves, the run slides so that the focused window stays shown.
+
+The slide is Hyprland's `windowsMove` animation. With a curve that overshoots (Hyprland's default, like many configs, overshoots by 5%), each window slides a little past its place and settles back. To stop that, give `windowsMove` a curve that ends at 1.0.
+
+### The badge
+
+While side windows wait off-screen, a badge in the top right corner of the monitor, under the status line, says how many: "+2". Each monitor has its own badge for the project it shows.
+
+- It counts every tiled window of the workspace that waits wholly above or below the screen, and updates a moment after a window opens, closes or moves.
+- It takes no input at all: clicks, scrolling and focus go to the window beneath it.
+- While the pointer is over it, it fades to almost nothing (15%), so you can read what is beneath it. It comes back when the pointer leaves.
+- It hides while a window on that monitor is fullscreen, and when nothing waits.
+
+### Without the layout
+
+With `layout.enable = false`, strata leaves `general.layout` to your Hyprland config. The window keys then focus and move by direction (`Mod+H/J/K/L`, with `Shift` to move), and `Mod+-` and `Mod+=` are not bound. The layout needs Hyprland's Lua config: with the hyprlang format it is off, and turning it on is an error.
 
 ## Status line and overlay
 
