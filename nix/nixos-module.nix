@@ -52,8 +52,10 @@ let
     exit 1
   '';
 
-  # DesktopNames is what a display manager puts in XDG_CURRENT_DESKTOP: the
-  # value strata sets in the session itself (docs/design.md, Portals).
+  # DesktopNames is what a display manager puts in XDG_CURRENT_DESKTOP.
+  # Hyprland's own value: strata sets its `strata:Hyprland` in the session
+  # itself, with its portal routing (hm/portals.nix), and with that off
+  # Hyprland warns about any other value.
   sessionPackage =
     pkgs.runCommand "strata-session"
       {
@@ -64,7 +66,7 @@ let
           Comment=Hyprland with the strata desktop
           Exec=${strataSession}
           Type=Application
-          DesktopNames=strata;Hyprland
+          DesktopNames=Hyprland
         '';
         passAsFile = [ "desktop" ];
       }

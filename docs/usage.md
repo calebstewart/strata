@@ -19,7 +19,7 @@ If something is missing, look in the logs. `journalctl --user -u strata-core` co
 
 ## Logging in
 
-strata is a Hyprland session, and any way of starting Hyprland starts it. strata also builds the start command itself, `programs.strata.session.command`, linked at `~/.config/strata/session`. It runs Hyprland through `start-hyprland` (Hyprland 0.55 or later), which restarts a crashed compositor in safe mode, and it names the Hyprland your home-manager configuration was written for. From a TTY, run `~/.config/strata/session`.
+strata is a Hyprland session, and any way of starting Hyprland starts it. strata also builds the start command itself, `programs.strata.session.command`, linked at `~/.config/strata/session`. It runs Hyprland through `start-hyprland` (Hyprland 0.53 or later), which restarts a crashed compositor in safe mode, and it names the Hyprland your home-manager configuration was written for. From a TTY, run `~/.config/strata/session`.
 
 **A display manager (NixOS).** Import strata's NixOS module and turn the session on:
 
@@ -34,10 +34,11 @@ The display manager's list gains a `strata` entry, next to nixpkgs' `Hyprland`. 
 - **Which Hyprland runs.** The one in your home-manager configuration, not `programs.hyprland.package`. Keep the two on the same nixpkgs, or set `wayland.windowManager.hyprland.package = null` to run the system's.
 - **UWSM** is not supported: the `strata` entry starts Hyprland through `start-hyprland`, with or without `programs.hyprland.withUWSM`.
 
-**Autologin, started locked.** Set `programs.strata.session.startLocked = true` in home-manager. Hyprland then starts locked and strata's lock screen takes the lock over, so the first thing you see is the lock screen, and an autologin never shows an open desktop. With greetd, in the system configuration (the command is the NixOS module's, which runs your `~/.config/strata/session`):
+**Autologin, started locked.** Set `programs.strata.session.startLocked = true` in home-manager (Hyprland 0.56 or later). Hyprland then starts locked and strata's lock screen takes the lock over, so the first thing you see is the lock screen, and an autologin never shows an open desktop. With greetd, in the system configuration (the command is the NixOS module's, which runs your `~/.config/strata/session`):
 
 ```nix
 imports = [ strata.nixosModules.default ];
+programs.strata.session.enable = true;  # programs.hyprland: portals, graphics
 services.greetd = {
   enable = true;
   settings.initial_session = {
@@ -48,6 +49,8 @@ services.greetd = {
 ```
 
 Without `startLocked`, that autologin lands on the desktop with no password asked. Behind a display manager leave it off, or you type the password twice.
+
+If Hyprland crashes, `start-hyprland` restarts it in safe mode, with Hyprland's recovery config and not yours. If it was locked, it comes back locked: with `startLocked` strata's lock screen takes that lock over again, and without it nothing can, so unlock from a TTY (`loginctl unlock-session`) or restart the session. This is Hyprland's behaviour for every session started through `start-hyprland`.
 
 A setup that starts `~/.wayland-session` can link the command there: `home.file.".wayland-session".source = config.programs.strata.session.command;`.
 

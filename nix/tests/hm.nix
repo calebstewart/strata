@@ -401,14 +401,33 @@ let
     wayland.windowManager.hyprland.systemd.enable = false;
   };
   startLockedEvaluates = evaluatesWith { programs.strata.session.startLocked = true; };
-  # start-hyprland came with Hyprland 0.55: an older package is warned about.
-  oldHyprland = pkgs.emptyDirectory // {
-    version = "0.54.0";
-    override = _: oldHyprland;
+  # start-hyprland came with Hyprland 0.53: an older package is warned about.
+  hyprlandAt =
+    version:
+    let
+      stub = pkgs.emptyDirectory // {
+        inherit version;
+        override = _: stub;
+      };
+    in
+    pkgs.lib.mkForce stub;
+  # --locked-cmd came with Hyprland 0.56: starting locked with an older one
+  # fails evaluation.
+  startLockedOldHyprland = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    wayland.windowManager.hyprland.package = hyprlandAt "0.55.4";
   };
+  # With strata off, the command would still start locked: refused too.
+  startLockedWithoutStrata = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    programs.strata.enable = pkgs.lib.mkForce false;
+  };
+  # The command runs the build home-manager installs (finalPackage). Not
+  # checked with XWayland off, which would compile Hyprland here.
+  sessionHyprland = hm.config.wayland.windowManager.hyprland.finalPackage;
   oldHyprlandWarns = pkgs.lib.any (pkgs.lib.hasInfix "needs start-hyprland") (
     (hm.extendModules {
-      modules = [ { wayland.windowManager.hyprland.package = pkgs.lib.mkForce oldHyprland; } ];
+      modules = [ { wayland.windowManager.hyprland.package = hyprlandAt "0.52.2"; } ];
     }).config.warnings
   );
   hasWatchdogWarning = pkgs.lib.any (pkgs.lib.hasInfix "needs start-hyprland") hm.config.warnings;
@@ -1289,13 +1308,13 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # the home's own compositor as --path, and linked where the system's
   # session entry looks for it.
   test -x ${sessionCommand} || { echo "session.command is not executable"; exit 1; }
-  test -x ${hyprland}/bin/start-hyprland || { echo "Hyprland has no start-hyprland"; exit 1; }
-  grep -qxF -- 'exec ${hyprland}/bin/start-hyprland --path ${hyprland}/bin/Hyprland -- "$@"' ${sessionCommand} \
+  test -x ${sessionHyprland}/bin/start-hyprland || { echo "Hyprland has no start-hyprland"; exit 1; }
+  grep -qxF -- 'exec ${sessionHyprland}/bin/start-hyprland --path ${sessionHyprland}/bin/Hyprland -- "$@"' ${sessionCommand} \
     || { echo "session.command does not run start-hyprland --path"; cat ${sessionCommand}; exit 1; }
   test "$(readlink -f ${files}/.config/strata/session)" = ${sessionCommand} \
     || { echo "~/.config/strata/session is not session.command"; exit 1; }
   ${luaOnly ''
-    grep -qxF -- 'exec ${hyprland}/bin/start-hyprland --path ${hyprland}/bin/Hyprland -- --locked-cmd ${lockCommand} "$@"' ${lockedSessionCommand} \
+    grep -qxF -- 'exec ${sessionHyprland}/bin/start-hyprland --path ${sessionHyprland}/bin/Hyprland -- --locked-cmd ${lockCommand} "$@"' ${lockedSessionCommand} \
       || { echo "startLocked does not pass lock.command as --locked-cmd"; cat ${lockedSessionCommand}; exit 1; }
     grep -qxF -- 'exec start-hyprland -- "$@"' ${nullPackageSessionCommand} \
       || { echo "without a Hyprland package, session.command names one"; cat ${nullPackageSessionCommand}; exit 1; }
@@ -1304,6 +1323,9 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     ''}
     ${pkgs.lib.optionalString (startLockedWithoutAutostart || startLockedWithoutSystemd) ''
       echo "session.startLocked evaluates with nothing to start the lock screen"; exit 1
+    ''}
+    ${pkgs.lib.optionalString (startLockedOldHyprland || startLockedWithoutStrata) ''
+      echo "session.startLocked evaluates with a Hyprland before 0.56, or with strata off"; exit 1
     ''}
     ${pkgs.lib.optionalString (!startLockedEvaluates) ''
       echo "session.startLocked alone does not evaluate"; exit 1

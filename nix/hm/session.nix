@@ -1,12 +1,20 @@
 # The session's start command (#445): `programs.strata.session.command`, and
 # its link at ~/.config/strata/session.
 #
-# Hyprland runs through its watchdog, start-hyprland (0.55 and later), which
+# Hyprland runs through its watchdog, start-hyprland (0.53 and later), which
 # restarts a crashed compositor in safe mode and locked. `--path` is the
 # binary start-hyprland execs, so it names the compositor this configuration
-# was generated for, whatever `Hyprland` is on PATH.
+# was generated for, whatever `Hyprland` is on PATH: home-manager's
+# finalPackage, the build it installs (xwayland.enable applied).
 #
-# Started locked, it is `--locked-cmd`, never `--locked`. Both force the lock
+# Known limit, Hyprland's and not this command's: after a crash the watchdog
+# restarts the compositor in safe mode, which reads Hyprland's recovery
+# config, not the user's, and with a bare `--locked` if it was locked. Without
+# startLocked nothing there lets a lock screen take that lock over
+# (allow_session_lock_restore is in the user's config), so it is unlocked
+# from a TTY. With startLocked, --locked-cmd is passed again and allows it.
+#
+# Started locked, it is `--locked-cmd` (Hyprland 0.56 and later), never `--locked`. Both force the lock
 # at init, but only `--locked-cmd` names the client allowed to take that lock
 # over, and starts it. (strata's misc:allow_session_lock_restore, hm/lock.nix,
 # lifts the same check for the whole session; this keeps the handover
@@ -36,15 +44,17 @@ let
 
   # With `package = null` home-manager leaves Hyprland to the system: its
   # start-hyprland, from PATH, finds its own Hyprland.
+  package = hyprland.finalPackage;
   start =
-    if hyprland.package != null then
-      "${lib.getExe' hyprland.package "start-hyprland"} --path ${lib.getExe' hyprland.package "Hyprland"}"
+    if package != null then
+      "${lib.getExe' package "start-hyprland"} --path ${lib.getExe' package "Hyprland"}"
     else
       "start-hyprland";
-  # start-hyprland came with Hyprland 0.55. A warning, as for the config
+  olderThan = version: package != null && lib.versionOlder (lib.getVersion package) version;
+  # start-hyprland came with Hyprland 0.53. A warning, as for the config
   # format (hm/hyprland.nix): the command is of no use with an older one,
   # but the rest of strata may be.
-  noWatchdog = hyprland.package != null && lib.versionOlder (lib.getVersion hyprland.package) "0.55";
+  noWatchdog = olderThan "0.53";
   locked = lib.optionalString cfg.session.startLocked " --locked-cmd ${cfg.lock.command}";
 in
 {
@@ -57,14 +67,16 @@ in
       ''}";
     }
 
-    (lib.mkIf cfg.enable {
+    {
+      # Not under `cfg.enable`: the command above carries --locked-cmd
+      # whenever startLocked is set, whoever runs it.
       assertions = [
         {
-          assertion = cfg.session.startLocked -> cfg.lock.enable;
+          assertion = cfg.session.startLocked -> (cfg.enable && cfg.lock.enable);
           message = ''
             programs.strata.session.startLocked needs strata's lock screen
-            (programs.strata.lock.enable): without it Hyprland would start
-            locked with nothing to unlock it.
+            (programs.strata.enable and programs.strata.lock.enable): without
+            it Hyprland would start locked with nothing to unlock it.
           '';
         }
         {
@@ -79,15 +91,23 @@ in
             would never come up.
           '';
         }
+        {
+          assertion = cfg.session.startLocked -> !olderThan "0.56";
+          message = ''
+            programs.strata.session.startLocked needs Hyprland 0.56 or later,
+            the first with --locked-cmd: wayland.windowManager.hyprland.package
+            is ${lib.optionalString (package != null) (lib.getVersion package)}.
+          '';
+        }
       ];
-    })
+    }
 
     (lib.mkIf (cfg.enable && cfg.hyprland.enable) {
       warnings = lib.optional noWatchdog ''
         programs.strata: programs.strata.session.command (and
         ~/.config/strata/session, which the `strata` login session runs)
-        needs start-hyprland, which Hyprland ${lib.getVersion hyprland.package} does not have: it
-        came with Hyprland 0.55.
+        needs start-hyprland, which Hyprland ${lib.getVersion package} does not have: it
+        came with Hyprland 0.53.
       '';
 
       home.file.".config/strata/session".source = cfg.session.command;

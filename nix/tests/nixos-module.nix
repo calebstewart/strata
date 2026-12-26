@@ -51,7 +51,7 @@ pkgs.runCommand "strata-nixos-module" { } ''
   entry=${sessionPackage}/share/wayland-sessions/strata.desktop
   grep -qxF 'Exec=${sessionCommand}' "$entry" \
     || { echo "strata.desktop does not run session.command"; cat "$entry"; exit 1; }
-  grep -qxF 'DesktopNames=strata;Hyprland' "$entry" \
+  grep -qxF 'DesktopNames=Hyprland' "$entry" \
     || { echo "strata.desktop lacks DesktopNames"; cat "$entry"; exit 1; }
 
   # With the user's command in place, the session execs it with its

@@ -815,7 +815,8 @@ in
           display manager it asks for the password a second time. Needs
           {option}`programs.strata.lock.enable`, and what starts the lock
           screen at login: {option}`programs.strata.systemd.autostart` and
-          home-manager's Hyprland systemd integration.
+          home-manager's Hyprland systemd integration; and Hyprland 0.56 or
+          later.
         '';
       };
 
@@ -824,9 +825,9 @@ in
         readOnly = true;
         description = ''
           A command that starts the session: Hyprland through its watchdog
-          (`start-hyprland`, Hyprland 0.55 or later), which restarts a
+          (`start-hyprland`, Hyprland 0.53 or later), which restarts a
           crashed compositor in safe mode, with `--path` naming the
-          compositor of `wayland.windowManager.hyprland.package`, the one
+          compositor home-manager installs (`wayland.windowManager.hyprland`), the one
           this configuration was written for. With that package `null`, it
           runs the `start-hyprland` on `PATH`. A single store path;
           arguments given to it go to Hyprland. With strata and its Hyprland
