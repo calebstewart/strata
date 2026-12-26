@@ -1312,17 +1312,88 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # mid-turn. programs.claude-code has no package here, so the SDK finds
   # `claude` itself: no --claude.
   sidecar="$units/strata-sidecar.service"
-  grep -qx 'ExecStart=/nix/store/[^ ]*-strata-sidecar-[^ ]*/bin/strata-sidecar' "$sidecar" \
+  grep -qx "ExecStart=/nix/store/[^ ]*-strata-sidecar-[^ ]*/bin/strata-sidecar --launcher /home/strata/.config/strata/agent-launcher" "$sidecar" \
     || { echo "unexpected strata-sidecar ExecStart:"; cat "$sidecar"; exit 1; }
+  # Each agent's Claude Code runs in a scope of its own, in
+  # strata-agents.slice, with the default limits; an OOM kill inside one
+  # stops neither it nor the sidecar, and the sidecar's stop ends them all.
+  launcher=${files}/.config/strata/agent-launcher
+  for want in \
+    "/bin/systemd-run --user --scope --quiet --collect" \
+    "--slice=strata-agents.slice" \
+    "--property=MemoryMax=50%" \
+    "--property=OOMPolicy=continue" \
+    "--property=BindsTo=strata-sidecar.service" \
+    "--property=After=strata-sidecar.service" \
+    '--unit="strata-agent-$name-$$"' \
+    '-- "''${STRATA_AGENT_CLAUDE:-claude}" "$@"' \
+    "echo 500 > /proc/self/oom_score_adj"; do
+    grep -qF -- "$want" "$launcher" || { echo "the agent launcher lacks $want:"; cat "$launcher"; exit 1; }
+  done
+  if grep -qE 'MemoryHigh|MemorySwapMax' "$launcher"; then
+    echo "the agent launcher sets a limit left unset:"; cat "$launcher"; exit 1
+  fi
+  ${pkgs.bash}/bin/bash -n "$launcher"
+  slice="$units/strata-agents.slice"
+  grep -qx 'MemoryMax=75%' "$slice" && grep -qx 'X-RestartIfChanged=false' "$slice" \
+    || { echo "unexpected strata-agents.slice:"; cat "$slice"; exit 1; }
+  # No strata unit is stopped by the kernel killing one of its processes.
+  for unit in strata-core.service strata-shell.service strata-sidecar.service strata-lock.service strata-lockd.service; do
+    grep -qx 'OOMPolicy=continue' "$units/$unit" || { echo "$unit stops on an OOM kill"; cat "$units/$unit"; exit 1; }
+    grep -qx 'ManagedOOMPreference=avoid' "$units/$unit" || { echo "$unit has no oomd preference"; exit 1; }
+  done
   grep -qx 'X-RestartIfChanged=false' "$sidecar" \
     || { echo "a switch would restart strata-sidecar.service"; cat "$sidecar"; exit 1; }
   grep -qx 'Wants=strata-core.service' "$sidecar" \
     || { echo "strata-sidecar.service does not want strata-core"; exit 1; }
   # strata-core expects the build the unit runs, and restarts a stale one.
   build=$(${pkgs.lib.getExe pkgs.jq} -r .agentHost.build "$core")
-  grep -qx "ExecStart=$build/bin/strata-sidecar" "$sidecar" \
+  grep -q "^ExecStart=$build/bin/strata-sidecar " "$sidecar" \
     || { echo "strata-core expects $build, not the sidecar the unit runs:"; cat "$sidecar"; exit 1; }
   ${luaOnly ''
+    ${
+      let
+        limited =
+          (hm.extendModules {
+            modules = [
+              {
+                programs.strata.agents.host.memory = {
+                  max = "8G";
+                  high = "6G";
+                  swapMax = "0";
+                  total = {
+                    max = "90%";
+                    swapMax = "25%";
+                  };
+                };
+              }
+            ];
+          }).config.home-files;
+        unlimited =
+          (hm.extendModules {
+            modules = [ { programs.strata.agents.host.memory.enable = false; } ];
+          }).config.home-files;
+      in
+      ''
+        # The limits as set.
+        limited_launcher=${limited}/.config/strata/agent-launcher
+        for want in MemoryMax=8G MemoryHigh=6G MemorySwapMax=0; do
+          grep -qF -- "--property=$want" "$limited_launcher" \
+            || { echo "the agent launcher lacks $want:"; cat "$limited_launcher"; exit 1; }
+        done
+        grep -qx 'MemoryMax=90%' ${limited}/.config/systemd/user/strata-agents.slice \
+          && grep -qx 'MemorySwapMax=25%' ${limited}/.config/systemd/user/strata-agents.slice \
+          || { echo "unexpected strata-agents.slice:"; cat ${limited}/.config/systemd/user/strata-agents.slice; exit 1; }
+        # Off: agents in the sidecar's cgroup, as before, which still
+        # survives an OOM kill in it.
+        grep -qx 'ExecStart=/nix/store/[^ ]*-strata-sidecar-[^ ]*/bin/strata-sidecar' ${unlimited}/.config/systemd/user/strata-sidecar.service \
+          || { echo "agents.host.memory.enable = false still uses the launcher"; exit 1; }
+        grep -qx 'OOMPolicy=continue' ${unlimited}/.config/systemd/user/strata-sidecar.service \
+          || { echo "strata-sidecar.service stops on an OOM kill"; exit 1; }
+        [ ! -e ${unlimited}/.config/systemd/user/strata-agents.slice ] && [ ! -e ${unlimited}/.config/strata/agent-launcher ] \
+          || { echo "agents.host.memory.enable = false still writes the slice or the launcher"; exit 1; }
+      ''
+    }
     ${
       let
         sidecarWithClaude =

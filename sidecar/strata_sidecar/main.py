@@ -80,6 +80,14 @@ def main() -> None:
         default=os.environ.get("STRATA_CLAUDE") or None,
         help="the Claude Code executable (default: $STRATA_CLAUDE, else the SDK finds `claude`)",
     )
+    parser.add_argument(
+        "--launcher",
+        default=os.environ.get("STRATA_AGENT_LAUNCHER") or None,
+        help=(
+            "runs each Claude Code in a scope of its own, with the agents' memory limits "
+            "(default: $STRATA_AGENT_LAUNCHER, else none); if it does not work, --claude is run"
+        ),
+    )
     parser.add_argument("--socket", type=Path, help="strata-core's socket (default: as `strata`)")
     parser.add_argument("--verbose", "-v", action="store_true", help="log debug messages")
     parser.add_argument("--version", "-V", action="version", version=f"strata-sidecar {__version__}")
@@ -98,5 +106,9 @@ def main() -> None:
 
     # Imported here so --help and --version work without the SDK.
     from .claude import ClaudeBackend
+    from .scope import choose, find_claude
 
-    asyncio.run(amain(ClaudeBackend(args.claude), path))
+    # Only with a launcher: without one the SDK looks for claude itself.
+    claude = find_claude(args.claude) if args.launcher else args.claude
+    launcher = choose(args.launcher, claude)
+    asyncio.run(amain(ClaudeBackend(claude, launcher), path))

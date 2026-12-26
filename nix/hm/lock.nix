@@ -94,6 +94,10 @@ let
     Service = {
       Restart = "always";
       RestartSec = 1;
+      # Nor may an OOM kill of one of its processes stop it (systemd's
+      # default OOMPolicy). The oomd preference is a hint (hm/agents.nix).
+      OOMPolicy = "continue";
+      ManagedOOMPreference = "avoid";
     };
   };
 in
