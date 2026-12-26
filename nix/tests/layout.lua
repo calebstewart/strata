@@ -183,7 +183,7 @@ do
   check("the slot is full height", b.d1.box.h == laptop.h and b.d1.box.x == b.a.box.w)
   check(
     "a hidden window waits off-screen at the slot's size",
-    b.t1.box.y >= laptop.y + laptop.h + M.HIDDEN_OFFSET and b.t1.box.w == b.d1.box.w and b.t1.box.h == b.d1.box.h,
+    b.t1.box.y >= laptop.y + laptop.h + M.HIDDEN_GAP and b.t1.box.w == b.d1.box.w and b.t1.box.h == b.d1.box.h,
     show(b.t1.box)
   )
 
@@ -282,6 +282,38 @@ do
   -- A new window at the column's end: the run slides down to it.
   check("reveal clamps at the end", M5.reveal({ "p", "q", "r", "s" }, "p", "s", 2) == "r")
   check("reveal keeps a run that holds the key", M5.reveal({ "p", "q", "r", "s" }, "q", "r", 2) == "q")
+
+  -- Hidden windows wait just past the edges, in the column's order, so a
+  -- step slides the column by one slot rather than flying a window in.
+  local five = {
+    { key = "a", kind = "agent" },
+    { key = "p", kind = "design" },
+    { key = "q", kind = "design" },
+    { key = "r", kind = "design" },
+    { key = "s", kind = "design" },
+  }
+  local st6 = { order = {}, seen = {} }
+  M5.arrange(desk, five, st6, 2, "a")
+  st6.order = { "p", "q", "r", "s" }
+  st6.shown = "q"
+  local b6 = boxes(M5.arrange(desk, five, st6, 2, "q"))
+  local slot_h = b6.q.box.h
+  check("q and r shown", not b6.q.hidden and not b6.r.hidden and b6.p.hidden and b6.s.hidden)
+  check("p waits just above the screen", b6.p.box.y == desk.y - M5.HIDDEN_GAP - slot_h, show(b6.p.box))
+  check("s waits just below it", b6.s.box.y == desk.y + desk.h + M5.HIDDEN_GAP, show(b6.s.box))
+  check("hidden windows keep the column's x and the slot's size", b6.p.box.x == b6.q.box.x and b6.s.box.h == slot_h)
+  -- A monitor below this one: the spot below is on it, so s waits far away.
+  local below = { { x = desk.x, y = desk.y + desk.h, w = desk.w, h = desk.h } }
+  b6 = boxes(M5.arrange(desk, five, st6, 2, "q", below))
+  check("a hidden window never lands on another monitor", b6.s.box.y >= desk.y + desk.h + M5.HIDDEN_OFFSET, show(b6.s.box))
+  check("the spot above is still used", b6.p.box.y == desk.y - M5.HIDDEN_GAP - slot_h, show(b6.p.box))
+  -- The other monitors, from hl.get_monitors(): this one (scaled) left out.
+  local others = M5.elsewhere(desk, {
+    { x = desk.x, y = desk.y, width = desk.w * 1.5, height = desk.h * 1.5, scale = 1.5 },
+    { x = desk.x + desk.w, y = desk.y, width = 3840, height = 2160, scale = 1.5 },
+    { name = "broken" },
+  })
+  check("the other monitors, without this one", #others == 1 and others[1].x == desk.x + desk.w and others[1].w == 3840, show(others))
 end
 
 ------------------------------------------------------------------------
@@ -323,7 +355,10 @@ do
   provider.recalculate(ctx())
   check("recalculate places every window", placed["0xa"] and placed["0xt"] and placed["0xd"])
   check("the agent window at 60%", placed["0xa"].w == 600, show(placed["0xa"]))
-  check("the newest side window in the slot", placed["0xd"].y == 0 and placed["0xt"].y > 800)
+  local function off(box)
+    return box.y + box.h <= 0 or box.y >= 800
+  end
+  check("the newest side window in the slot", placed["0xd"].y == 0 and off(placed["0xt"]))
 
   check("ratio +0.05", provider.layout_msg(ctx(), "ratio +0.05") == true)
   provider.recalculate(ctx())
@@ -349,7 +384,7 @@ do
   provider.layout_msg(ctx(), "focus down")
   provider.recalculate(ctx())
   check("focus down: the next side window", same(hl.dispatched, { { focus = "address:0xt" } }), show(hl.dispatched))
-  check("and it is brought into the slot", placed["0xt"].y == 0 and placed["0xd"].y > 800)
+  check("and it is brought into the slot", placed["0xt"].y == 0 and off(placed["0xd"]))
 
   hl.active = windows[2]
   hl.dispatched = {}
@@ -392,7 +427,7 @@ do
 
   -- A hidden window focused from elsewhere is brought in.
   provider.recalculate(ctx())
-  local hidden_key = placed["0xt"].y > 800 and "0xt" or "0xd"
+  local hidden_key = off(placed["0xt"]) and "0xt" or "0xd"
   local hidden_window = hidden_key == "0xt" and windows[2] or windows[3]
   hl.dispatched = {}
   hl.active = hidden_window

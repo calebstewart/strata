@@ -4,14 +4,12 @@
 // badge.
 .pragma library
 
-// How far below its monitor a hidden side window waits: nix/hm/layout.lua
-// puts it HIDDEN_OFFSET (100000) below the area; anything this far down is
-// one of those, never a window on a monitor stacked under this one.
-const HIDDEN_BELOW = 50000;
-
 // `clients`: Hyprland's client objects (`hyprctl -j clients`, a toplevel's
 // lastIpcObject), `monitor` {y, height} and the workspace name it shows.
-// Counts the tiled, mapped windows on that workspace placed far below it.
+// Counts the tiled, mapped windows on that workspace placed wholly above or
+// below it: where nix/hm/layout.lua keeps the side windows it hides, just
+// past the screen's edges (or far below). A tiled window of the workspace
+// is otherwise always on its monitor.
 function hiddenCount(clients, monitor, workspace) {
     if (!clients || !monitor || !workspace)
         return 0;
@@ -22,7 +20,9 @@ function hiddenCount(clients, monitor, workspace) {
         if ((c.workspace?.name ?? "") !== workspace)
             continue;
         const y = c.at?.[1];
-        if (typeof y === "number" && y >= monitor.y + monitor.height + HIDDEN_BELOW)
+        const h = c.size?.[1];
+        const above = typeof h === "number" && h > 0 && y + h <= monitor.y;
+        if (typeof y === "number" && (y >= monitor.y + monitor.height || above))
             n++;
     }
     return n;

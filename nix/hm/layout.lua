@@ -26,9 +26,15 @@
 --     on top, and `alter_zorder` does not change that (it is for floating
 --     windows). A design maps without taking focus, so it could not be
 --     shown by stacking: a hidden side window is placed off-screen instead,
---     below the monitor at the slot's size (so showing it does not resize
---     it), and focusing one from anywhere (a notification, a dispatch)
---     brings it in.
+--     at the slot's size (so showing it does not resize it), and focusing
+--     one from anywhere (a notification, a dispatch) brings it in.
+--   - A window placed somewhere new slides there with the `windowsMove`
+--     animation, from wherever it was: one parked far away flies in from
+--     there, overshooting by the curve's overshoot of that whole distance.
+--     So hidden windows wait just past the screen's top and bottom edges,
+--     in the column's order, and stepping through the column slides it by
+--     one slot. Only where that would put a window on another monitor
+--     (stacked above or below) does it wait far away instead.
 --   - A window rule matching the agent window's title (`^Agents · `) does
 --     not tag it, so kinds are matched here, by class and title, and a
 --     `strata-<kind>` tag (from a rule of the user's own) wins over both.
@@ -159,9 +165,17 @@ local function side_order(st, side)
   return order
 end
 
--- How far below the area a hidden side window waits: off every monitor
--- (they are side by side, rarely stacked this far).
+-- How far below the area a hidden side window waits when the spot beside
+-- the screen is on another monitor: off every monitor.
 M.HIDDEN_OFFSET = 100000
+
+-- The gap between the screen's edge and the nearest hidden window, so no
+-- edge of it shows past a bar or a reserved strip of the monitor.
+M.HIDDEN_GAP = 200
+
+local function overlaps(a, b)
+  return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h
+end
 
 -- The first of the `visible` side windows to show so that `key` is among
 -- them, moving the run shown from `first` (a key, or nil) as little as it
@@ -187,9 +201,10 @@ end
 
 -- Pure: the boxes for `items` ({key, kind}, in Hyprland's list order) in
 -- `area`, with the workspace's state `st`, `visible` side windows shown
--- (0: all) and `active` the focused window's key (or nil). Returns a list
--- of {key, box, hidden}, the main window first.
-function M.arrange(area, items, st, visible, active)
+-- (0: all), `active` the focused window's key (or nil) and `elsewhere` the
+-- other monitors' boxes (or nil), which no hidden window may land on.
+-- Returns a list of {key, box, hidden}, the main window first.
+function M.arrange(area, items, st, visible, active, elsewhere)
   visible = visible or side_visible
   if #items == 0 then
     st.last = nil
@@ -284,16 +299,28 @@ function M.arrange(area, items, st, visible, active)
       visible_keys[key] = slots[i]
       shown[#shown + 1] = key
     end
-    for _, key in ipairs(order) do
+    -- The hidden ones wait in the column's order just past the edges: those
+    -- before the run above the screen, those after it below.
+    local from = index_of(order, first)
+    local s1 = slots[1]
+    for i, key in ipairs(order) do
       if visible_keys[key] then
         out[#out + 1] = { key = key, box = visible_keys[key], hidden = false }
       else
-        local s1 = slots[1]
-        out[#out + 1] = {
-          key = key,
-          box = { x = s1.x, y = area.y + area.h + M.HIDDEN_OFFSET, w = s1.w, h = s1.h },
-          hidden = true,
-        }
+        local y
+        if i < from then
+          y = area.y - M.HIDDEN_GAP - (from - i) * s1.h
+        else
+          y = area.y + area.h + M.HIDDEN_GAP + (i - from - visible) * s1.h
+        end
+        local box = { x = s1.x, y = y, w = s1.w, h = s1.h }
+        for _, m in ipairs(elsewhere or {}) do
+          if overlaps(box, m) then
+            box.y = area.y + area.h + M.HIDDEN_OFFSET
+            break
+          end
+        end
+        out[#out + 1] = { key = key, box = box, hidden = true }
       end
     end
   end
@@ -442,10 +469,32 @@ local function targets_of(ctx)
   return items, targets, ws or ""
 end
 
+-- The boxes of the monitors other than the one `area` is on, in layout
+-- coordinates. A monitor's width and height are its mode's pixels: kept as
+-- they are, which is never smaller than its box in layout coordinates
+-- (scale >= 1), so a spot that might be on it counts as on it.
+function M.elsewhere(area, monitors)
+  local out = {}
+  local cx, cy = area.x + area.w / 2, area.y + area.h / 2
+  for _, m in ipairs(monitors or {}) do
+    local x, y, w, h = tonumber(m.x), tonumber(m.y), tonumber(m.width), tonumber(m.height)
+    if x and y and w and h then
+      local scale = tonumber(m.scale) or 1
+      local own = cx >= x and cx < x + w / scale and cy >= y and cy < y + h / scale
+      if not own then
+        out[#out + 1] = { x = x, y = y, w = w, h = h }
+      end
+    end
+  end
+  return out
+end
+
 function M.recalculate(ctx)
   local items, targets, ws = targets_of(ctx)
   local active = hl.get_active_window and window_key(hl.get_active_window()) or nil
-  for _, p in ipairs(M.arrange(ctx.area, items, workspace_state(ws), side_visible, active)) do
+  local monitors = hl.get_monitors and hl.get_monitors() or {}
+  local elsewhere = M.elsewhere(ctx.area, monitors)
+  for _, p in ipairs(M.arrange(ctx.area, items, workspace_state(ws), side_visible, active, elsewhere)) do
     targets[p.key]:place(p.box)
   end
 end
