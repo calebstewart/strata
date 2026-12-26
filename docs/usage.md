@@ -429,6 +429,12 @@ strata notifications rule [<app> --mute | --no-toasts | --silent | --clear]
 strata notifications end-sharing
 ```
 
+### Firmware updates
+
+When fwupd has a firmware update ("Framework System Firmware 0.0.3.8"), strata sends one low-urgency notification for it. It goes straight to the notification centre, already read, and never toasts. strata looks after fwupd's own metadata refresh (`fwupd-refresh.timer`), two minutes after login, and once a day. Each release is announced once, also across restarts. A newer release for the same device replaces a notice you have not dealt with yet. The notice names the version installed and any security issues the release fixes.
+
+**Update** (or clicking the notice) opens your terminal running `fwupdmgr update`, then your shell, so what it said stays on screen. fwupdmgr asks which device to update and whether to reboot. If fwupd wants a password (not for a signed release from the LVFS), strata's [authentication prompt](#authentication-required) asks. fwupd refuses some updates on battery or below a charge level, and says so in the terminal. strata checks nothing itself. To be told only about security fixes, see the [options](configuration.md#firmware-updates).
+
 ### Sounds
 
 A notification that toasts plays a sound from your freedesktop sound themes: `message-new-instant` for normal ones, `message-attention` for an agent that needs you (`message` in themes without it), `dialog-warning` for critical ones. The themes are Ocean, then Yaru for what Ocean lacks, then sound-theme-freedesktop; the module brings all three. Other apps that play theme sounds (GTK 3 and KDE apps) follow the same order. The [options](configuration.md#sounds) choose the [themes](configuration.md#the-sound-theme) and the sounds.

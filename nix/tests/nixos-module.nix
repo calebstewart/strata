@@ -12,7 +12,9 @@
 # before the graphical session; without it the module adds neither, and
 # with gnome-keyring forced off the configuration is refused. The session (#445) is off by default; on, it
 # turns programs.hyprland on and adds a `strata` session whose command execs
-# the user's ~/.config/strata/session and fails without it.
+# the user's ~/.config/strata/session and fails without it. fwupd (#437)
+# is on by default, with its refresh timer; firmware.enable = false
+# leaves it off, and a host's own `services.fwupd.enable = false` wins.
 {
   pkgs,
   nixpkgs,
@@ -40,9 +42,15 @@ let
     }).config;
   limited = eval { chargeLimit = 85; };
   plain = eval { };
-  noPolkit = eval { polkit.enable = false; };
+  # fwupd's own module turns polkit on, so firmware goes too.
+  noPolkit = eval {
+    polkit.enable = false;
+    firmware.enable = false;
+  };
   noPortals = eval { portals.enable = false; };
   noOzone = eval { ozoneWayland.enable = false; };
+  noFirmware = eval { firmware.enable = false; };
+  fwupdOff = evalWith { } { services.fwupd.enable = false; };
   keyring = eval { gnomeKeyring.enable = true; };
   keyringSecrets = keyring.systemd.user.services.gnome-keyring-secrets;
   keyringForcedOff = evalWith { gnomeKeyring.enable = true; } {
@@ -76,6 +84,10 @@ assert pkgs.lib.all (a: a.assertion) plain.assertions;
 assert !noPortals.xdg.portal.enable;
 assert plain.environment.sessionVariables.NIXOS_OZONE_WL == "1";
 assert !(noOzone.environment.sessionVariables ? NIXOS_OZONE_WL);
+assert plain.services.fwupd.enable;
+assert plain.systemd.timers.fwupd-refresh.wantedBy == [ "timers.target" ];
+assert !noFirmware.services.fwupd.enable;
+assert !fwupdOff.services.fwupd.enable;
 assert keyring.services.gnome.gnome-keyring.enable;
 assert
   keyringSecrets.serviceConfig.ExecStart

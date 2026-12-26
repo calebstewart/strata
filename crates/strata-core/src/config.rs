@@ -56,6 +56,7 @@ pub struct Config {
     pub capture: CaptureConfig,
     pub polkit: PolkitConfig,
     pub bluetooth: BluetoothConfig,
+    pub firmware: FirmwareConfig,
     pub secrets: SecretsConfig,
     pub projects: ProjectsConfig,
     pub tiles: TilesConfig,
@@ -102,6 +103,7 @@ impl Default for Config {
             capture: CaptureConfig::default(),
             polkit: PolkitConfig::default(),
             bluetooth: BluetoothConfig::default(),
+            firmware: FirmwareConfig::default(),
             secrets: SecretsConfig::default(),
             projects: ProjectsConfig::default(),
             tiles: TilesConfig::default(),
@@ -588,6 +590,34 @@ pub struct BluetoothConfig {
     /// `programs.strata.bluetooth.enable` is on by default), so a
     /// strata-core run by hand does not take the agent from another.
     pub enable: bool,
+}
+
+/// Firmware update notices (crate::firmware, #437), from fwupd.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct FirmwareConfig {
+    /// Ask fwupd for updates and announce each new release. Off without
+    /// the home-manager module (whose `programs.strata.firmware.enable` is
+    /// on by default).
+    pub enable: bool,
+    /// Announce only releases fwupd lists security issues for (CVEs or
+    /// vendor advisories). Off: every release, as most BIOS releases name
+    /// none.
+    pub security_only: bool,
+    /// The `fwupdmgr` a notice's Update runs in a terminal. A bare name is
+    /// looked up on the terminal's `PATH`: the system's, so it matches the
+    /// daemon.
+    pub fwupdmgr: String,
+}
+
+impl Default for FirmwareConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            security_only: false,
+            fwupdmgr: "fwupdmgr".into(),
+        }
+    }
 }
 
 /// NetworkManager's secret agent (crate::secrets, #432).
