@@ -30,7 +30,7 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.stop = asyncio.Event()
         self.runner = asyncio.create_task(run(self.host, self.path, self.stop))
         self.assertEqual(
-            await self.core.next(), ("agent.host.attach", {"sessions": [], "features": ["attachments", "hold"]})
+            await self.core.next(), ("agent.host.attach", {"sessions": [], "features": ["attachments", "hold", "move"]})
         )
 
     async def asyncTearDown(self) -> None:
@@ -206,7 +206,7 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
             await self.core.next(),
             (
                 "agent.host.attach",
-                {"sessions": [], "features": ["attachments", "hold"], "build": "/nix/store/abc-strata-sidecar-0.1.0"},
+                {"sessions": [], "features": ["attachments", "hold", "move"], "build": "/nix/store/abc-strata-sidecar-0.1.0"},
             ),
         )
 
@@ -518,6 +518,92 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(hosted.queued), ["u1", "u2", "u3", "u4"])
         self.assertEqual(hosted.queued["u3"]["prompt"], "u3")
         self.assertTrue(hosted.queued["u3"]["held"])
+
+    async def test_a_queued_prompt_is_moved(self) -> None:
+        session, hosted = await self.queue_three()
+        # u4 up one: u3 and u4 are withdrawn, newest first, and sent again
+        # as u4, u3; u2 stays where it is, untouched.
+        sent = len(session.prompts)
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": "u4", "to": 1})
+        result = reply["result"]
+        self.assertEqual(result["moved"], True)
+        self.assertEqual(result["order"], ["u2", "u4", "u3"])
+        self.assertEqual(session.cancelled, ["u4", "u3"])
+        self.assertEqual([r["old"] for r in result["renamed"]], ["u4", "u3"])
+        new = [r["new"] for r in result["renamed"]]
+        self.assertEqual(session.prompts[sent:], ["u4", "u3"])
+        self.assertEqual(session.uuids[sent:], new)
+        self.assertEqual(list(hosted.queued), ["u1", "u2", *new])
+        self.assertEqual(result["uuids"], [])
+        # The newest to the top (past the end is the last, and the first
+        # is 0): u2 goes behind it, its notes with it.
+        u4 = new[0]
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": "u2", "to": 9})
+        result = reply["result"]
+        self.assertEqual(result["order"], [u4, new[1], "u2"])
+        self.assertEqual(session.prompts[-3:], ["u4", "u3", "and this\n\n<design-notes/>"])
+        # In place: nothing is withdrawn.
+        asked = len(session.cancelled)
+        first = next(iter(hosted.queued.values()), None)
+        last = list(hosted.queued)[-1]
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": last, "to": 2})
+        self.assertEqual((reply["result"]["moved"], reply["result"]["renamed"]), (True, []))
+        self.assertEqual(len(session.cancelled), asked)
+        self.assertTrue(first["taken"])
+        # Taken, or unknown: not moved. A bad place is refused.
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": "u1", "to": 0})
+        self.assertEqual(reply["result"], {"moved": False, "renamed": [], "uuids": []})
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": last, "to": -1})
+        self.assertEqual(reply["error"]["code"], INVALID_PARAMS)
+
+    async def test_a_move_past_a_prompt_taken_meanwhile_is_not_made(self) -> None:
+        session, hosted = await self.queue_three()
+        # Claude Code took u2 while the withdrawals were on their way.
+        session.refuses = {"u2"}
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": "u4", "to": 0})
+        result = reply["result"]
+        self.assertEqual(result["moved"], False)
+        self.assertEqual(session.cancelled, ["u4", "u3", "u2"])
+        # u3 and u4 were out of the queue: sent again, in their old order.
+        self.assertEqual([r["old"] for r in result["renamed"]], ["u3", "u4"])
+        self.assertEqual(session.prompts[-2:], ["u3", "u4"])
+        self.assertEqual(list(hosted.queued)[:3], ["u1", "u2", result["renamed"][0]["new"]])
+        self.assertFalse(any(e.get("held") for e in hosted.queued.values()))
+
+    async def test_a_held_prompt_is_moved_without_sending(self) -> None:
+        session, hosted = await self.queue_three()
+        await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u3"})
+        sent, asked = len(session.prompts), len(session.cancelled)
+        # Among the held: only reordered.
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": "u4", "to": 1})
+        self.assertEqual(reply["result"]["order"], ["u2", "u4", "u3"])
+        self.assertEqual((len(session.prompts), len(session.cancelled)), (sent, asked))
+        self.assertEqual(reply["result"]["uuids"], ["u4", "u3"])
+        # Over the line: u2 is withdrawn and held behind them, so the held
+        # ones stay the tail.
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": "u2", "to": 2})
+        self.assertEqual(reply["result"]["order"], ["u4", "u3", "u2"])
+        self.assertEqual(session.cancelled[asked:], ["u2"])
+        self.assertEqual(reply["result"]["uuids"], ["u4", "u3", "u2"])
+        self.assertEqual(len(session.prompts), sent)
+        # Released, they go in the new order.
+        reply = await self.core.call("agent.host.release", {"session": "s1", "uuid": "u4"})
+        self.assertEqual([r["old"] for r in reply["result"]["renamed"]], ["u4", "u3", "u2"])
+        self.assertEqual(session.prompts[sent:], ["u4", "u3", "and this\n\n<design-notes/>"])
+
+    async def test_a_move_short_of_the_held_ones_sends_them_again(self) -> None:
+        session, hosted = await self.queue_three()
+        await self.core.call("agent.host.hold", {"session": "s1", "uuid": "u4"})
+        sent, asked = len(session.prompts), len(session.cancelled)
+        reply = await self.core.call("agent.host.move", {"session": "s1", "uuid": "u3", "to": 0})
+        result = reply["result"]
+        self.assertEqual(result["order"], ["u3", "u2", "u4"])
+        # u2 and u3 go again, ahead of u4, which stays held.
+        self.assertEqual(session.cancelled[asked:], ["u3", "u2"])
+        self.assertEqual(session.prompts[sent:], ["u3", "and this\n\n<design-notes/>"])
+        self.assertEqual([r["old"] for r in result["renamed"]], ["u3", "u2"])
+        self.assertEqual(result["uuids"], ["u4"])
+        self.assertEqual(list(hosted.queued)[-1], "u4")
 
     async def test_a_held_message_is_delivered(self) -> None:
         await self.spawn(prompt=None)

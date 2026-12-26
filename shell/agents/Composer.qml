@@ -56,7 +56,8 @@
 // with × to withdraw it (`cancelQueued`) and Edit (`editQueued`) until the
 // agent takes it. Up in an empty box edits the newest; Ctrl+Up goes into
 // the list. The edit's draft, and its save and keep, are the window's
-// (`queuedEdit`, `queuedDraft`, `saveQueued`, `keepQueued`).
+// (`queuedEdit`, `queuedDraft`, `saveQueued`, `keepQueued`), and moved in
+// the queue (`moveQueued`, #389).
 //
 // Attachments (#235): what goes with the next prompt shows as chips
 // (AttachmentChips) between the queued replies and the box, each with × to
@@ -155,6 +156,8 @@ FocusScope {
     signal saveQueued(string uuid, string text)
     signal keepQueued(string uuid)
     signal queuedDraft(string text)
+    // Alt+Up/Down or a drag on one: its new place, oldest 0 (#389).
+    signal moveQueued(string uuid, int to)
     // `picking`: a list beside the box (the + new tab's closed sessions)
     // takes Up/Down (`pick`, -1 or 1) and Delete (`pickDelete`) while the
     // box is empty.
@@ -859,6 +862,7 @@ FocusScope {
         onSave: (uuid, text) => root.saveQueued(uuid, text)
         onKeep: uuid => root.keepQueued(uuid)
         onDraft: text => root.queuedDraft(text)
+        onMoveTo: (uuid, to) => root.moveQueued(uuid, to)
         onLeave: edit.forceActiveFocus()
     }
 

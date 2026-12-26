@@ -196,6 +196,14 @@ struct ReleasePromptParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MovePromptParams {
+    id: String,
+    uuid: String,
+    to: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CancelPromptParams {
     id: String,
     uuid: String,
@@ -510,6 +518,11 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
             s.release_prompt(&p.id, &p.uuid, p.text).await?;
             Ok::<_, RpcError>(json!({}))
         }
+    });
+    let s = service.clone();
+    registry.register("agent.prompt.move", move |p: MovePromptParams| {
+        let s = s.clone();
+        async move { s.move_prompt(&p.id, &p.uuid, p.to).await }
     });
     let s = service.clone();
     registry.register("agent.held.deliver", move |p: HeldParams| {

@@ -47,6 +47,16 @@ Rectangle {
     SignalSpy { id: queuedSaves; target: c; signalName: "saveQueued" }
     SignalSpy { id: queuedKeeps; target: c; signalName: "keepQueued" }
     SignalSpy { id: queuedDrafts; target: c; signalName: "queuedDraft" }
+    SignalSpy { id: queuedMoves; target: c; signalName: "moveQueued" }
+    // As the window does: a move it starts is on its way (queuedSaving).
+    property bool moveStarts: true
+    Connections {
+        target: c
+        function onMoveQueued() {
+            if (moveStarts)
+                c.queuedSaving = true;
+        }
+    }
 
     function find(item, test) {
         for (const child of item.children) {
@@ -820,6 +830,98 @@ Rectangle {
             verify(q.activeFocus);
             c.queued = [];
             tryVerify(() => layers()[2].activeFocus);
+        }
+
+        function test_a_queued_reply_is_moved_with_alt_or_a_drag() {
+            c.text = "";
+            c.forceActiveFocus();
+            queuedMoves.clear();
+            const three = [
+                {uuid: "a", text: "one", truncated: false, midTurn: true, taken: false},
+                {uuid: "b", text: "two", truncated: false, midTurn: true, taken: false},
+                {uuid: "c", text: "three", truncated: false, midTurn: true, taken: false}
+            ];
+            c.queued = three;
+            const q = queue();
+            tryVerify(() => q.visible && q.height > 0);
+            const order = () => q.ordered.map(p => p.uuid).join("");
+            // Alt+Up twice on the newest: shown first at once, focus with
+            // it, and sent as one move a moment later.
+            keyClick(Qt.Key_Up, Qt.ControlModifier);
+            compare(q.current, 2);
+            keyClick(Qt.Key_Up, Qt.AltModifier);
+            keyClick(Qt.Key_Up, Qt.AltModifier);
+            compare(order(), "cab");
+            compare(q.current, 0);
+            compare(queuedMoves.count, 0);
+            tryVerify(() => queuedMoves.count === 1);
+            compare(queuedMoves.signalArguments[0][0], "c");
+            compare(queuedMoves.signalArguments[0][1], 0);
+            // Nothing more while it is on its way; done, shown as the
+            // queue is (here, unchanged: the move failed).
+            verify(c.queuedSaving);
+            keyClick(Qt.Key_Down, Qt.AltModifier);
+            wait(400);
+            compare(queuedMoves.count, 1);
+            c.queuedSaving = false;
+            compare(order(), "abc");
+            // Up and back: no move.
+            q.current = 1;
+            keyClick(Qt.Key_Up, Qt.AltModifier);
+            keyClick(Qt.Key_Down, Qt.AltModifier);
+            wait(400);
+            compare(queuedMoves.count, 1);
+            compare(order(), "abc");
+            // Focus moving on sends the move waiting at once, alone.
+            keyClick(Qt.Key_Up, Qt.AltModifier);
+            keyClick(Qt.Key_Down);
+            compare(queuedMoves.count, 2);
+            compare(queuedMoves.signalArguments[1][0], "b");
+            compare(queuedMoves.signalArguments[1][1], 0);
+            c.queuedSaving = false;
+            // One the window does not start (another call on its way) is
+            // forgotten: the next goes.
+            moveStarts = false;
+            keyClick(Qt.Key_Up, Qt.AltModifier);
+            tryVerify(() => queuedMoves.count === 3);
+            compare(order(), "abc");
+            moveStarts = true;
+            keyClick(Qt.Key_Escape);
+
+            // A drag of the oldest below the newest: sent at once.
+            let row = find(q, x => x.uuid === "a" && x.moving !== undefined);
+            const x = row.width - 20, y = row.height / 2;
+            mousePress(row, x, y);
+            for (let dy = 10; dy <= 3 * row.height; dy += 10)
+                mouseMove(row, x, y + dy);
+            verify(row.moving);
+            mouseRelease(row, x, y + 3 * row.height);
+            compare(queuedMoves.count, 4);
+            compare(queuedMoves.signalArguments[3][0], "a");
+            compare(queuedMoves.signalArguments[3][1], 2);
+            compare(order(), "bca");
+            // Done: the queue as published, in its new order.
+            c.queued = [three[1], three[2], three[0]];
+            c.queuedSaving = false;
+            compare(order(), "bca");
+            verify(!row.moving);
+            // The agent takes the one being dragged: the drag ends.
+            row = find(q, x => x.uuid === "b" && x.moving !== undefined);
+            mousePress(row, x, y);
+            for (let dy = 10; dy <= row.height; dy += 10)
+                mouseMove(row, x, y + dy);
+            verify(q.dragging === "b");
+            c.queued = [three[2], three[0]];
+            compare(q.dragging, "");
+            mouseRelease(q, 1, 1);
+            compare(queuedMoves.count, 4);
+            // Not while an editor is open.
+            c.queuedEdit = {uuid: "c", text: "three"};
+            keyClick(Qt.Key_Up, Qt.AltModifier);
+            wait(400);
+            compare(queuedMoves.count, 4);
+            c.queuedEdit = null;
+            c.queued = [];
         }
 
         function test_more_than_three_queued_open_as_a_list() {

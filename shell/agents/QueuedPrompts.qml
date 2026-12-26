@@ -27,6 +27,13 @@
 // move (Down from the newest goes back to the box), E or Enter edits,
 // Delete withdraws, Space opens a long one, Esc goes back to the box.
 //
+// Alt+Up and Alt+Down move the focused reply up or down the queue (#389),
+// and so does dragging it to its place. Claude Code cannot reorder its
+// queue, so the host sends the replies it passes again in the new order
+// (agent.prompt.move). The row shows at its new place at once, dimmed
+// until the move is done; quick presses go as one move, a moment after
+// the last. Not while an editor is open, or a call is on its way.
+//
 // The text is the user's own, through strata-core: plain text only, never
 // markup, and the editor is a plain TextEdit. Cut at two lines until it is
 // opened, when its attachments (#235) show as chips too; closed, they are
@@ -57,6 +64,8 @@ FocusScope {
     signal keep(string uuid)
     // The editor's text changed.
     signal draft(string text)
+    // Alt+Up/Down or a drag: the reply's new place in the queue, oldest 0.
+    signal moveTo(string uuid, int to)
     // Focus goes back to the reply box.
     signal leave
 
@@ -65,15 +74,101 @@ FocusScope {
     readonly property int maxShown: 3
     readonly property int maxOpen: 6
     property bool open: false
-    readonly property var shown: open ? prompts : prompts.slice(-maxShown)
-    readonly property int hidden: prompts.length - shown.length
+    readonly property var shown: open ? ordered : ordered.slice(-maxShown)
+    readonly property int hidden: ordered.length - shown.length
     readonly property bool anyHeld: prompts.some(p => p.held === true)
 
     // The rows opened to their whole text, by uuid.
     property var expanded: ({})
-    // The row keyboard focus is on (an index into `prompts`); -1 for none.
+    // The row keyboard focus is on (an index into `ordered`); -1 for none.
     property int current: -1
     readonly property bool focused: activeFocus && editing === ""
+
+    // A move not done yet, {uuid, to, sent}: shown at once, sent
+    // (`moveTo`) a moment after the last Alt+Up/Down, at once for a drop,
+    // and forgotten once the call is done (`saving` again false) or the
+    // reply has gone.
+    property var pending: null
+    readonly property bool canMove: editing === "" && !saving
+    // `prompts` with the pending move made: what the list shows.
+    readonly property var ordered: {
+        const p = pending;
+        const from = p ? prompts.findIndex(q => q.uuid === p.uuid) : -1;
+        if (from < 0)
+            return prompts;
+        const rest = prompts.filter(q => q.uuid !== p.uuid);
+        rest.splice(Math.min(p.to, rest.length), 0, prompts[from]);
+        return rest;
+    }
+    onSavingChanged: {
+        if (!saving && pending && pending.sent)
+            pending = null;
+    }
+
+    Timer {
+        id: moveTimer
+
+        interval: 250
+        onTriggered: root.sendMove()
+    }
+
+    function sendMove() {
+        const p = pending;
+        if (!p || p.sent)
+            return;
+        const from = prompts.findIndex(q => q.uuid === p.uuid);
+        if (from < 0 || from === p.to || !canMove) {
+            pending = null;
+            return;
+        }
+        pending = {
+            uuid: p.uuid,
+            to: p.to,
+            sent: true
+        };
+        moveTo(p.uuid, p.to);
+        // The window did not start it (another call was on its way):
+        // nothing comes back to wait for.
+        if (!saving)
+            pending = null;
+    }
+
+    // The reply `uuid` to place `to` (clamped); `now` for a drop.
+    function place(uuid, to, now) {
+        if (pending && !pending.sent && pending.uuid !== uuid) {
+            // Another reply's move waits: it goes first, alone.
+            moveTimer.stop();
+            sendMove();
+        }
+        if (!canMove || (pending && pending.sent))
+            return;
+        const from = prompts.findIndex(q => q.uuid === uuid);
+        if (from < 0)
+            return;
+        to = Math.max(0, Math.min(to, prompts.length - 1));
+        pending = from === to ? null : {
+            uuid: uuid,
+            to: to,
+            sent: false
+        };
+        if (current >= 0)
+            current = to;
+        if (to < prompts.length - shown.length)
+            open = true;
+        if (now) {
+            moveTimer.stop();
+            sendMove();
+        } else {
+            moveTimer.restart();
+        }
+    }
+
+    // Alt+Up (-1) or Alt+Down (1) on the focused reply.
+    function nudge(delta) {
+        const q = current >= 0 && current < ordered.length ? ordered[current] : null;
+        if (q)
+            place(q.uuid, current + delta, false);
+    }
 
     implicitHeight: header.height + Theme.spaceXs + list.height
 
@@ -93,6 +188,13 @@ FocusScope {
     readonly property real reserve: actionsWidth.advanceWidth + 8 * Theme.spaceXs + Theme.spaceS
 
     onPromptsChanged: {
+        if (pending && !prompts.some(q => q.uuid === pending.uuid))
+            pending = null;
+        // Its row is gone with it, and its release with that.
+        if (dragging !== "" && !prompts.some(q => q.uuid === dragging)) {
+            dragging = "";
+            dropAt = -1;
+        }
         if (prompts.length <= maxShown)
             open = false;
         if (current >= prompts.length)
@@ -167,18 +269,24 @@ FocusScope {
     }
 
     function move(delta) {
+        // Focus leaves the reply being moved: its move goes now.
+        if (pending && !pending.sent) {
+            moveTimer.stop();
+            sendMove();
+        }
         const next = current + delta;
-        if (next >= prompts.length) {
+        if (next >= ordered.length) {
             leave();
             return;
         }
         current = Math.max(0, next);
-        if (current < prompts.length - shown.length)
+        if (current < ordered.length - shown.length)
             open = true;
     }
 
     Keys.onPressed: event => {
-        const q = current >= 0 && current < prompts.length ? prompts[current] : null;
+        const q = current >= 0 && current < ordered.length ? ordered[current] : null;
+        const alt = (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === Qt.AltModifier;
         const plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
         // What the editor does not take (Up on its first line, anything
         // while it saves) is not the list's.
@@ -186,7 +294,11 @@ FocusScope {
             event.accepted = plain;
             return;
         }
-        if (event.key === Qt.Key_Up)
+        if (q && alt && event.key === Qt.Key_Up)
+            nudge(-1);
+        else if (q && alt && event.key === Qt.Key_Down)
+            nudge(1);
+        else if (event.key === Qt.Key_Up)
             move(-1);
         else if (event.key === Qt.Key_Down)
             move(1);
@@ -252,6 +364,25 @@ FocusScope {
         }
     }
 
+    // A row being dragged: its uuid, and where it would go among the rows
+    // shown without it (0 the top); "" when none is.
+    property string dragging: ""
+    property int dropAt: -1
+
+    // The row under `y` (in `rows`), for a drag of `uuid`: its place among
+    // the rows shown without it.
+    function dropIndex(uuid, y) {
+        let k = 0;
+        for (let i = 0; i < rowRepeater.count; i++) {
+            const item = rowRepeater.itemAt(i);
+            if (!item || item.uuid === uuid)
+                continue;
+            if (y > item.y + item.height / 2)
+                k++;
+        }
+        return k;
+    }
+
     Flickable {
         id: list
 
@@ -272,6 +403,8 @@ FocusScope {
             spacing: Theme.spaceXs
 
             Repeater {
+                id: rowRepeater
+
                 model: rowModel
 
                 delegate: Item {
@@ -292,7 +425,10 @@ FocusScope {
                     readonly property real widest: Math.min(row.width * 0.8, row.width - root.reserve) - 2 * Theme.spaceM
                     // Actions: while hovered or focused, and always on a
                     // held one no editor is open on.
-                    readonly property bool acting: !editing && (hovered || isCurrent || (held && root.editing === ""))
+                    readonly property bool acting: !editing && root.dragging === "" && (hovered || isCurrent || (held && root.editing === ""))
+                    // Shown at a place it has not been moved to yet, or
+                    // being dragged.
+                    readonly property bool moving: (root.pending !== null && root.pending.uuid === uuid) || root.dragging === uuid
 
                     width: rows.width
                     height: bubble.height + (editBar.visible ? Theme.spaceXs + editBar.height : 0)
@@ -307,12 +443,38 @@ FocusScope {
                             list.contentY = bottom - list.height;
                     }
 
+                    opacity: moving ? 0.55 : 1
+
+                    // Hover, and a drag to another place (#389).
                     MouseArea {
                         id: rowArea
 
+                        property real pressY: 0
+
                         anchors.fill: parent
                         hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
+                        acceptedButtons: root.canMove && root.prompts.length > 1 ? Qt.LeftButton : Qt.NoButton
+                        preventStealing: true
+                        cursorShape: root.dragging === row.uuid ? Qt.ClosedHandCursor : Qt.ArrowCursor
+                        onPressed: mouse => pressY = mouse.y
+                        onPositionChanged: mouse => {
+                            if (!pressed)
+                                return;
+                            if (root.dragging === "" && Math.abs(mouse.y - pressY) < Theme.spaceS)
+                                return;
+                            root.dragging = row.uuid;
+                            root.dropAt = root.dropIndex(row.uuid, mapToItem(rows, mouse.x, mouse.y).y);
+                        }
+                        onReleased: {
+                            if (root.dragging === row.uuid && root.dropAt >= 0)
+                                root.place(row.uuid, root.hidden + root.dropAt, true);
+                            root.dragging = "";
+                            root.dropAt = -1;
+                        }
+                        onCanceled: {
+                            root.dragging = "";
+                            root.dropAt = -1;
+                        }
                     }
 
                     Row {
@@ -584,6 +746,30 @@ FocusScope {
                         }
                     }
                 }
+            }
+        }
+
+        // Where a dragged row would go: a line in the gap.
+        Rectangle {
+            visible: root.dragging !== "" && root.dropAt >= 0
+            width: rows.width * 0.6
+            x: rows.width - width
+            height: Theme.hairline * 2
+            radius: height / 2
+            color: Theme.accent
+            y: {
+                const others = [];
+                for (let i = 0; i < rowRepeater.count; i++) {
+                    const item = rowRepeater.itemAt(i);
+                    if (item && item.uuid !== root.dragging)
+                        others.push(item);
+                }
+                if (others.length === 0)
+                    return 0;
+                if (root.dropAt <= 0)
+                    return Math.max(0, others[0].y - rows.spacing / 2 - height / 2);
+                const above = others[Math.min(root.dropAt, others.length) - 1];
+                return above.y + above.height + rows.spacing / 2 - height / 2;
             }
         }
     }

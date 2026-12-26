@@ -332,6 +332,9 @@ pub const ATTACHMENTS_FEATURE: &str = "attachments";
 /// What the host says when it can hold queued prompts to be edited
 /// (`agent.host.hold`, `agent.host.release`; #388).
 pub const HOLD_FEATURE: &str = "hold";
+/// What the host says when it can move a queued prompt in the queue
+/// (`agent.host.move`; #389).
+pub const MOVE_FEATURE: &str = "move";
 
 /// A prompt's attachments, resolved: what they are, and their content
 /// blocks for the host.
@@ -2003,6 +2006,97 @@ impl AgentService {
         match reply.get("error").and_then(Value::as_str) {
             Some(err) => Err(RpcError::internal(err.to_owned())),
             None => Ok(()),
+        }
+    }
+
+    /// Moves a queued prompt the agent has not taken yet to place `to`
+    /// among those not taken, oldest 0 (`agent.prompt.move`, #389). Claude
+    /// Code cannot reorder its queue: the host withdraws every prompt from
+    /// the earlier of the two places on and sends them again in the new
+    /// order, each under a new uuid in its row; held ones (being edited)
+    /// stay held, in the new order. Returns `{"moved": bool}`: false when
+    /// the session had taken it, or one it would pass.
+    pub async fn move_prompt(&self, id: &str, uuid: &str, to: usize) -> Result<Value, RpcError> {
+        let conn = self.connection()?;
+        if !self.host().features.iter().any(|f| f == MOVE_FEATURE) {
+            return Err(RpcError::invalid_params(
+                "the agent host is an older build that cannot move a queued reply; \
+                 it is restarted once no agent is busy",
+            ));
+        }
+        let session = {
+            let mut inner = self.lock();
+            let agent = Self::hosted(&mut inner, id)?;
+            if !agent.loaded {
+                return Err(RpcError::invalid_params(format!(
+                    "{id}'s session is not running: nothing waits in it"
+                )));
+            }
+            let session = agent.session.clone();
+            let Some(live) = inner.live.get_mut(id) else {
+                return Ok(json!({ "moved": false }));
+            };
+            match live.move_from(uuid, to) {
+                None => return Ok(json!({ "moved": false })),
+                Some(None) => return Ok(json!({ "moved": true })),
+                // Before the host is asked: their `cancelled` may come
+                // first.
+                Some(Some(from)) => {
+                    live.hold_from(&from);
+                }
+            }
+            self.publish(&mut inner);
+            session
+        };
+        let reply = Self::call_host(
+            &conn,
+            "agent.host.move",
+            json!({"session": session, "uuid": uuid, "to": to}),
+        )
+        .await;
+        let mut inner = self.lock();
+        let strings = |key: &str| -> Vec<String> {
+            reply
+                .as_ref()
+                .ok()
+                .and_then(|r| r.get(key))
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let moved = reply
+            .as_ref()
+            .is_ok_and(|r| r.get("moved").and_then(Value::as_bool) == Some(true));
+        let (order, held) = (strings("order"), strings("uuids"));
+        let renamed = reply.as_ref().ok().map(renames).unwrap_or_default();
+        if let Some(live) = inner.live.get_mut(id) {
+            match &reply {
+                Ok(_) => live.set_held(&held),
+                Err(_) => live.hold_unknown(),
+            }
+            if moved {
+                live.reorder(&order);
+            }
+            // Sent again: in its place, whatever that is now. A rename
+            // clears its held mark, which `set_held` gave it.
+            for (old, new) in &renamed {
+                live.rename(old, new, None);
+            }
+        }
+        for (old, new) in &renamed {
+            Self::rename_review_notes(&mut inner, id, old, new);
+        }
+        self.publish(&mut inner);
+        drop(inner);
+        let reply = reply?;
+        match reply.get("error").and_then(Value::as_str) {
+            Some(err) if moved => Err(RpcError::internal(err.to_owned())),
+            _ => Ok(json!({ "moved": moved })),
         }
     }
 

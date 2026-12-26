@@ -12535,6 +12535,142 @@ async fn a_queued_reply_is_held_edited_and_sent_again_in_its_place() {
     assert_eq!(texts, ["and clippy", "thanks"]);
 }
 
+/// #389: a queued reply is moved up the queue: the host sends the ones it
+/// passes again, and each new uuid takes its row in the new order.
+#[tokio::test]
+async fn a_queued_reply_is_moved_in_the_queue() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (_dir, cwd) = scratch_repo();
+    let (host, generation, _) = attach(&service, vec![]);
+    let spawned = service
+        .spawn(cwd.clone(), Some("fix the bug".into()), None)
+        .await
+        .unwrap();
+    let id = spawned.agent.clone();
+    let session = spawned.session.clone();
+    host.calls();
+    let lifecycle = |uuid: &str, state: &str| json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state});
+    let mut uuids = Vec::new();
+    for text in ["one", "two", "three"] {
+        service.prompt(&id, text.into()).await.unwrap();
+        let uuid = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+        service
+            .host_message(&session, &lifecycle(&uuid, "queued"), 10)
+            .unwrap();
+        uuids.push(uuid);
+    }
+    let texts = || -> Vec<(String, bool)> {
+        f.agents()[0]["live"]["queued"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| {
+                (
+                    q["text"].as_str().unwrap().to_owned(),
+                    q.get("held").is_some(),
+                )
+            })
+            .collect()
+    };
+    let row = |t: &str, held: bool| (t.to_owned(), held);
+
+    // A host too old to move: refused, plainly.
+    service.set_host_features(
+        generation,
+        vec![host::ATTACHMENTS_FEATURE.into(), host::HOLD_FEATURE.into()],
+    );
+    let err = service.move_prompt(&id, &uuids[2], 1).await.unwrap_err();
+    assert!(err.message.contains("older build"), "{}", err.message);
+    service.set_host_features(
+        generation,
+        vec![
+            host::ATTACHMENTS_FEATURE.into(),
+            host::HOLD_FEATURE.into(),
+            host::MOVE_FEATURE.into(),
+        ],
+    );
+
+    // In place: the host is not asked.
+    assert_eq!(
+        service.move_prompt(&id, &uuids[2], 7).await.unwrap(),
+        json!({"moved": true})
+    );
+    assert!(host.calls().is_empty());
+
+    // "three" up one: "two" and "three" are sent again, as n3, n2.
+    host.results.lock().unwrap().insert(
+        "agent.host.move".into(),
+        json!({"moved": true, "order": [uuids[0], uuids[2], uuids[1]],
+            "renamed": [{"old": uuids[2], "new": "n3"}, {"old": uuids[1], "new": "n2"}],
+            "uuids": []}),
+    );
+    assert_eq!(
+        service.move_prompt(&id, &uuids[2], 1).await.unwrap(),
+        json!({"moved": true})
+    );
+    assert_eq!(
+        host.calls(),
+        [(
+            "agent.host.move".to_owned(),
+            json!({"session": session, "uuid": uuids[2], "to": 1})
+        )]
+    );
+    assert_eq!(
+        texts(),
+        [row("one", false), row("three", false), row("two", false)]
+    );
+    let q = f.agents()[0]["live"]["queued"].clone();
+    assert_eq!(
+        (q[1]["uuid"].clone(), q[2]["uuid"].clone()),
+        (json!("n3"), json!("n2"))
+    );
+    // Claude Code's `cancelled` for the old uuids changes nothing now.
+    for old in [&uuids[1], &uuids[2]] {
+        service
+            .host_message(&session, &lifecycle(old, "cancelled"), 11)
+            .unwrap();
+    }
+    assert_eq!(texts().len(), 3);
+
+    // While held: moved, and still held.
+    host.results.lock().unwrap().insert(
+        "agent.host.move".into(),
+        json!({"moved": true, "order": [uuids[0], "n2", "n3"], "renamed": [],
+            "uuids": ["n2", "n3"]}),
+    );
+    service.move_prompt(&id, "n2", 1).await.unwrap();
+    assert_eq!(
+        texts(),
+        [row("one", false), row("two", true), row("three", true)]
+    );
+
+    // Taken meanwhile: not moved, and what the host held is not.
+    host.results.lock().unwrap().insert(
+        "agent.host.move".into(),
+        json!({"moved": false, "renamed": [{"old": "n3", "new": "n4"}], "uuids": []}),
+    );
+    assert_eq!(
+        service.move_prompt(&id, "n3", 0).await.unwrap(),
+        json!({"moved": false})
+    );
+    assert_eq!(
+        texts(),
+        [row("one", false), row("two", false), row("three", false)]
+    );
+    assert_eq!(f.agents()[0]["live"]["queued"][2]["uuid"], "n4");
+    // Taken already, as strata-core knows: not moved, the host not asked.
+    service
+        .host_message(&session, &lifecycle(&uuids[0], "started"), 12)
+        .unwrap();
+    host.calls();
+    assert_eq!(
+        service.move_prompt(&id, &uuids[0], 2).await.unwrap(),
+        json!({"moved": false})
+    );
+    assert!(host.calls().is_empty());
+}
+
 /// #388: review notes on their way with a held reply go with it when it is
 /// sent again under a new uuid: withdrawn later, they wait again.
 #[tokio::test]
