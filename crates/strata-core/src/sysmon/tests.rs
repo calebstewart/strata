@@ -374,3 +374,337 @@ fn the_real_proc_reads() {
     assert_eq!(me["guard"], "core");
     assert!(v["memory"]["total"].as_u64().unwrap() > 0);
 }
+
+// --- About -------------------------------------------------------------------
+
+fn inputs(root: &Path) -> about::Inputs {
+    about::Inputs {
+        root: root.to_path_buf(),
+        uid: 1000,
+        terminal: Some("/nix/store/abc-alacritty-0.15/bin/alacritty".into()),
+        rev: Some("ad303d7".into()),
+        pci_ids: None,
+        locale: Some("en_US.UTF-8".into()),
+        shell_env: Some("/bin/bash".into()),
+    }
+}
+
+const PCI_IDS: &str = "# pci.ids\n\
+1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\
+\t15bf  Phoenix1\n\
+\t73bf  Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]\n\
+\t\t1002 0e3a  Radeon RX 6900 XT\n\
+8086  Intel Corporation\n\
+\t46a6  Alder Lake-P GT2 [Iris Xe Graphics]\n\
+C 00  Unclassified device\n";
+
+#[test]
+fn about_reads_every_fact() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "etc/os-release",
+        "NAME=NixOS\nPRETTY_NAME=\"NixOS 26.05 (Yarara)\"\nVERSION=\"26.05\"\n",
+    );
+    write(root, "proc/sys/kernel/osrelease", "7.3.9\n");
+    write(
+        root,
+        "etc/passwd",
+        "root:x:0:0::/root:/bin/sh\ncaleb:x:1000:100::/home/caleb:/run/current-system/sw/bin/zsh\n",
+    );
+    write(root, "sys/class/dmi/id/sys_vendor", "Framework\n");
+    write(
+        root,
+        "sys/class/dmi/id/product_name",
+        "Laptop 13 (AMD Ryzen 7040Series)\n",
+    );
+    write(root, "sys/class/dmi/id/product_version", "A7\n");
+    let mut cpuinfo = String::new();
+    for i in 0..4 {
+        cpuinfo += &format!(
+            "processor\t: {i}\nmodel name\t: AMD Ryzen 7 7840U w/ Radeon  780M Graphics\nphysical id\t: 0\ncore id\t\t: {}\n\n",
+            i / 2
+        );
+        write(
+            root,
+            &format!("sys/devices/system/cpu/cpu{i}/cpufreq/cpuinfo_max_freq"),
+            if i == 3 { "5132000\n" } else { "4000000\n" },
+        );
+    }
+    write(root, "proc/cpuinfo", &cpuinfo);
+    write(root, "sys/class/drm/card1/device/vendor", "0x1002\n");
+    write(root, "sys/class/drm/card1/device/device", "0x15bf\n");
+    write(
+        root,
+        "sys/class/drm/card1/device/uevent",
+        "DRIVER=amdgpu\nPCI_ID=1002:15BF\n",
+    );
+    write(root, "usr/share/hwdata/pci.ids", PCI_IDS);
+    write(
+        root,
+        "proc/meminfo",
+        "MemTotal: 1000 kB\nSwapTotal: 500 kB\n",
+    );
+    write(
+        root,
+        "proc/swaps",
+        "Filename Type Size Used Priority\n/dev/zram0 partition 500 0 5\n",
+    );
+    let bat = "sys/class/power_supply/BAT1";
+    write(root, &format!("{bat}/type"), "Battery\n");
+    write(root, &format!("{bat}/energy_full"), "57000000\n");
+    write(root, &format!("{bat}/energy_full_design"), "61000000\n");
+    write(root, &format!("{bat}/cycle_count"), "212\n");
+    write(root, "sys/class/power_supply/AC/type", "Mains\n");
+    fs::create_dir_all(root.join("home")).unwrap();
+    write(
+        root,
+        "proc/self/mounts",
+        "/dev/nvme0n1p2 / btrfs rw 0 0\nproc /proc proc rw 0 0\n/dev/nvme0n1p2 /home btrfs rw 0 0\n\
+         /dev/nvme0n1p2 /nix/store btrfs ro 0 0\n",
+    );
+
+    let a = about::read(&inputs(root));
+    assert_eq!(a["os"], "NixOS 26.05 (Yarara)");
+    assert_eq!(a["kernel"], "7.3.9");
+    assert_eq!(a["strata"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(a["strata"]["rev"], "ad303d7");
+    assert_eq!(a["shell"], "zsh");
+    assert_eq!(a["terminal"], "alacritty");
+    assert_eq!(a["locale"], "en_US.UTF-8");
+    assert_eq!(a["model"], "Framework Laptop 13 (AMD Ryzen 7040Series)");
+    assert_eq!(a["cpu"]["model"], "AMD Ryzen 7 7840U");
+    assert_eq!(a["cpu"]["cores"], 2);
+    assert_eq!(a["cpu"]["threads"], 4);
+    assert_eq!(a["cpu"]["maxMhz"], 5132);
+    assert_eq!(a["gpus"][0]["name"], "AMD Phoenix1");
+    assert_eq!(a["gpus"][0]["driver"], "amdgpu");
+    assert_eq!(a["memory"]["total"], 1000 * 1024);
+    assert_eq!(a["memory"]["swapTotal"], 500 * 1024);
+    assert_eq!(a["memory"]["zram"], true);
+    let health = a["battery"]["health"].as_f64().unwrap();
+    assert!((health - 57.0 / 61.0).abs() < 1e-9);
+    assert_eq!(a["battery"]["cycles"], 212);
+    assert_eq!(a["battery"]["designWh"], 61.0);
+    // One btrfs volume, three mounts: one line, at /.
+    let disks = a["disks"].as_array().unwrap();
+    assert_eq!(disks.len(), 1);
+    assert_eq!(disks[0]["mount"], "/");
+    assert_eq!(disks[0]["fs"], "btrfs");
+    assert!(disks[0]["size"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn about_leaves_out_what_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Only a kernel: everything else is missing.
+    write(root, "proc/sys/kernel/osrelease", "7.3.9\n");
+    let mut i = inputs(root);
+    i.terminal = None;
+    i.rev = None;
+    i.locale = None;
+    i.shell_env = None;
+    let a = about::read(&i);
+    assert_eq!(a["kernel"], "7.3.9");
+    assert_eq!(a["strata"]["rev"], serde_json::Value::Null);
+    let mut keys: Vec<&str> = a.keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["kernel", "strata"]);
+}
+
+#[test]
+fn about_shell_falls_back_to_the_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "etc/passwd",
+        "other:x:1001:100::/home/o:/bin/fish\n",
+    );
+    assert_eq!(about::read(&inputs(dir.path()))["shell"], "bash");
+}
+
+#[test]
+fn os_release_fields() {
+    assert_eq!(
+        about::os_release("NAME='Arch Linux'\nPRETTY_NAME=\"Arch Linux\"\n").as_deref(),
+        Some("Arch Linux")
+    );
+    assert_eq!(
+        about::os_release("NAME=Debian\nVERSION=\"12 (bookworm)\"\n").as_deref(),
+        Some("Debian 12 (bookworm)")
+    );
+    assert_eq!(about::os_release("PRETTY_NAME=\"\"\n"), None);
+    assert_eq!(about::os_release(""), None);
+}
+
+#[test]
+fn dmi_model_names() {
+    assert_eq!(
+        about::model("LENOVO\n", "21CB0028GE\n", "ThinkPad X1 Carbon Gen 10\n").as_deref(),
+        Some("Lenovo ThinkPad X1 Carbon Gen 10")
+    );
+    assert_eq!(
+        about::model("Dell Inc.", "XPS 13 9310", "1.0").as_deref(),
+        Some("Dell XPS 13 9310")
+    );
+    // The maker's name already in the product's.
+    assert_eq!(
+        about::model("ASUSTeK COMPUTER INC.", "ASUS TUF Gaming A15", "1.0").as_deref(),
+        Some("ASUS TUF Gaming A15")
+    );
+    // Placeholders.
+    assert_eq!(
+        about::model("To Be Filled By O.E.M.", "To Be Filled By O.E.M.", "").as_deref(),
+        None
+    );
+    assert_eq!(
+        about::model("System manufacturer", "MyBoard", "").as_deref(),
+        Some("MyBoard")
+    );
+    assert_eq!(about::model("", "", ""), None);
+}
+
+#[test]
+fn cpu_model_names() {
+    assert_eq!(
+        about::cpu_model("Intel(R) Core(TM) i7-1165G7 @ 2.80GHz"),
+        "Intel Core i7-1165G7"
+    );
+    assert_eq!(
+        about::cpu_model("AMD Ryzen 9 5900X 12-Core Processor"),
+        "AMD Ryzen 9 5900X"
+    );
+    assert_eq!(
+        about::cpu_model("AMD Ryzen 7 7840U w/ Radeon 780M Graphics"),
+        "AMD Ryzen 7 7840U"
+    );
+    assert_eq!(
+        about::cpu_model("13th Gen Intel(R) Core(TM) i7-1360P"),
+        "13th Gen Intel Core i7-1360P"
+    );
+}
+
+#[test]
+fn cpuinfo_without_core_ids() {
+    // ARM: no physical or core ids, every processor a core.
+    let c = about::parse_cpuinfo("processor\t: 0\nBogoMIPS\t: 48\n\nprocessor\t: 1\n\n");
+    assert_eq!(c.threads, 2);
+    assert_eq!(c.cores, 2);
+    assert_eq!(c.model, None);
+}
+
+#[test]
+fn pci_ids_lookup() {
+    assert_eq!(
+        about::pci_lookup(PCI_IDS, "8086", "46a6"),
+        (
+            Some("Intel Corporation".into()),
+            Some("Alder Lake-P GT2 [Iris Xe Graphics]".into())
+        )
+    );
+    // A subdevice line is not a device.
+    assert_eq!(about::pci_lookup(PCI_IDS, "1002", "0e3a").1, None);
+    assert_eq!(about::pci_lookup(PCI_IDS, "dead", "beef"), (None, None));
+    assert_eq!(
+        about::gpu_name(
+            "8086",
+            Some("Intel Corporation"),
+            Some("Alder Lake-P GT2 [Iris Xe Graphics]")
+        )
+        .as_deref(),
+        Some("Intel Iris Xe Graphics")
+    );
+    assert_eq!(
+        about::gpu_name(
+            "1002",
+            None,
+            Some("Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]")
+        )
+        .as_deref(),
+        Some("AMD Radeon RX 6800/6800 XT / 6900 XT")
+    );
+    // Not in pci.ids: the maker alone; an unknown maker by pci.ids' name.
+    assert_eq!(
+        about::gpu_name("10de", None, None).as_deref(),
+        Some("NVIDIA")
+    );
+    assert_eq!(
+        about::gpu_name(
+            "1a03",
+            Some("ASPEED Technology, Inc."),
+            Some("ASPEED Graphics Family")
+        )
+        .as_deref(),
+        Some("ASPEED Technology, Inc. ASPEED Graphics Family")
+    );
+}
+
+#[test]
+fn gpu_without_pci_ids_is_named_by_maker_and_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "sys/class/drm/card0/device/vendor", "0x8086\n");
+    write(root, "sys/class/drm/card0/device/device", "0x46a6\n");
+    write(root, "sys/class/drm/card0/device/uevent", "DRIVER=i915\n");
+    // A connector is not a card.
+    write(root, "sys/class/drm/card0-eDP-1/status", "connected\n");
+    let a = about::read(&inputs(root));
+    let gpus = a["gpus"].as_array().unwrap();
+    assert_eq!(gpus.len(), 1);
+    assert_eq!(gpus[0]["name"], "Intel");
+    assert_eq!(gpus[0]["driver"], "i915");
+}
+
+#[test]
+fn disks_fold_by_device() {
+    let mounts = "/dev/mapper/root / ext4 rw 0 0\n\
+        /dev/nvme0n1p1 /boot vfat rw 0 0\n\
+        /dev/sda1 /mnt/My\\040Disk ext4 rw 0 0\n\
+        /dev/loop0 /snap/core squashfs ro 0 0\n\
+        /dev/mapper/root /nix/store ext4 ro 0 0\n\
+        tmpfs /tmp tmpfs rw 0 0\n\
+        /dev/sdb1 /mnt/empty ext4 rw 0 0\n";
+    let d = about::disks(mounts, |m| match m {
+        "/mnt/empty" => Some((0, 0)),
+        "/boot" => None,
+        _ => Some((100, 40)),
+    });
+    let mounts: Vec<&str> = d.iter().map(|v| v["mount"].as_str().unwrap()).collect();
+    // Root first; /boot unreadable and the empty one dropped.
+    assert_eq!(mounts, ["/", "/mnt/My Disk"]);
+    assert_eq!(d[0]["size"], 100);
+    assert_eq!(d[0]["free"], 40);
+}
+
+#[test]
+fn hyprland_version_and_displays() {
+    assert_eq!(
+        about::hyprland_version(&serde_json::json!({"tag": "v0.57.2", "version": "0.57.2"}))
+            .as_deref(),
+        Some("0.57.2")
+    );
+    assert_eq!(
+        about::hyprland_version(&serde_json::json!({"tag": "v0.41.0-56-g1234"})).as_deref(),
+        Some("0.41.0-56-g1234")
+    );
+    assert_eq!(about::hyprland_version(&serde_json::json!({})), None);
+
+    let monitors: Vec<crate::hypr::Monitor> = serde_json::from_str(
+        r#"[{"id": 0, "name": "eDP-1", "make": "BOE", "model": "0x0BCA", "width": 2880, "height": 1800,
+             "refreshRate": 120.00000, "scale": 1.75, "disabled": false},
+            {"id": 1, "name": "DP-3", "make": "Dell Inc.", "model": "DELL U2723QE", "width": 3840,
+             "height": 2160, "refreshRate": 59.99700, "scale": 1.5},
+            {"id": 2, "name": "HDMI-A-1", "width": 1920, "height": 1080, "disabled": true}]"#,
+    )
+    .unwrap();
+    let d = about::displays(&monitors);
+    assert_eq!(d.len(), 2);
+    assert_eq!(d[0]["name"], "eDP-1");
+    assert_eq!(d[0]["hz"], 120.0);
+    assert_eq!(d[0]["scale"], 1.75);
+    assert_eq!(d[0]["model"], "BOE 0x0BCA");
+    assert_eq!(d[1]["model"], "DELL U2723QE");
+    assert_eq!(d[1]["hz"], 60.0);
+}

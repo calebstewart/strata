@@ -12,7 +12,12 @@
 //! user's, through a pidfd opened after checking the start time, so a PID
 //! the kernel reused is never hit. Guarded processes (strata's own, the
 //! compositor, the user's service manager) need `guarded: true`.
+//!
+//! `sysmon.about` answers the About view once: what the machine is (OS,
+//! kernel, versions, CPU, GPUs, memory, disks, battery wear, displays),
+//! each fact left out when it cannot be read (about.rs).
 
+pub mod about;
 mod parse;
 #[cfg(test)]
 mod tests;
@@ -480,7 +485,51 @@ struct KillParams {
     guarded: bool,
 }
 
-pub fn register(registry: &mut Registry, sysmon: Arc<Sysmon>) {
+/// What `sysmon.about` reads besides files.
+pub struct AboutSources {
+    pub hypr: crate::hypr::Hypr,
+    /// `terminal.command`'s program.
+    pub terminal: Option<String>,
+    pub config: crate::config::AboutConfig,
+}
+
+/// The About view's facts: the files on a blocking thread while Hyprland
+/// is asked for its version and monitors; a failure drops only its part.
+async fn about_answer(sources: Arc<AboutSources>) -> Value {
+    let inputs = about::Inputs {
+        root: PathBuf::from("/"),
+        uid: rustix::process::getuid().as_raw(),
+        terminal: sources.terminal.clone(),
+        rev: sources.config.rev.clone(),
+        pci_ids: sources.config.pci_ids.as_ref().map(PathBuf::from),
+        locale: ["LC_ALL", "LANG"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())),
+        shell_env: std::env::var("SHELL").ok(),
+    };
+    let files = tokio::task::spawn_blocking(move || about::read(&inputs));
+    let (files, version, monitors) =
+        tokio::join!(files, sources.hypr.version(), sources.hypr.monitors());
+    let mut out = files.unwrap_or_default();
+    if let Some(v) = version.ok().as_ref().and_then(about::hyprland_version) {
+        out.insert("hyprland".into(), json!(v));
+    }
+    if let Ok(m) = monitors {
+        let d = about::displays(&m);
+        if !d.is_empty() {
+            out.insert("displays".into(), json!(d));
+        }
+    }
+    Value::Object(out)
+}
+
+pub fn register(registry: &mut Registry, sysmon: Arc<Sysmon>, about: AboutSources) {
+    let about = Arc::new(about);
+    registry.register("sysmon.about", move |_: NoParams| {
+        let about = about.clone();
+        async move { Ok::<_, RpcError>(about_answer(about).await) }
+    });
+
     let s = sysmon.clone();
     registry.register_peer("sysmon.watch", move |_: NoParams, peer| {
         let id = s.watch(peer);

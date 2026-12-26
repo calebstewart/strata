@@ -64,6 +64,7 @@ pub struct Config {
     /// portal serves (portal::settings). Default:
     /// `$XDG_CONFIG_HOME/strata/theme.json`, filled in by the daemon at start.
     pub theme: Option<String>,
+    pub about: AboutConfig,
 }
 
 impl Default for Config {
@@ -98,8 +99,21 @@ impl Default for Config {
             home: None,
             remote: RemoteConfig::default(),
             theme: None,
+            about: AboutConfig::default(),
         }
     }
+}
+
+/// What the system monitor's About view (crate::sysmon::about) cannot read
+/// off the machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct AboutConfig {
+    /// strata's commit (the package's `rev`), shown after its version.
+    pub rev: Option<String>,
+    /// A `pci.ids` (hwdata's) to name GPUs from. Without one the usual
+    /// system paths are tried, then the GPU is named by maker and driver.
+    pub pci_ids: Option<String>,
 }
 
 /// The agent host (`strata-sidecar`), kept on the build strata-core was

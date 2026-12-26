@@ -404,10 +404,13 @@ When an app asks for a file to open or a place to save one (an upload or a downl
 | `Del` | Terminate the selected process (SIGTERM) |
 | `Shift+Del` | Force kill it (SIGKILL) |
 | `Esc` | Cancel a confirmation, clear the filter, close |
+| `1` / `2` | The Live or the About view (`Ctrl+Tab` cycles them; the tabs in the header click too) |
 
 Every kill asks first: `Enter` sends it, `Esc` cancels. A tagged process says what killing it takes down ("This ends your session.") and takes `Shift+Enter` instead. strata never signals another user's process or PID 1, and never asks for more privilege. It checks that the PID still names the process you chose before sending, so a PID the kernel has reused is never hit. The result shows in place: sent, already exited, or not permitted. If a process is still running 3 s after SIGTERM, it says so, and `Shift+Del` force kills it.
 
 The popup reads nothing while it is closed. Opening it starts sampling (`/proc` and `/sys`, in strata-core) once a second, so the charts start empty each time.
+
+**About** (`2`) shows what the machine is, beside strata's mark and the palette's accents: OS, kernel, strata's version and commit, Hyprland's version, your shell, terminal, the UI's fonts and the locale; the machine's model, CPU (cores, threads, top clock), GPUs, memory and swap, and the battery's wear (health against its design capacity, cycles); each display's mode and scale; and each disk's use. A fact the machine does not report is left out. It is read once, the first time you open About after opening the popup, and the live view keeps sampling meanwhile, so going back to it with `1` has no gap. GPU names come from hwdata's `pci.ids`, which the home-manager module points strata-core at; without it a GPU is named by its maker and driver.
 
 ## Projects
 

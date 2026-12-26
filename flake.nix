@@ -30,7 +30,9 @@
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
       mkPackages = pkgs: {
-        strata = pkgs.callPackage ./nix/package.nix { };
+        strata = pkgs.callPackage ./nix/package.nix {
+          rev = self.shortRev or self.dirtyShortRev or null;
+        };
         strata-shell = pkgs.callPackage ./nix/shell.nix { };
         strata-lock = pkgs.callPackage ./nix/lock.nix { };
         strata-sidecar = pkgs.callPackage ./nix/sidecar.nix { };

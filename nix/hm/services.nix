@@ -122,6 +122,13 @@ let
         weather = {
           inherit (cfg.weather) enable units;
         };
+        # The system monitor's About view (crates/strata-core/src/sysmon/about.rs):
+        # strata's commit, from the package, and hwdata's pci.ids to name
+        # the GPUs from.
+        about = {
+          rev = cfg.package.rev or null;
+          pciIds = "${pkgs.hwdata}/share/hwdata/pci.ids";
+        };
         # Per-app notification rules
         # (crates/strata-core/src/notifications/mod.rs).
         notifications = {
