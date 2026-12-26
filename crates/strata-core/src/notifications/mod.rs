@@ -91,6 +91,7 @@
 pub mod activation;
 pub mod dbus;
 pub mod image;
+pub mod level;
 pub mod markup;
 pub mod rpc;
 pub mod sound;

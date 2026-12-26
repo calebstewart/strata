@@ -197,7 +197,8 @@ pub struct SoundConfig {
     pub critical: String,
     /// An agent's; `None`: `normal`.
     pub agent: Option<String>,
-    /// pw-play's stream volume, 0 to 1.
+    /// The starting sound level, 0 to 1 (pw-play's stream volume), until
+    /// it is changed while running (notifications::level, #425).
     pub volume: f64,
     /// Apps that play their own sounds (the home-manager module's list).
     pub self_sounding: Vec<String>,
@@ -243,6 +244,8 @@ pub struct SoundEvents {
     pub power_unplug: EventSound,
     pub battery_low: EventSound,
     pub battery_critical: EventSound,
+    /// The sound level changed (#425): one sound at the new level.
+    pub preview: EventSound,
 }
 
 impl Default for SoundEvents {
@@ -253,6 +256,7 @@ impl Default for SoundEvents {
             power_unplug: EventSound::on("power-unplug"),
             battery_low: EventSound::on("battery-low"),
             battery_critical: EventSound::on("battery-caution"),
+            preview: EventSound::on("audio-volume-change"),
         }
     }
 }

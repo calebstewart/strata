@@ -15,8 +15,8 @@ QtObject {
     // What the pill shows: "volume", "brightness", "mic", "power" (the
     // charging pill, #244), "focus" (focus mode starting or ending, #248)
     // "night" (night light turning on or off, #252) or "saver" (power
-    // saver at low battery, and the profile back, #412); empty before the
-    // first call.
+    // saver at low battery, and the profile back, #412) or "sounds"
+    // (strata's own sound level, #425); empty before the first call.
     property string kind: ""
     property bool shown: false
     // The overlay is open: hide, and ignore calls until it closes.
@@ -32,7 +32,7 @@ QtObject {
 
     // A key changed `k`'s level. False for an unknown kind.
     function show(k) {
-        if (k !== "volume" && k !== "brightness" && k !== "mic" && k !== "power" && k !== "focus" && k !== "night" && k !== "saver")
+        if (k !== "volume" && k !== "sounds" && k !== "brightness" && k !== "mic" && k !== "power" && k !== "focus" && k !== "night" && k !== "saver")
             return false;
         if (suppressed)
             return true;

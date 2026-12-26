@@ -115,7 +115,7 @@ programs.strata.overlay = {
 |---|---|---|
 | `overlay.key` | `"SUPER"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`: the key held for the shade (the left one, bound as `binds.overlay`). Apart from `modifier`: by default shortcuts are on Alt and the overlay on Super |
 | `overlay.holdDelay` | `0` | Milliseconds the key is held before the shade shows; 0 shows it at once |
-| `overlay.sliders` | `[ "volume" "mic" "brightness" "external" ]` | The sliders, in order, in one row of at most 4. `[ ]` leaves out the row |
+| `overlay.sliders` | `[ "volume" "sounds" "mic" "brightness" "external" ]` | The sliders, in order, in one row of at most 4. `sounds` is strata's own sound level. With a mic and a backlight the first four fill the row, so an external slider shows only if one of them is left out. `[ ]` leaves out the row |
 | `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "spend" "power-mode" "charge-limit" "night-light" "external" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
 
 The key still reaches apps and binds while it is held, so with no delay any chord on it (a Hyprland bind, a launcher) shows the shade for as long as the key is down. A delay of about 300 ms keeps quick chords from showing it. Set one when `overlay.key` is the same key as `modifier` (`modifier = "SUPER"` with the default key), or every strata shortcut shows the shade, and a screenshot taken with `Mod+Shift+P` or `Mod+Shift+W` can catch it.
@@ -275,13 +275,14 @@ programs.strata.notifications = {
 | `notifications.sound.normal` | `"message-new-instant"` | The theme's sound for normal notifications; `""` for none |
 | `notifications.sound.critical` | `"dialog-warning"` | For critical ones; `""` for none |
 | `notifications.sound.agent` | `null` | For an agent that needs you; `null` uses `normal`'s |
-| `notifications.sound.volume` | `0.8` | The sound's stream volume, 0 to 1, under the system volume |
+| `notifications.sound.volume` | `0.8` | The starting level of strata's sounds, 0 to 1, under the system volume. The overlay's Sounds slider and `Shift`+volume keys change it while running, and strata keeps that instead from then on |
 | `notifications.sound.selfSounding` | Discord (and Vesktop, Equibop, Legcord), Slack, Signal, Telegram, Element, Teams for Linux | Apps that play their own sounds: strata stays quiet for them unless one asks it for a sound. Named as for `mute`. Setting it replaces the list |
 | `notifications.sound.events.screenshot` | `{ enable = true; name = "screen-capture"; }` | The [feedback](usage.md#sounds) sound when a screenshot is taken |
 | `notifications.sound.events.powerPlug` | `{ enable = true; name = "power-plug"; }` | Feedback when power is plugged in. Not when strata starts, nor for a cable changed while the machine slept |
 | `notifications.sound.events.powerUnplug` | `{ enable = true; name = "power-unplug"; }` | Feedback when power is unplugged, as for `powerPlug` |
 | `notifications.sound.events.batteryLow` | `{ enable = true; name = "battery-low"; }` | The low battery warning's sound. A theme without it plays `normal`'s; off, the warning makes no sound |
 | `notifications.sound.events.batteryCritical` | `{ enable = true; name = "battery-caution"; }` | The critical battery warning's, falling back to `critical`'s |
+| `notifications.sound.events.preview` | `{ enable = true; name = "audio-volume-change"; }` | Feedback at the new level, once, after the Sounds slider or keys stop changing it |
 
 ```nix
 programs.strata.notifications.sound = {

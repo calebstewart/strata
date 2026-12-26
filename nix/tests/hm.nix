@@ -522,6 +522,8 @@ let
         ''hl.bind("ALT + Q", (hl.dsp.window.close()), ({ description = "strata:close-window" }))''
         ''hl.bind("ALT + Return", (hl.dsp.exec_cmd("/nix/store/''
         ''hl.bind("XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
+        # strata's own sound level (#425): Shift with the volume keys.
+        ''hl.bind("SHIFT + XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
         ''({ locked = true, repeating = true, description = "strata:''
       ]
     else
@@ -567,6 +569,8 @@ let
         "bind=ALT, Return, exec, /nix/store/"
         "bindle=, XF86AudioRaiseVolume, exec, "
         "bindl=, XF86AudioMute, exec, "
+        "bindle=SHIFT, XF86AudioRaiseVolume, exec, "
+        "bindl=SHIFT, XF86AudioMute, exec, "
       ];
 in
 pkgs.runCommand "strata-hm-${configType}" { } ''
@@ -1052,7 +1056,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # home's own, in its order.
   grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","night-light","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay tiles"; cat "$shell/ShellConfig.qml"; exit 1; }
-  grep -qF 'overlaySliders: ["volume","mic","brightness","external"]' "$shell/ShellConfig.qml" \
+  grep -qF 'overlaySliders: ["volume","sounds","mic","brightness","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay sliders"; cat "$shell/ShellConfig.qml"; exit 1; }
   grep -qF 'overlayTiles: ["spend","external:org.syncthing.Syncthing/sync","network"]' "$qshell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the chosen overlay tiles"; cat "$qshell/ShellConfig.qml"; exit 1; }
