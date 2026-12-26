@@ -17,6 +17,7 @@ import "polkit"
 import "portal"
 import "sysmon"
 import "desktop"
+import "layout"
 
 ShellRoot {
     // QML singletons are created on first use. Touch StrataState here so the
@@ -97,6 +98,14 @@ ShellRoot {
         StatusLine {
             overlayOpen: overlay.shown
         }
+    }
+
+    // The slot badge (#442): "+n" in the corner of a screen whose project
+    // keeps side windows waiting off-screen (shell/layout).
+    Variants {
+        model: Quickshell.screens
+
+        SlotBadge {}
     }
 
     // The Alt overlay. The status lines hide their hover peek while it is up.

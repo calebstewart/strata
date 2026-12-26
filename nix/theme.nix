@@ -378,6 +378,9 @@ rec {
             lib.concatMapStringsSep ", " (hex: "\"#${hex}\"") (projectColours palette)
           }]
           readonly property real projectDimOpacity: 0.45
+          // The slot badge (shell/layout) while the pointer is over it: faint
+          // enough to read the window under it.
+          readonly property real slotBadgeFaded: 0.15
           function projectColor(index: int): color {
               const n = projectColours.length;
               return projectColours[((index % n) + n) % n];

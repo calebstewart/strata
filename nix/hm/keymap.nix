@@ -6,7 +6,8 @@
 # Built around strata's model rather than a classic desktop's: a project is a
 # named workspace, so there are no numbered workspaces (the palette and
 # `Mod+Tab` switch projects, on the focused monitor), and the window keys move
-# through the scrolling layout's columns.
+# through the layout: the main area and side column of strata's own
+# (./layout.lua), or the scrolling layout's columns.
 #
 # Every binding is an ordinary `programs.strata.binds` entry at `mkDefault`,
 # so a host rebinds one (`binds.close-window.key = "W"`) or drops it
@@ -28,6 +29,13 @@ let
   dsp = lua: hyprlang: { inherit lua hyprlang; };
   exec = command: dsp ''hl.dsp.exec_cmd("${command}")'' "exec, ${command}";
   layoutMsg = msg: dsp ''hl.dsp.layout("${msg}")'' "layoutmsg, ${msg}";
+
+  # strata's layout (#442) takes its own messages (./layout.lua), so the
+  # keys do not depend on where Hyprland finds a window by geometry: a side
+  # window waiting off-screen is never the one a direction lands on.
+  isLua = (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua";
+  strataLayout = isLua && (cfg.layout == "strata" || cfg.layout == "zones");
+  byLayout = strataMsg: other: if strataLayout then layoutMsg strataMsg else other;
 
   hyprDirection = {
     left = "l";
@@ -173,26 +181,43 @@ let
 
   binds = {
     # Windows. h/j/k/l move through the columns (h/l) and through the windows
-    # stacked in one column (j/k).
-    focus-left = bind ({ key = "H"; } // focus "left");
-    focus-down = bind ({ key = "J"; } // focus "down");
-    focus-up = bind ({ key = "K"; } // focus "up");
-    focus-right = bind ({ key = "L"; } // focus "right");
+    # stacked in one column (j/k). Under strata's layout: h the main area,
+    # l the side column, j/k the side column's windows, bringing one that
+    # waits off-screen into view.
+    focus-left = bind ({ key = "H"; } // byLayout "focus left" (focus "left"));
+    focus-down = bind ({ key = "J"; } // byLayout "focus down" (focus "down"));
+    focus-up = bind ({ key = "K"; } // byLayout "focus up" (focus "up"));
+    focus-right = bind ({ key = "L"; } // byLayout "focus right" (focus "right"));
 
-    # Shift moves instead: a whole column sideways, a window within its column.
-    move-column-left = shifted ({ key = "H"; } // layoutMsg "swapcol l");
-    move-column-right = shifted ({ key = "L"; } // layoutMsg "swapcol r");
-    move-window-down = shifted ({ key = "J"; } // moveWindow "down");
-    move-window-up = shifted ({ key = "K"; } // moveWindow "up");
+    # Shift moves instead: a whole column sideways, a window within its
+    # column. Under strata's layout, sideways swaps the focused window with
+    # the main one (and back), and up and down reorder the side column.
+    move-column-left = shifted ({ key = "H"; } // byLayout "swap" (layoutMsg "swapcol l"));
+    move-column-right = shifted ({ key = "L"; } // byLayout "swap" (layoutMsg "swapcol r"));
+    move-window-down = shifted ({ key = "J"; } // byLayout "move down" (moveWindow "down"));
+    move-window-up = shifted ({ key = "K"; } // byLayout "move up" (moveWindow "up"));
 
     # Building columns: pull the next column's window into this one, or push
-    # the focused window out into a column of its own.
-    consume-window = bind ({ key = "bracketleft"; } // layoutMsg "consume");
-    expel-window = bind ({ key = "bracketright"; } // layoutMsg "expel");
+    # the focused window out into a column of its own. Scrolling only.
+    consume-window = bind (
+      {
+        key = "bracketleft";
+        enable = !strataLayout;
+      }
+      // layoutMsg "consume"
+    );
+    expel-window = bind (
+      {
+        key = "bracketright";
+        enable = !strataLayout;
+      }
+      // layoutMsg "expel"
+    );
 
-    # Column width, stepping through `scrolling.explicit_column_widths`.
-    column-narrower = bind ({ key = "minus"; } // layoutMsg "colresize -conf");
-    column-wider = bind ({ key = "equal"; } // layoutMsg "colresize +conf");
+    # Column width, stepping through `scrolling.explicit_column_widths`;
+    # under strata's layout, the main area's share, by 5%.
+    column-narrower = bind ({ key = "minus"; } // byLayout "ratio -0.05" (layoutMsg "colresize -conf"));
+    column-wider = bind ({ key = "equal"; } // byLayout "ratio +0.05" (layoutMsg "colresize +conf"));
 
     close-window = bind ({ key = "Q"; } // dsp "hl.dsp.window.close()" "killactive,");
     fullscreen = shifted ({ key = "F"; } // dsp "hl.dsp.window.fullscreen()" "fullscreen, 0");

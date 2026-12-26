@@ -795,10 +795,10 @@ After `state.subscribe`, the daemon sends:
 **`core`**: the daemon itself.
 
 ```json
-{"version": "0.1.0", "protocol": 1, "layout": "scrolling", "firstOpen": ["agents"]}
+{"version": "0.1.0", "protocol": 1, "layout": "strata", "firstOpen": ["agents"]}
 ```
 
-`layout` is `programs.strata.layout`: `"scrolling"` or `"zones"`. `firstOpen` is what a project with nothing in it opens with unless it has its own (`programs.strata.projects.firstOpen`; see [`project.firstOpen`](#projectfirstopen)). Absent from an older daemon.
+`layout` is `programs.strata.layout`: `"strata"` or `"scrolling"` (`"zones"`, the old name of `"strata"`, is reported as `"strata"`). `firstOpen` is what a project with nothing in it opens with unless it has its own (`programs.strata.projects.firstOpen`; see [`project.firstOpen`](#projectfirstopen)). Absent from an older daemon.
 
 **`hyprland`**: the compositor connection and focus.
 

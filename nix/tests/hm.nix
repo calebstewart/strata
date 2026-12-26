@@ -603,7 +603,7 @@ let
       local dir
       dir=$(mktemp -d)
       chmod 700 "$dir"
-      env -i HOME="$dir" XDG_RUNTIME_DIR="$dir" ${pkgs.lib.getExe hyprland} --verify-config -c "$hypr" >"$dir/log" 2>&1 \
+      env -i HOME="$dir" XDG_RUNTIME_DIR="$dir" XDG_CONFIG_HOME=${files}/.config ${pkgs.lib.getExe hyprland} --verify-config -c "$hypr" >"$dir/log" 2>&1 \
         || { cat "$dir/log"; return 1; }
     }
     ${
@@ -683,7 +683,7 @@ let
   expected =
     if isLua then
       [
-        ''["layout"] = "master"''
+        ''["layout"] = "lua:strata"''
         ''["gaps_out"] = 0''
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
@@ -691,7 +691,7 @@ let
         "hl.layer_rule({"
         ''["blur"] = true,''
         ''["ignore_alpha"] = 0.6,''
-        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$"''
+        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop|slot)$"''
         # The desktop widgets fade themselves in; Hyprland does not too.
         ''["no_anim"] = true''
         ''["namespace"] = "^strata-desktop$"''
@@ -720,10 +720,10 @@ let
         ''["stay_focused"] = true''
         ''["dim_around"] = 0.45''
         ''if w ~= nil and w.class == "strata-scratch" then''
-        # The keymap (keymap.nix).
-        ''hl.bind("ALT + H", (hl.dsp.focus({ direction = "l" })), ({ description = "strata:''
-        ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swapcol l")), ({ description = "strata:''
-        ''hl.bind("ALT + SHIFT + J", (hl.dsp.window.move({ direction = "d" })), ({ description = "strata:''
+        # The keymap (keymap.nix), under strata's layout (layout = "zones").
+        ''hl.bind("ALT + H", (hl.dsp.layout("focus left")), ({ description = "strata:''
+        ''hl.bind("ALT + SHIFT + H", (hl.dsp.layout("swap")), ({ description = "strata:''
+        ''hl.bind("ALT + SHIFT + J", (hl.dsp.layout("move down")), ({ description = "strata:''
         ''hl.bind("ALT + Tab", (hl.dsp.exec_cmd("/nix/store/''
         ''/bin/strata project previous")), ({ description = "strata:''
         ''hl.bind("ALT + O", (hl.dsp.exec_cmd("/nix/store/''
@@ -742,8 +742,8 @@ let
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
         "size=14"
-        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$"
-        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop)$"
+        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop|slot)$"
+        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop|slot)$"
         "layerrule=no_anim on, match:namespace ^strata-desktop$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
@@ -786,6 +786,42 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   set -euo pipefail
   units=${files}/.config/systemd/user
   hypr=${files}/.config/hypr/${hyprFile}
+
+  # The layout (#442): `layout = "zones"` here, the old name of strata's.
+  # With Lua, it is the Lua layout, loaded before the settings that name
+  # it, with its options; the window keys send it layout messages. With
+  # hyprlang, which cannot load it, it is still Hyprland's master layout.
+  ${
+    if isLua then
+      ''
+        layout=${files}/.config/hypr/strata/layout.lua
+        test -e "$layout" || { echo "no strata/layout.lua"; exit 1; }
+        grep -qF 'hl.layout.register("strata"' "$layout" \
+          && grep -qF '["terminal_class"] = "Alacritty"' "$layout" \
+          && grep -qF '["side_visible"] = 0' "$layout" \
+          && grep -qF '["ratio"] = 0.6' "$layout" \
+          || { echo "strata/layout.lua lacks the layout or its options"; cat "$layout"; exit 1; }
+        grep -qF 'require("strata.layout")' "$hypr" \
+          && grep -qF '["layout"] = "lua:strata"' "$hypr" \
+          || { echo "the Hyprland config does not load and use strata's layout"; exit 1; }
+        test "$(grep -nF 'require("strata.layout")' "$hypr" | cut -d: -f1)" -lt "$(grep -nF '["layout"] = "lua:strata"' "$hypr" | cut -d: -f1)" \
+          || { echo "strata's layout is named before it is registered"; exit 1; }
+        grep -qF 'hl.dsp.layout("focus left")' "$hypr" \
+          && grep -qF 'hl.dsp.layout("ratio +0.05")' "$hypr" \
+          && grep -qF 'hl.dsp.layout("swap")' "$hypr" \
+          || { echo "the window keys do not drive strata's layout"; exit 1; }
+        if grep -qF 'hl.dsp.layout("consume")' "$hypr"; then
+          echo "the scrolling layout's consume key is bound under strata's layout"; exit 1
+        fi
+      ''
+    else
+      ''
+        grep -qx '  layout=master' "$hypr" || grep -qx 'layout=master' "$hypr" \
+          || { echo "zones is not the master layout with hyprlang"; grep -n layout "$hypr"; exit 1; }
+        test ! -e ${files}/.config/hypr/strata/layout.lua \
+          || { echo "a Lua layout is written for a hyprlang config"; exit 1; }
+      ''
+  }
 
   for unit in strata.target strata-core.service strata-shell.service strata-sidecar.service strata-lock.service strata-lockd.service; do
     test -e "$units/$unit" || { echo "missing $unit"; exit 1; }
@@ -1236,7 +1272,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     && grep -q '^set -s copy-command .*/bin/wl-copy' "$panelConf" \
     || { echo "the scratch panel's tmux is not made invisible:"; cat "$panelConf"; exit 1; }
   panelHypr=${panelFiles}/.config/hypr/${hyprFile}
-  grep -qF 'desktop|scratch)$' "$panelHypr" \
+  grep -qF 'desktop|slot|scratch)$' "$panelHypr" \
     || { echo "the scratch panel's layer is not blurred"; exit 1; }
   ! grep -qE 'stay_focused|dim_around' "$panelHypr" \
     || { echo "the scratch window's rules stay with the panel backend"; grep -nE 'stay_focused|dim_around' "$panelHypr"; exit 1; }

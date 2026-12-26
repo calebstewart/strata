@@ -25,15 +25,36 @@ let
 
   colours = theme.roles cfg.palette;
 
-  # "zones" has no layout of its own in Hyprland. Until strata-core places
-  # windows into zones itself (a follow-up to #3), master is the closest
-  # built-in shape: one large area plus a stack.
+  # strata's own layout (#442) is a Lua one (./layout.lua), registered as
+  # `lua:strata`; "zones" is its old name. The hyprlang config cannot load
+  # it, so there "zones" stays Hyprland's master layout, the closest
+  # built-in shape (one large area plus a stack), and "strata" is refused.
+  strataLayout = cfg.layout == "strata" || cfg.layout == "zones";
   hyprLayout =
-    {
-      scrolling = "scrolling";
-      zones = "master";
-    }
-    .${cfg.layout};
+    if cfg.layout == "scrolling" then
+      "scrolling"
+    else if isLua then
+      "lua:strata"
+    else
+      "master";
+
+  # ./layout.lua with its options before it, as `local options`: loaded by
+  # home-manager's `require` before the settings that name the layout.
+  layoutOptions = {
+    ratio = cfg.layoutOptions.ratio;
+    side_visible = cfg.layoutOptions.sideVisible;
+    # The agent window's title (AGENT_WINDOW_TITLE_PREFIX in
+    # crates/strata-core/src/project/mod.rs), the design viewer's app id
+    # (nix/hm/design.nix) and the terminal's.
+    agent_title_prefix = "Agents · ";
+    design_class = "strata-design";
+    terminal_class = cfg.terminal.appId;
+  };
+  layoutLua = ''
+    -- strata's layout: nix/hm/layout.lua, written by programs.strata.
+    local options = ${lib.generators.toLua { } layoutOptions}
+  ''
+  + builtins.readFile ./layout.lua;
 
   # The compositor settings strata depends on: no gaps, 1px borders, the
   # layout, and border colours from the palette. Each is mkDefault so a host
@@ -68,7 +89,7 @@ let
     };
 
     # Two columns visible on a laptop screen. Only read by the scrolling
-    # layout, so harmless under "zones".
+    # layout, so harmless under the others.
     scrolling.column_width = lib.mkDefault 0.5;
 
     # A notification click hands the app an XDG activation token (#339).
@@ -81,14 +102,15 @@ let
   # Blur behind the glass layer surfaces: the overlay, the palette, the
   # toasts, the status line's hover peek, the agent inbox, the system
   # monitor, the notification centre, the volume and brightness pill, the
-  # portal and polkit cards, the desktop widgets, and the scratch terminal
-  # when it is a panel (scratch.nix; its dim is the palette's). `ignore_alpha` skips pixels more
+  # portal and polkit cards, the desktop widgets, the slot badge (#442), and
+  # the scratch terminal when it is a panel (scratch.nix; its dim is the
+  # palette's). `ignore_alpha` skips pixels more
   # transparent than the threshold, so only the glass panel is blurred, not
   # the clear space (or the soft shadow, at most half opaque, and the dim of
   # the palette, the inbox and the system monitor, at 0.45, and the notification centre's, at 0.35) around it. The glass
   # (0.78) and the overlay's shade (0.82) are above it. The lock screen is
   # deliberately not matched.
-  glassNamespaces = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop${lib.optionalString scratchPanel "|scratch"})$";
+  glassNamespaces = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop|slot${lib.optionalString scratchPanel "|scratch"})$";
   scratchPanel = cfg.scratch.enable && cfg.scratch.backend == "panel";
   glassIgnoreAlpha = "0.6";
   # The desktop widgets fade themselves in (shell/desktop/DesktopWindow.qml).
@@ -201,6 +223,13 @@ in
         '';
       }
       {
+        assertion = isLua || cfg.layout != "strata";
+        message = ''
+          programs.strata.layout = "strata" is a Lua layout, which needs
+          wayland.windowManager.hyprland.configType = "lua".
+        '';
+      }
+      {
         assertion = isLua || luaOnly == [ ];
         message = "These programs.strata.binds set the autoConsuming flag, which only the Lua config has: ${
           lib.concatMapStringsSep ", " (bind: bind.name) luaOnly
@@ -211,6 +240,10 @@ in
         message = "These key combinations are bound more than once by programs.strata.binds: ${lib.concatStringsSep ", " duplicates}.";
       }
     ];
+
+    wayland.windowManager.hyprland.extraLuaFiles = lib.mkIf (isLua && strataLayout) {
+      "strata/layout" = layoutLua;
+    };
 
     wayland.windowManager.hyprland.settings =
       (if isLua then { config = hyprSettings; } else hyprSettings)
