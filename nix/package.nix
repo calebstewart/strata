@@ -14,6 +14,10 @@
   # them, and `nix flake check` builds the tests beside the package rather
   # than after it.
   testsOnly ? false,
+  # The commit it was built from (the flake's short rev), for the system
+  # monitor's About view. Only in passthru: the derivation, and so the
+  # build, does not change with it.
+  rev ? null,
 }:
 let
   common = {
@@ -120,6 +124,8 @@ let
         --zsh <($out/bin/strata completions zsh) \
         --fish <($out/bin/strata completions fish)
     '';
+
+    passthru = { inherit rev; };
 
     meta = {
       description = "Daemon (strata-core) and CLI (strata) for the strata desktop";

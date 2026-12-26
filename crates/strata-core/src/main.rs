@@ -186,6 +186,12 @@ async fn run(config: Config) -> Result<(), String> {
     );
 
     let hypr = hypr::Hypr::new(hypr::Locator::Env, config.hyprland.dispatch_syntax);
+    // The system monitor's About view (#397), taken before `config` moves.
+    let about_sources = sysmon::AboutSources {
+        hypr: hypr.clone(),
+        terminal: config.terminal.command.first().cloned(),
+        config: config.about.clone(),
+    };
     let (hypr_tx, hypr_rx) = mpsc::channel(256);
     tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
@@ -617,7 +623,7 @@ async fn run(config: Config) -> Result<(), String> {
     calendar::rpc::register(&mut registry, calendar.clone());
     weather::rpc::register(&mut registry, weather);
     // The system monitor popup (#397): samples only while it watches.
-    sysmon::register(&mut registry, sysmon::Sysmon::new());
+    sysmon::register(&mut registry, sysmon::Sysmon::new(), about_sources);
     share::register(
         &mut registry,
         shares,
