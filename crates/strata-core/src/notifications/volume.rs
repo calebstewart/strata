@@ -1,8 +1,7 @@
 //! The volume keys' sound (#422): a sound when the system volume changes,
-//! so the user hears the new level. Off by default
-//! (`notifications.sound.events.volume`); the volume keys' script calls
-//! `sound.volumeChanged` after `wpctl` returns (nix/hm/keymap.nix), only
-//! when the option is on.
+//! so the user hears the new level (`notifications.sound.events.volume`,
+//! on by default). The volume keys' script calls `sound.volumeChanged`
+//! after `wpctl` returns (nix/hm/keymap.nix), only when the option is on.
 //!
 //! This is not [`super::level`]'s preview: that one is for strata's own
 //! sound level, and plays once after the changes stop. Here a press sounds
