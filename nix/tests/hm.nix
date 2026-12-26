@@ -177,6 +177,47 @@ let
       modules = [ { programs.strata.notifications.sound.disableKdeSounds = false; } ];
     }).config.home.activation.strataKdeSounds.data;
   soundInstalled = builtins.elem soundTheme soundHm.home.packages;
+  # The toolkits' theme (#447). The main home has it as it comes: on, with
+  # the default (dark) palette. Then a light palette, the theme off, a home
+  # with themes of the user's own, hyprqt6engine, and Qt 5 beside Qt 6.
+  themeDconf = cfgOf: cfgOf.dconf.settings."org/gnome/desktop/interface" or { };
+  themeQtVar = cfgOf: cfgOf.home.sessionVariables.QT_QPA_PLATFORMTHEME or "";
+  themeLightHm =
+    (hm.extendModules {
+      modules = [
+        {
+          # Catppuccin Latte's two ends: text darker than the background.
+          programs.strata.palette = (import ../theme.nix { inherit (pkgs) lib; }).defaultPalette // {
+            base00 = "eff1f5";
+            base05 = "4c4f69";
+          };
+        }
+      ];
+    }).config;
+  themeOffHm = (hm.extendModules { modules = [ { programs.strata.theme.enable = false; } ]; }).config;
+  themeOwnHm =
+    (hm.extendModules {
+      modules = [
+        {
+          gtk.theme.name = "Mine";
+          gtk.iconTheme.name = "MyIcons";
+          qt.platformTheme.name = "kde";
+          home.pointerCursor.name = "MyCursor";
+        }
+      ];
+    }).config;
+  themeHyprQtHm =
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata.theme.qt = {
+            engine = "hyprqt6engine";
+            package = pkgs.hello;
+          };
+        }
+      ];
+    }).config;
+  themeQt5Hm = (hm.extendModules { modules = [ { programs.strata.theme.qt.qt5 = true; } ]; }).config;
   # A tile or slider listed twice fails evaluation (an assertion, which
   # homeManagerConfiguration throws; the same home without it evaluates).
   evaluates =
@@ -663,6 +704,148 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .weather == {"enable": false, "units": "metric"}
     and .tiles == {"approved": []}
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
+  # The cursor reaches Hyprland's own environment, in either format.
+  grep -q 'XCURSOR_THEME.*Adwaita' ${files}/.config/hypr/${hyprFile} \
+    && grep -q 'XCURSOR_SIZE.*24' ${files}/.config/hypr/${hyprFile} \
+    || { echo "the cursor theme does not reach Hyprland's env"; cat ${files}/.config/hypr/${hyprFile}; exit 1; }
+  ${luaOnly ''
+    # The toolkits' theme (#447), as it comes: GTK 3 on adw-gtk3's dark
+    # variant, GTK 4 with no theme, the palette as libadwaita's named
+    # colours in both, the icons and the cursor.
+    gtk3=${files}/.config/gtk-3.0
+    gtk4=${files}/.config/gtk-4.0
+    for line in gtk-theme-name=adw-gtk3-dark gtk-icon-theme-name=Papirus-Dark \
+        gtk-cursor-theme-name=Adwaita gtk-cursor-theme-size=24 gtk-application-prefer-dark-theme=true; do
+      grep -qx "$line" $gtk3/settings.ini \
+        || { echo "GTK 3's settings.ini lacks $line"; cat $gtk3/settings.ini; exit 1; }
+    done
+    grep -qx 'gtk-icon-theme-name=Papirus-Dark' $gtk4/settings.ini \
+      && ! grep -q 'gtk-theme-name' $gtk4/settings.ini \
+      || { echo "GTK 4's settings.ini: no icon theme, or a theme"; cat $gtk4/settings.ini; exit 1; }
+    for css in $gtk3/gtk.css $gtk4/gtk.css; do
+      for line in 'window_bg_color #1e1e2e' 'window_fg_color #cdd6f4' 'view_bg_color #181825' \
+          'card_bg_color #313244' 'accent_bg_color #89b4fa' 'accent_fg_color #1e1e2e' \
+          'destructive_bg_color #f38ba8' 'success_color #a6e3a1' 'warning_color #f9e2af'; do
+        grep -qx "@define-color $line;" $css \
+          || { echo "$css lacks $line"; cat $css; exit 1; }
+      done
+      ! grep -q '@import' $css || { echo "$css imports a theme"; cat $css; exit 1; }
+    done
+    test ${
+      builtins.toJSON (
+        builtins.toJSON {
+          inherit (themeDconf hm.config)
+            color-scheme
+            gtk-theme
+            icon-theme
+            cursor-theme
+            cursor-size
+            ;
+        }
+      )
+    } = '{"color-scheme":"prefer-dark","cursor-size":24,"cursor-theme":"Adwaita","gtk-theme":"adw-gtk3-dark","icon-theme":"Papirus-Dark"}' \
+      || { echo "dconf's interface keys are not the theme's"; exit 1; }
+
+    # Qt: qt6ct alone, Fusion, and a colour scheme of three rows of 22
+    # colours with the palette in QPalette's places (Window is the 11th,
+    # Highlight the 13th).
+    qtct=${files}/.config/qt6ct/qt6ct.conf
+    grep -qx 'style=Fusion' $qtct && grep -qx 'custom_palette=true' $qtct \
+      && grep -qx 'icon_theme=Papirus-Dark' $qtct \
+      || { echo "unexpected qt6ct.conf"; cat $qtct; exit 1; }
+    qtColors=$(sed -n 's/^color_scheme_path=//p' $qtct)
+    test "$(head -n1 "$qtColors")" = '[ColorScheme]' \
+      && test "$(grep -cE '^(active|disabled|inactive)_colors=(#ff[0-9a-f]{6}, ){21}#ff[0-9a-f]{6}$' "$qtColors")" = 3 \
+      || { echo "the Qt colour scheme is not three rows of 22 colours"; cat "$qtColors"; exit 1; }
+    test "$(sed -n 's/^active_colors=//p' "$qtColors" | cut -d, -f11,13 | tr -d ' ')" = '#ff1e1e2e,#ff89b4fa' \
+      || { echo "Window and Highlight are not the background and the accent"; cat "$qtColors"; exit 1; }
+    # Disabled text is tertiary; the rest is as active.
+    test "$(sed -n 's/^disabled_colors=//p' "$qtColors" | cut -d, -f1,11 | tr -d ' ')" = '#ff7f849c,#ff1e1e2e' \
+      || { echo "unexpected disabled colours"; cat "$qtColors"; exit 1; }
+    test ${themeQtVar hm.config} = qt6ct \
+      || { echo "QT_QPA_PLATFORMTHEME is not qt6ct"; exit 1; }
+    ! test -e ${files}/.config/qt5ct \
+      || { echo "qt5ct.conf is written without theme.qt.qt5"; exit 1; }
+
+    toolkit=${files}/.config/hypr/hyprtoolkit.conf
+    for line in 'background = 0xff1e1e2e' 'base = 0xff181825' 'text = 0xffcdd6f4' \
+        'accent = 0xff89b4fa' 'font_family = Inter' 'font_family_monospace = Test Mono' \
+        'icon_theme = Papirus-Dark'; do
+      grep -qx "$line" $toolkit || { echo "hyprtoolkit.conf lacks $line"; cat $toolkit; exit 1; }
+    done
+
+    # A light palette: the light theme, icons and scheme, and dark text on
+    # nothing: the accent is nearer the light background, so text on it is
+    # the dark foreground.
+    light=${themeLightHm.home-files}/.config
+    grep -qx 'gtk-theme-name=adw-gtk3' $light/gtk-3.0/settings.ini \
+      && grep -qx 'gtk-icon-theme-name=Papirus-Light' $light/gtk-3.0/settings.ini \
+      && ! grep -q 'prefer-dark' $light/gtk-3.0/settings.ini \
+      && grep -qx '@define-color accent_fg_color #4c4f69;' $light/gtk-4.0/gtk.css \
+      && grep -qx 'icon_theme=Papirus-Light' $light/qt6ct/qt6ct.conf \
+      || { echo "a light palette does not get the light theme"; cat $light/gtk-3.0/settings.ini $light/gtk-4.0/gtk.css; exit 1; }
+    test ${(themeDconf themeLightHm).color-scheme} = prefer-light \
+      || { echo "a light palette's dconf colour scheme is not prefer-light"; exit 1; }
+
+    # Off: none of it, as before the option.
+    test ${
+      pkgs.lib.boolToString (
+        themeOffHm.gtk.enable
+        || themeOffHm.qt.enable
+        || themeOffHm.home.pointerCursor.enable
+        || themeDconf themeOffHm != { }
+      )
+    } = false \
+      || { echo "theme.enable = false still sets GTK, Qt, the cursor or dconf"; exit 1; }
+    for f in gtk-3.0 gtk-4.0 qt6ct hypr/hyprtoolkit.conf; do
+      ! test -e ${themeOffHm.home-files}/.config/$f \
+        || { echo "theme.enable = false still writes $f"; exit 1; }
+    done
+    ! grep -q XCURSOR ${themeOffHm.home-files}/.config/hypr/${hyprFile} \
+      || { echo "theme.enable = false still sets Hyprland's cursor"; exit 1; }
+
+    # Themes of the user's own win, and reach what strata tells: dconf,
+    # hyprtoolkit and Hyprland. Another platform theme leaves no qt6ct.conf.
+    own=${themeOwnHm.home-files}/.config
+    grep -qx 'gtk-theme-name=Mine' $own/gtk-3.0/settings.ini \
+      && grep -qx 'gtk-icon-theme-name=MyIcons' $own/gtk-3.0/settings.ini \
+      && grep -qx 'gtk-cursor-theme-name=MyCursor' $own/gtk-3.0/settings.ini \
+      && grep -qx 'icon_theme = MyIcons' $own/hypr/hyprtoolkit.conf \
+      && grep -q 'XCURSOR_THEME.*MyCursor' $own/hypr/${hyprFile} \
+      || { echo "the user's own themes do not win"; cat $own/gtk-3.0/settings.ini $own/hypr/hyprtoolkit.conf; exit 1; }
+    ! test -e $own/qt6ct \
+      || { echo "qt6ct.conf is written beside another platform theme"; exit 1; }
+    test ${
+      builtins.toJSON (
+        builtins.toJSON {
+          inherit (themeDconf themeOwnHm) gtk-theme icon-theme cursor-theme;
+          qt = themeQtVar themeOwnHm;
+        }
+      )
+    } = '{"cursor-theme":"MyCursor","gtk-theme":"Mine","icon-theme":"MyIcons","qt":"kde"}' \
+      || { echo "the user's own themes do not reach dconf, or Qt's is replaced"; exit 1; }
+
+    # hyprqt6engine: its own file with the same colour scheme, from a
+    # package the user supplies; without one, evaluation fails.
+    hyprqt=${themeHyprQtHm.home-files}/.config/hypr/hyprqt6engine.conf
+    grep -qx '  style = Fusion' $hyprqt && grep -qx '  icon_theme = Papirus-Dark' $hyprqt \
+      && test "$(sed -n 's/^  color_scheme = //p' $hyprqt)" = "$qtColors" \
+      || { echo "unexpected hyprqt6engine.conf"; cat $hyprqt; exit 1; }
+    test ${themeQtVar themeHyprQtHm} = hyprqt6engine \
+      && ! test -e ${themeHyprQtHm.home-files}/.config/qt6ct \
+      || { echo "hyprqt6engine is not the platform theme alone"; exit 1; }
+    test ${
+      pkgs.lib.boolToString (evaluatesWith {
+        programs.strata.theme.qt.engine = "hyprqt6engine";
+      })
+    } = false \
+      || { echo "hyprqt6engine without a package evaluates"; exit 1; }
+
+    # Qt 5 beside Qt 6: qt5ct's file too, under the name both answer to.
+    cmp ${themeQt5Hm.home-files}/.config/qt5ct/qt5ct.conf ${themeQt5Hm.home-files}/.config/qt6ct/qt6ct.conf \
+      && test ${themeQtVar themeQt5Hm} = qt5ct \
+      || { echo "theme.qt.qt5 does not set qt5ct up"; exit 1; }
+  ''}
   ${luaOnly ''
     # The sound theme package reaches strata-core before the fallback, and
     # its theme reaches GTK 3 and dconf; the default theme reaches dconf too.

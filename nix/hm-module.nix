@@ -26,6 +26,8 @@
 #   hm/idle.nix      the idle chain through hypridle (declares its own
 #                    options)
 #   hm/alacritty.nix  Alacritty's colours from the palette
+#   hm/theme.nix     the toolkits' theme: GTK, Qt, hyprtoolkit, the cursor and
+#                    icons from the palette (declares its own options)
 #   hm/share.nix     the screen-share picker: xdph's xdph.conf (declares its
 #                    own options)
 #   hm/nightlight.nix  night light: hyprsunset's service (declares its own
@@ -66,6 +68,7 @@
     ./hm/keymap.nix
     ./hm/idle.nix
     ./hm/alacritty.nix
+    ./hm/theme.nix
     ./hm/share.nix
     ./hm/portals.nix
     ./hm/polkit.nix
