@@ -1037,6 +1037,14 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
             await self.core.next(),
             ("agent.host.intake", {"number": 12, "session": "s1", "action": "github_get"}),
         )
+        # Nor the hook's message, which waits for the user's Send.
+        self.core.results["agent.host.intake"] = {"decision": "deny", "reason": "declined"}
+        async with self.host._report_lock:
+            answer = await asyncio.wait_for(
+                session.intake_tool("send_message", {"to": "Drawer", "message": "Hi", "tool_use_id": "t1"}), 5
+            )
+        self.assertEqual(answer["decision"], "deny")
+        await self.core.next()
         # Nor the proposal tools.
         self.assertIsNone(session.session_tool)
         # Any other session has its design and proposal tools, and no

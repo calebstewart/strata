@@ -185,7 +185,13 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         # loaded, and may allow Bash or Edit, so permission rules cannot be
         # what keeps it read-only.
         self.assertIsNone(options.setting_sources)
-        self.assertEqual(options.tools, ["Read", "Grep", "Glob"])
+        # And Claude Code's messaging tools, SendMessage behind strata's
+        # hook (never allowed outright).
+        self.assertEqual(options.tools, ["Read", "Grep", "Glob", "ListAgents", "SendMessage"])
+        self.assertNotIn("SendMessage", options.allowed_tools)
+        assert options.hooks is not None
+        (matcher,) = options.hooks["PreToolUse"]
+        self.assertEqual((matcher.matcher, matcher.on_failure), ("SendMessage", "block"))
         for tool in ("Bash", "Edit", "MultiEdit", "Write", "NotebookEdit"):
             self.assertNotIn(tool, options.tools)  # type: ignore[operator]
             self.assertIn(tool, options.disallowed_tools)
@@ -233,7 +239,7 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(append.rstrip().endswith(snapshot))
         # As Claude Code is started.
         command = SubprocessCLITransport("", options)._build_command()
-        self.assertEqual(command[command.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(command[command.index("--tools") + 1], "Read,Grep,Glob,ListAgents,SendMessage")
         self.assertIn("Bash", command[command.index("--disallowedTools") + 1].split(","))
         # Under --strict-mcp-config the in-process server is still there:
         # it is in the SDK's own --mcp-config.
@@ -245,6 +251,10 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         # Without a way to reach strata-core, no server and nothing allowed.
         bare = ClaudeBackend().options("s1", "/src/x", False, ask, intake_snapshot=snapshot)
         self.assertEqual((bare.mcp_servers, bare.allowed_tools), ({}, []))
+        # Nor any messaging: no hook could ask the user.
+        self.assertEqual(bare.tools, ["Read", "Grep", "Glob"])
+        self.assertIn("SendMessage", bare.disallowed_tools)
+        self.assertIsNone(bare.hooks)
 
         # Other sessions keep every tool and the user's MCP servers.
         other = ClaudeBackend().options("s1", "/src/x", False, ask)

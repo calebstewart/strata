@@ -823,6 +823,8 @@ impl AgentService {
             agent.loaded = false;
         }
         Self::note_host_detached_locked(&mut inner);
+        // Intake's waiting SendMessage calls came through it.
+        Self::drop_all_intake_messages_locked(&mut inner);
         self.publish(&mut inner);
     }
 
@@ -915,6 +917,11 @@ impl AgentService {
         {
             self.publish(&mut inner);
         }
+        // The SendMessage the user sent from intake's card: its receipt
+        // ([`super::intake_message`]).
+        if Self::observe_intake_send_locked(&mut inner, &id, message) {
+            self.publish(&mut inner);
+        }
         // A message held from another session waits in the conversation,
         // as a request does, until it is delivered or dropped.
         if let Some(frame) = hold {
@@ -995,8 +1002,9 @@ impl AgentService {
         let agent = Self::hosted(&mut inner, &id)?;
         agent.loaded = false;
         let busy = agent.state.is_busy();
-        // Nothing waits on its requests any more.
+        // Nothing waits on its requests any more, nor on its message's card.
         self.drop_requests_locked(&mut inner, &id);
+        Self::drop_intake_message_locked(&mut inner, &id, "the orchestrator's session closed");
         // Nor does anything in it run.
         if let Some(live) = inner.live.get_mut(&id) {
             live.end_session(now);

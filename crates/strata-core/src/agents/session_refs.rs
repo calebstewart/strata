@@ -75,7 +75,8 @@ pub struct Resolved {
     /// Another open session has the same title (its Claude Code name):
     /// when this one started, as `ListAgents` tells them apart.
     pub same_name_started: Option<String>,
-    /// The sender can message it (not intake's read-only orchestrator).
+    /// The sender can message it. Every sender can now (intake's
+    /// orchestrator through its card); kept for the sentence's tests.
     pub can_message: bool,
 }
 
@@ -88,6 +89,22 @@ pub enum Kind {
     Terminal(&'static str),
     /// Closed: its worktree is kept; how long ago, if known.
     Ended(Option<String>),
+}
+
+/// The name Claude Code has for `agent`, what `SendMessage` takes: its
+/// title, unless that has not reached Claude Code yet (it goes after a
+/// turn), and its directory's name until then.
+pub(super) fn claude_name(inner: &super::Inner, agent: &super::machine::Agent) -> Option<String> {
+    let dir = || {
+        agent
+            .cwd
+            .as_deref()
+            .map(|cwd| link::display_name(Path::new(cwd)))
+    };
+    if inner.title_pending.contains(&agent.id) {
+        return dir();
+    }
+    agent.title.clone().or_else(dir)
 }
 
 /// Whether `c` can be part of a referenced branch.
@@ -303,7 +320,9 @@ impl AgentService {
             let Some(sender) = inner.agents.get(id) else {
                 return Vec::new();
             };
-            let can_message = sender.intake.is_none();
+            // Intake's orchestrator can too: each of its messages waits
+            // for the user's Send ([`super::intake_message`]).
+            let can_message = true;
             let project = sender.intake.or_else(|| {
                 sender
                     .cwd
@@ -328,21 +347,7 @@ impl AgentService {
                     .iter()
                     .find_map(|w| inner.agents.get(&w.agent).map(|a| (*w, a)));
                 if let Some((w, a)) = open {
-                    // The name Claude Code has for it: its title, unless
-                    // that has not reached Claude Code yet (it goes after
-                    // a turn), and its worktree's name until then.
-                    let name_of = |agent: &super::machine::Agent| -> Option<String> {
-                        let dir = || {
-                            agent
-                                .cwd
-                                .as_deref()
-                                .map(|cwd| link::display_name(Path::new(cwd)))
-                        };
-                        if inner.title_pending.contains(&agent.id) {
-                            return dir();
-                        }
-                        agent.title.clone().or_else(dir)
-                    };
+                    let name_of = |agent: &super::machine::Agent| claude_name(&inner, agent);
                     let dir = link::display_name(Path::new(&w.path));
                     let name = name_of(a).unwrap_or_else(|| dir.clone());
                     let title = a.title.clone().unwrap_or(dir);

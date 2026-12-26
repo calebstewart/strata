@@ -1300,12 +1300,28 @@ Item {
                                     Text {
                                         id: sender
 
-                                        width: parent.width - envelope.implicitWidth - parent.spacing
+                                        width: Math.min(implicitWidth, parent.width - envelope.implicitWidth - viaIntake.width - 2 * parent.spacing)
                                         elide: Text.ElideRight
                                         textFormat: Text.PlainText
                                         text: row.item.from ?? "another session"
                                         color: Theme.foreground
                                         font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
+                                    }
+
+                                    // Sent by the project's intake on the
+                                    // user's Send (#375): strata's own
+                                    // attribution, taken out of the text.
+                                    Text {
+                                        id: viaIntake
+
+                                        objectName: "viaIntake"
+                                        visible: row.item.viaIntake === true
+                                        width: visible ? implicitWidth : 0
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
+                                        text: "via intake · sent on your approval"
+                                        color: Theme.text3
+                                        font: Theme.hint
                                     }
                                 }
 

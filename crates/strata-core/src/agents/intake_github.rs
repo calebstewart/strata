@@ -299,6 +299,12 @@ impl AgentService {
                  told with their next message)",
             ));
         }
+        if intake.message.card.is_some() {
+            return Err(RpcError::invalid_params(
+                "a message to a session waits for the user's Send: propose the write once it \
+                 is answered",
+            ));
+        }
         // One card at a time: the session proposal is closed.
         let closed_proposal = intake.proposal.take().is_some();
         intake.github.write = Some(write.clone());

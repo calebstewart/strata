@@ -214,7 +214,8 @@ pub enum Body {
     /// A message from another Claude Code session ([`peer`]): who sent it
     /// (`from`, its name), the address a reply goes to, and the message,
     /// also as markdown made safe to draw. `midTurn`: the agent took it in
-    /// while working; otherwise it began a turn.
+    /// while working; otherwise it began a turn. `viaIntake`: the project's
+    /// intake sent it, on the user's Send.
     PeerMessage {
         from: String,
         address: Option<String>,
@@ -222,6 +223,10 @@ pub enum Body {
         truncated: bool,
         blocks: Vec<markdown::Block>,
         mid_turn: bool,
+        /// Sent by the project's intake orchestrator on the user's Send
+        /// ([`super::intake_message`]).
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        via_intake: bool,
     },
     /// What a local slash command (`/model`, `/cost`, `/context`) printed,
     /// as plain text; `is_error` when it went to stderr.

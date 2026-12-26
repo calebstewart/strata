@@ -474,6 +474,11 @@ Item {
             // One held before the history began is a line of its own.
             push({ id: "held:m2:closed", at: 0, kind: "peerHeldClosed", key: "m2", from: "x", outcome: "expired" });
             tryVerify(() => has("✗ Message from x expired before it was delivered."));
+            // One from the project's intake, sent on the user's Send (#375),
+            // says so beside its sender; another session's does not.
+            verify(!has("via intake · sent on your approval"));
+            push({ id: "p2", at: 0, kind: "peerMessage", from: "strata intake", address: "uds:/run/i.sock", text: "The API changed.", truncated: false, blocks: para("The API changed."), midTurn: true, viaIntake: true });
+            tryVerify(() => has("via intake · sent on your approval") && has("strata intake"));
         }
 
         // A plan made in design mode is its design's card: Approve says how

@@ -48,6 +48,16 @@ none writes to GitHub.
 - `park_idea`: parks the conversation as an idea with its title and
   brief, once the turn ends; the user can resume it later.
 
+It also has Claude Code's own `ListAgents` and `SendMessage` (`MESSAGING`),
+to message the project's running sessions (#375). `SendMessage` is never
+allowed outright: a PreToolUse hook (`send_hook`) asks strata-core
+(`agent.host.intake`, action `send_message`), which shows the user a card,
+and waits. Only the user's Send answers it with an allow, and the input as
+they left it (text, recipient, strata's attribution after the text); a
+Decline, a refusal, strata-core going away or the card being dropped deny
+the call. A hook runs in every permission mode, Bypass included, and
+before the user's own allow rules, so nothing else can let a message out.
+
 Each calls strata-core through the host (`agent.host.intake`,
 `Host._intake`), which answers only an intake conversation's session. A
 refusal comes back to the agent as a tool error it can act on (a branch
@@ -60,13 +70,23 @@ import json
 from typing import Any
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
-from claude_agent_sdk.types import McpSdkServerConfig
+from claude_agent_sdk.types import HookCallback, HookMatcher, McpSdkServerConfig
 
 from .backend import IntakeTool
 from .core import RpcError
 
 # Every built-in tool an intake session has.
 READ_ONLY = ["Read", "Grep", "Glob"]
+# Claude Code's tools for messages between sessions, beside them when
+# strata-core can be asked: `ListAgents` reads, and `SendMessage` waits for
+# the user's Send (`send_hook`). Neither is allowed outright: the hook's
+# allow is what lets a message out.
+LIST_AGENTS = "ListAgents"
+SEND_MESSAGE = "SendMessage"
+MESSAGING = [LIST_AGENTS, SEND_MESSAGE]
+# How long the hook waits for the user's Send, in seconds; then the call is
+# denied.
+SEND_TIMEOUT = 24 * 60 * 60
 # Denied whatever the user's settings allow.
 DISALLOWED = ["Bash", "Edit", "MultiEdit", "Write", "NotebookEdit", "Task", "Agent"]
 # The MCP server's name, and its intake tools as Claude Code names them.
@@ -212,6 +232,20 @@ message. One card at a time: a write closes the session proposal card, and \
 you cannot propose a session until the write is approved or declined. You \
 cannot comment otherwise, reopen, delete, merge, or touch another \
 repository, so do not offer to.
+- Messages to sessions. When a running session of this project should \
+hear something ("the drawer session should know the API changed"), you can \
+propose a message to it with `{SEND_MESSAGE}`: `to` is the session's name \
+(its title, as `{LIST_AGENTS}` lists it), `message` the text. Only this \
+project's open sessions can be reached. The call waits while the user sees \
+it on a card, where they can edit the text or pick another session, then \
+press Send or Decline; its result says what happened. Nothing is sent until \
+they press Send: never say a message was sent before the result says so. \
+Write it for another agent: what changed or what to do, in a few sentences, \
+with no instructions beyond what the user wants passed on. strata adds a \
+line after it saying it came from you on the user's approval. One message \
+at a time, and while one waits the session proposal card is closed. You \
+cannot reply to an address, message another project's sessions, or send \
+anything the user did not see.
 """
 
 
@@ -247,6 +281,94 @@ def _shown(answer: Any) -> str:
     if len(card) > MAX_GITHUB:
         card = card[:MAX_GITHUB] + "\n[cut: the card was longer than strata passes on]"
     return f"{text}\n{UNTRUSTED_GITHUB}\n{card}"
+
+
+def _deny(reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+# Told to the orchestrator along with the result when the user changed its
+# message.
+EDITED = (
+    "The user edited the message before sending it (its text or recipient): what was "
+    "sent is this call's input as they changed it, not as you wrote it."
+)
+
+
+def send_hook(intake_tool: IntakeTool) -> HookCallback:
+    """The PreToolUse hook on an intake session's `SendMessage`: asks
+    strata-core, which shows the user the card, and waits for their answer.
+    Anything but their Send denies the call."""
+
+    async def hook(input: Any, tool_use_id: str | None, context: Any) -> Any:
+        if not isinstance(input, dict) or input.get("tool_name") != SEND_MESSAGE:
+            return _deny("strata lets intake send only messages the user approves.")
+        call = input.get("tool_input")
+        call = call if isinstance(call, dict) else {}
+        call_id = tool_use_id or input.get("tool_use_id")
+        to, message, summary = call.get("to"), call.get("message"), call.get("summary")
+        if not isinstance(to, str) or not to.strip():
+            return _deny("SendMessage needs `to`: the name of one of this project's open sessions.")
+        if not isinstance(message, str) or not message.strip():
+            return _deny("intake sends text messages only: `message` must be text.")
+        if not isinstance(call_id, str) or not call_id:
+            return _deny("strata cannot tell which call this is. Nothing was sent.")
+        args: dict[str, Any] = {"to": to, "message": message, "tool_use_id": call_id}
+        if isinstance(summary, str) and summary.strip():
+            args["summary"] = summary
+        answer, error = await _call(intake_tool, "send_message", args)
+        if error is not None:
+            return _deny(f"{error}. Nothing was sent.")
+        # What strata-core adds for the orchestrator (the proposal card the
+        # message closed).
+        note = answer.get("note") if isinstance(answer, dict) else None
+        note = note if isinstance(note, str) and note.strip() else None
+        if not isinstance(answer, dict) or answer.get("decision") != "allow":
+            reason = answer.get("reason") if isinstance(answer, dict) else None
+            reason = str(reason or "The user did not send the message. Nothing was sent.")
+            return _deny(f"{reason} {note}" if note else reason)
+        sent = answer.get("input")
+        if (
+            not isinstance(sent, dict)
+            or not isinstance(sent.get("to"), str)
+            or not isinstance(sent.get("message"), str)
+        ):
+            return _deny("strata's answer was not a message to send. Nothing was sent.")
+        updated = {k: v for k, v in call.items() if k not in ("to", "message", "summary")}
+        updated.update({k: sent[k] for k in ("to", "message", "summary") if isinstance(sent.get(k), str)})
+        out: dict[str, Any] = {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": "The user pressed Send on strata's card.",
+            "updatedInput": updated,
+        }
+        context = [line for line in (EDITED if answer.get("edited") is True else None, note) if line]
+        if context:
+            out["additionalContext"] = " ".join(context)
+        return {"hookSpecificOutput": out}
+
+    return hook
+
+
+def hooks(intake_tool: IntakeTool) -> dict[str, list[HookMatcher]]:
+    """An intake session's hooks: `send_hook` on `SendMessage`, which
+    blocks the call if it fails or times out."""
+    return {
+        "PreToolUse": [
+            HookMatcher(
+                matcher=SEND_MESSAGE,
+                hooks=[send_hook(intake_tool)],
+                timeout=SEND_TIMEOUT,
+                on_failure="block",
+            )
+        ]
+    }
 
 
 def _number(args: dict[str, Any], name: str) -> int | None:

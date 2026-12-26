@@ -25,7 +25,9 @@ Each session runs with Claude Code's own system prompt, with design mode's
 guidance appended, and the `strata` MCP server (`design`), whose tools open
 and close the session's design through strata-core. An intake session
 (`intake`) has read-only tools instead, the `strata` server's intake tools
-(`intake.server`), and the intake guidance and its snapshot appended.
+(`intake.server`), and the intake guidance and its snapshot appended; and
+`ListAgents` and `SendMessage`, the latter behind strata's hook
+(`intake.hooks`), which waits for the user's Send.
 """
 
 from __future__ import annotations
@@ -503,6 +505,7 @@ class ClaudeBackend:
         # Every built-in tool, unless the session is an intake one.
         tools: list[str] | None = None
         disallowed: list[str] = []
+        hooks: dict[str, Any] | None = None
         if intake_snapshot is not None:
             # Project intake: read-only, whatever the user's settings allow
             # (they are loaded all the same), and none of their MCP servers.
@@ -514,6 +517,12 @@ class ClaudeBackend:
             if intake_tool is not None:
                 servers[intake.SERVER] = intake.server(intake_tool)
                 allowed = list(intake.TOOLS)
+                # Messages to the project's sessions: `SendMessage` waits
+                # for the user's Send in the hook, never allowed outright.
+                tools += intake.MESSAGING
+                hooks = intake.hooks(intake_tool)
+            else:
+                disallowed += intake.MESSAGING
             prompt["append"] = intake.system_prompt(intake_snapshot)
         elif design_tool is not None:
             # Session proposals: beside the design tools, in the same
@@ -558,6 +567,9 @@ class ClaudeBackend:
             tools=tools,
             allowed_tools=allowed,
             disallowed_tools=disallowed,
+            # strata's own (an intake session's gate on SendMessage); the
+            # user's hooks come from their settings, beside these.
+            hooks=hooks,  # type: ignore[arg-type]
             extra_args=extra,
             max_buffer_size=MAX_MESSAGE,
             env=self._env(session[:8]),
