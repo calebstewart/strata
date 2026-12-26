@@ -18,10 +18,7 @@
 //!    that cannot be played falls back to step 6's sound.
 //! 4. Portal `"default"`: the app wants the shell's sound, so step 5 is
 //!    skipped.
-//! 5. The app plays its own sounds: it is in `selfSounding`, or the
-//!    notification came from KDE's KNotifications (an `x-kde-eventId` hint,
-//!    [`Hint::Own`]), which plays the event's sound in the app itself.
-//!    Silence.
+//! 5. The app is in `selfSounding` (it plays its own sounds): silence.
 //! 6. Urgency and source: `critical`, `agent` (`normal` if unset), else
 //!    `normal`. None for a transient notification (an OSD) unless critical.
 //!
@@ -101,10 +98,6 @@ pub enum Hint {
     },
     /// A portal file-descriptor sound, already checked ([`checked_fd`]).
     Fd(Arc<OwnedFd>),
-    /// Nothing named, and the sender plays its own sound: KNotifications
-    /// (an fdo `x-kde-eventId` hint) plays the event's sound itself,
-    /// through libcanberra, when the event's config says so (#423).
-    Own,
 }
 
 impl Hint {
@@ -312,8 +305,7 @@ pub fn choose(n: &Incoming, rule: Option<Rule>, s: &Settings) -> Option<Request>
             request.names = level;
         }
         Hint::Default => request.names = level,
-        Hint::Own if app => return None,
-        Hint::Unset | Hint::Own => {
+        Hint::Unset => {
             if app && s.plays_its_own(n) {
                 return None;
             }
@@ -965,18 +957,6 @@ mod tests {
             ..n("discord")
         };
         assert!(choose(&agent_named, None, &s).is_some());
-        // KNotifications plays its own, whatever the list says.
-        let kde = Incoming {
-            sound: Hint::Own,
-            ..n("kteatime")
-        };
-        assert!(choose(&kde, None, &s).is_none());
-        // A named sound still beats it (3).
-        let kde_named = Incoming {
-            sound: Hint::fdo(false, None, Some("bell".into())),
-            ..kde.clone()
-        };
-        assert!(choose(&kde_named, None, &s).is_some());
 
         // 4: portal default beats 5.
         let portal = Incoming {

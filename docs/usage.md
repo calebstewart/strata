@@ -46,7 +46,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+Q` | `close-window` | Close the window |
 | `Mod+Shift+F` | `fullscreen` | Fullscreen |
 | `Mod+Shift+Space` | `toggle-floating` | Float or tile the window |
-| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before |
+| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before; over comms or research, leaves the space instead |
 | `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to that project, and follow it |
 | `Mod+O` | `move-project-to-monitor` | Move the project to the [other monitor](#two-monitors) |
 | `Mod+Shift+O` | `move-window-to-monitor` | Send the window to the project on the other monitor |
@@ -303,14 +303,16 @@ A notification that toasts plays a sound from your freedesktop sound theme: `mes
 
 Sounds follow the toasts. No toast means no sound: focus mode, an app's rule, low urgency, while sharing your screen, and an update to a notification whose toast is still up (a download's progress) are all silent. The lock screen is the exception: a notification that would have toasted still makes its sound there, since the sound says only that something arrived. With the lid shut and no external display, nothing plays.
 
-Many chat apps play their own sounds, and strata can't tell when they do. So strata stays quiet for the ones it knows (Discord and its clients, Slack, Signal, Telegram, Element, Teams for Linux, KTeaTime) and plays for everything else. KDE apps play the sound their notification settings give each event, so strata also stays quiet for notifications sent through KDE's KNotifications. The order:
+Many chat apps play their own sounds, and strata can't tell when they do. So strata stays quiet for the ones it knows (Discord and its clients, Slack, Signal, Telegram, Element, Teams for Linux) and plays for everything else. The order:
 
 1. An app that asks for silence gets silence. fdo apps ask with `suppress-sound`, portal apps with `sound` set to `silent`.
 2. An app you set to **silent** makes no sound.
 3. An app that names a sound gets it: `sound-name` from the theme, or `sound-file` (a local file of at most 1 MiB). A portal app can also hand over a sound file.
 4. A portal app that asks for the `default` sound gets one, even if it's on the built-in list.
-5. Apps on the built-in list, and KDE apps' KNotifications notifications, make no sound.
+5. Apps on the built-in list make no sound.
 6. Everything else plays the sound for its urgency. A transient notification (an on-screen display, say) plays none unless it's critical.
+
+KDE apps play their notifications' sounds themselves, so strata turns those off ([`disableKdeSounds`](configuration.md#sounds)) and plays its own for them as for any app. A KDE event that only makes a sound, with no notification, is then silent. To keep KDE's sounds, turn the option off and add the KDE apps you use to `selfSounding`.
 
 If an app you use doubles up (Discord in a browser tab, say), set it to silent with `m` or `strata notifications rule`. If the app's own sound is off and you want strata's, take it off the built-in list ([`selfSounding`](configuration.md#sounds)).
 
@@ -487,7 +489,7 @@ Two spaces that belong to no project slide over the current one, on the focused 
 - **Comms** (`Mod+C`) holds Signal and Discord clients side by side. The classes are set by `spaces.comms.classes`. Apps in `spaces.comms.apps` start at login.
 - **Research** (`Mod+R`) is Chromium with its own profile, kept across reboots. If the browser was closed, the key starts it again.
 
-While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`.
+While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`. `Mod+Tab` closes it too, on any config, and never opens one: from a project it goes to the previous project.
 
 ## Scratch terminal
 

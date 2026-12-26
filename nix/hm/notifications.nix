@@ -6,11 +6,24 @@
 {
   lib,
   config,
+  pkgs,
   strataShellConfig,
   ...
 }:
 let
   cfg = config.programs.strata;
+  sound = cfg.notifications.sound;
+
+  # KDE apps' own sounds (#423): KNotifications plays an event's sound in
+  # the app (libcanberra) and still sends the notification, with no sound
+  # hint, so strata would add its own. kdeglobals' [Sounds] Enable is
+  # KNotifications' global switch, read by running apps too. It is merged
+  # in with kwriteconfig6, not linked, since KDE apps write kdeglobals
+  # themselves. A marker in strata's state remembers that strata set it, so
+  # turning the option off takes back only strata's own value.
+  kconfig = pkgs.kdePackages.kconfig;
+  kdeSoundsMarker = lib.escapeShellArg "${config.xdg.stateHome}/strata/kde-sounds-off";
+  kdeSoundsKey = "--file kdeglobals --group Sounds --key Enable";
 
   # The full store path rather than `strata` from PATH: Hyprland's exec
   # environment is whatever started the compositor, which need not include
@@ -171,17 +184,26 @@ in
           "im.riot.Riot"
           "teams-for-linux"
           "com.github.IsmaelMartinez.teams_for_linux"
-          # Its popup comes from its tray icon, without KNotifications'
-          # x-kde-eventId, and the sound from a KNotifications event (#423).
-          "org.kde.kteatime"
         ];
         description = ''
           Apps that play their own notification sounds, so strata stays quiet
           for them unless one asks for a sound (`sound-name`, `sound-file`, or
-          the portal's `default`). KDE apps' KNotifications popups are
-          recognised without it. Named as for `mute`. Setting this replaces
+          the portal's `default`). Named as for `mute`. Setting this replaces
           the list; to add to it, use
           `options.programs.strata.notifications.sound.selfSounding.default ++ [ … ]`.
+        '';
+      };
+      disableKdeSounds = lib.mkOption {
+        type = lib.types.bool;
+        default = sound.enable;
+        defaultText = lib.literalExpression "config.programs.strata.notifications.sound.enable";
+        description = ''
+          Turn off KDE apps' own notification sounds (KNotifications), so
+          strata plays theirs as for any app, and only once. Sets
+          `[Sounds] Enable=false` in `~/.config/kdeglobals`, merged into the
+          file. Off: KDE apps play their event sounds themselves, and strata
+          adds its own unless the app is in `selfSounding`. An event that
+          only plays a sound (no popup) is silent while this is on.
         '';
       };
       # strata's own events (#420). The screenshot and the plug are
@@ -209,6 +231,27 @@ in
     ) cfg.notifications.sound.package;
     gtk.gtk3.extraConfig.gtk-sound-theme-name = lib.mkDefault cfg.notifications.sound.theme;
     dconf.settings."org/gnome/desktop/sound".theme-name = lib.mkDefault cfg.notifications.sound.theme;
+
+    home.activation.strataKdeSounds = lib.hm.dag.entryAfter [ "writeBoundary" ] (
+      if sound.disableKdeSounds then
+        ''
+          if [ "$(${lib.getExe' kconfig "kreadconfig6"} ${kdeSoundsKey})" != false ]; then
+            if run ${lib.getExe' kconfig "kwriteconfig6"} ${kdeSoundsKey} --type bool false; then
+              run mkdir -p "$(dirname ${kdeSoundsMarker})" && run touch ${kdeSoundsMarker}
+            else
+              warnEcho "strata: could not turn off KDE apps' own sounds in kdeglobals (a read-only file?)"
+            fi
+          fi
+        ''
+      else
+        ''
+          if [ -e ${kdeSoundsMarker} ]; then
+            run ${lib.getExe' kconfig "kwriteconfig6"} ${kdeSoundsKey} --delete \
+              && run rm ${kdeSoundsMarker} \
+              || warnEcho "strata: could not turn KDE apps' own sounds back on in kdeglobals"
+          fi
+        ''
+    );
 
     # Toggles focus mode for the focused project: normal notifications go
     # straight to the history, critical ones and the project's own agents
