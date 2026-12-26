@@ -232,6 +232,8 @@ let
         # Firmware update notices (hm/firmware.nix,
         # crates/strata-core/src/firmware).
         firmware = { inherit (cfg.firmware) enable securityOnly; };
+        # Removable drives (hm/drives.nix, crates/strata-core/src/drives).
+        drives.enable = cfg.drives.enable;
         # What a project with nothing in it opens with
         # (crates/strata-core/src/project/first_open.rs).
         projects.firstOpen = map (

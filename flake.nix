@@ -360,6 +360,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Removable drives (#435): the palette's rows, the shade's chips
+          # and where a passphrase request is answered, offscreen.
+          palette-drives = import ./nix/tests/palette-drives.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's Permissions rows, keys and notes, offscreen.
           palette-permissions = import ./nix/tests/palette-permissions.nix {
             inherit pkgs;

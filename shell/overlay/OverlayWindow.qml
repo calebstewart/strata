@@ -7,8 +7,9 @@
 // there are. Its top is the status line grown into tabs (TabStrip), lying
 // exactly over the line. Below: the clock and date, with the day's events
 // under them once a calendar is set up (Agenda, #261), the system tiles, the
-// Agents and Notifications boxes, and below them, while an app runs in the
-// background (#297), the "In the background" box across the shade.
+// Agents and Notifications boxes, and below them, while a removable drive
+// is plugged in (#435), the "Drives" box, and while an app runs in the
+// background (#297), the "In the background" box, each across the shade.
 //
 // Unpinned, the layer surface never takes keyboard focus, so Alt chords keep
 // reaching the focused window. Pinned (a tile's list is open), it takes the
@@ -37,9 +38,11 @@ PanelWindow {
     readonly property var calendar: StrataState.connected ? (StrataState.parts.calendar ?? null) : null
     readonly property bool hasAgenda: !!calendar && calendar.configured === true
     readonly property real topHeight: strip.height + Theme.spaceXl + Math.max(clock.height, tiles.height) + Theme.spaceL
+    readonly property bool hasDrives: drivesBox.rows.length > 0
+    readonly property real drivesHeight: hasDrives ? drivesBox.implicitHeight + Theme.spaceM : 0
     readonly property bool hasBackground: backgroundBox.rows.length > 0
     readonly property real backgroundHeight: hasBackground ? backgroundBox.implicitHeight + Theme.spaceM : 0
-    readonly property real boxesHeight: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight) + backgroundHeight
+    readonly property real boxesHeight: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight) + drivesHeight + backgroundHeight
     readonly property real shadeHeight: Math.min(maxShadeHeight, Math.ceil(topHeight + boxesHeight + Theme.spaceXl))
 
     // 0 hidden .. 1 shown. The shade drops down as it opens and slides back
@@ -133,6 +136,9 @@ PanelWindow {
     onOpenChanged: {
         if (open && hasAgenda)
             StrataState.call("calendar.refresh", {});
+        // And the drives' free space.
+        if (open && hasDrives)
+            StrataState.call("drives.refresh", {});
     }
 
     onPinnedChanged: {
@@ -268,13 +274,17 @@ PanelWindow {
                     // what the boxes above leave, but at least half the room;
                     // each box then says how many more it has.
                     readonly property real topNeeds: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight)
-                    readonly property real backgroundRoom: root.hasBackground ? Math.min(backgroundBox.implicitHeight, Math.max((height - Theme.spaceM) / 2, height - Theme.spaceM - topNeeds)) : 0
+                    // The drives first (a line or two), then the
+                    // background apps in what is left.
+                    readonly property real drivesRoom: root.hasDrives ? Math.min(drivesBox.implicitHeight, Math.max((height - Theme.spaceM) / 3, height - Theme.spaceM - topNeeds)) : 0
+                    readonly property real drivesSpace: root.hasDrives ? drivesRoom + Theme.spaceM : 0
+                    readonly property real backgroundRoom: root.hasBackground ? Math.min(backgroundBox.implicitHeight, Math.max((height - drivesSpace - Theme.spaceM) / 2, height - drivesSpace - Theme.spaceM - topNeeds)) : 0
 
                     Row {
                         id: topBoxes
 
                         width: parent.width
-                        height: parent.height - (root.hasBackground ? boxes.backgroundRoom + Theme.spaceM : 0)
+                        height: parent.height - boxes.drivesSpace - (root.hasBackground ? boxes.backgroundRoom + Theme.spaceM : 0)
                         spacing: Theme.spaceM
 
                         AgentsSection {
@@ -292,11 +302,21 @@ PanelWindow {
                         }
                     }
 
+                    DrivesSection {
+                        id: drivesBox
+
+                        visible: root.hasDrives
+                        y: topBoxes.height + Theme.spaceM
+                        width: parent.width
+                        height: boxes.drivesRoom
+                        host: root.host
+                    }
+
                     BackgroundSection {
                         id: backgroundBox
 
                         visible: root.hasBackground
-                        y: topBoxes.height + Theme.spaceM
+                        y: topBoxes.height + boxes.drivesSpace + Theme.spaceM
                         width: parent.width
                         height: boxes.backgroundRoom
                         host: root.host

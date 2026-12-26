@@ -437,6 +437,17 @@ When fwupd has a firmware update ("Framework System Firmware 0.0.3.8"), strata s
 
 **Update** (or clicking the notice) opens your terminal running `fwupdmgr update`, then your shell, so what it said stays on screen. fwupdmgr asks which device to update and whether to reboot. If fwupd wants a password (not for a signed release from the LVFS), strata's [authentication prompt](#authentication-required) asks. fwupd refuses some updates on battery or below a charge level, and says so in the terminal. strata checks nothing itself. To be told only about security fixes, see the [options](configuration.md#firmware-updates).
 
+### Removable drives
+
+Plugging in a USB stick, a disk or a card sends a notification: "Samsung PSSD T7 · 1 TB", with what is on it ("exFAT · “T7”") and **Mount**. Nothing is mounted until you press it. Mount (or clicking the notification) mounts every filesystem on the drive under `/run/media/$USER/`, and the notification becomes "Samsung PSSD T7 mounted", with **Open in terminal** and **Eject**. polkit lets you mount without a password. If your system asks for one, strata's [authentication prompt](#authentication-required) asks. Drives already plugged in when you log in send nothing, but they are listed.
+
+- **Open in terminal** opens your terminal at the mount point. strata has no file manager.
+- **Eject** unmounts everything on the drive, then powers it off when it can: "Samsung PSSD T7 is safe to remove". If a file on it is still open, it says "Samsung PSSD T7 is in use", with Eject to try again once you have closed it.
+- **An encrypted drive** (LUKS) says **Unlock** instead. The palette asks for its passphrase in a masked field, as for a [Wi-Fi password](#joining-a-wi-fi-network): `Tab` shows what you typed (not while the screen is shared), `Esc` cancels, and a wrong one asks again. Once unlocked, it is mounted. One with nothing strata can mount inside (LVM, say) just says it is unlocked. Eject locks it again. strata never keeps or logs the passphrase.
+- **Pulled out while mounted**: "Samsung PSSD T7 was removed without ejecting". Files being written to it may be lost.
+
+The palette lists each drive: "Mount <drive>", "Unlock <drive>…", "Eject <drive>" and "Open <drive> in terminal" (type "usb", "drive" or "eject"). The shade has a **Drives** box while one is plugged in: a chip per drive with its free space, dimmed while not mounted. Clicking a chip opens a terminal at it, mounts it or unlocks it, and the ⏏ that shows on hover ejects it. Phones (MTP) are not listed. Turning it off is in [configuration](configuration.md#removable-drives).
+
 ### Sounds
 
 A notification that toasts plays a sound from your freedesktop sound themes: `message-new-instant` for normal ones, `message-attention` for an agent that needs you (`message` in themes without it), `dialog-warning` for critical ones. The themes are Ocean, then Yaru for what Ocean lacks, then sound-theme-freedesktop; the module brings all three. Other apps that play theme sounds (GTK 3 and KDE apps) follow the same order. The [options](configuration.md#sounds) choose the [themes](configuration.md#the-sound-theme) and the sounds.

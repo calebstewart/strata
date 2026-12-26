@@ -340,6 +340,19 @@ strata-core's BlueZ pairing agent ([design.md](design.md#bluetooth-pairing)) pai
 - **`bluetooth.respond`**: params `{"id": int, "text": string}`. The PIN (`pin`: 1 to 16 characters) or passkey (`passkey`: up to 6 digits) typed for request `id`. Returns `null`; -32001 for a request that is not up or is another kind, -32602 for params of another shape or a value BlueZ would not take (the error says what is wanted, never what came; the request stays up).
 - **`bluetooth.cancel`**: no params. The user called the pairing off: the request up is rejected and BlueZ is asked to stop pairing (`CancelPairing`). Returns `{"cancelled": bool}`, false when there was nothing to stop.
 
+### Removable drives
+
+strata-core follows udisks (#435) and lists the removable drives in the [`drives` part](#parts). These act on one, by its `id` there. Mount, eject and respond answer once udisks has. What became of each is also a notification (app `Drives`), so a shell can close as it calls. Each is -32603 with what went wrong as the message: "That drive is gone", "udisks is not available", "… is busy mounting", "… is in use", udisks' own words.
+
+- **`drives.mount`**: params `{"id": string}`. Mounts every filesystem on the drive not mounted yet (udisks' `Filesystem.Mount`). A drive that is only a locked container asks for its passphrase instead, as `drives.unlock`. Returns `null`.
+- **`drives.unlock`**: params `{"id": string}`. Asks for a locked drive's passphrase: a request in the part's `requests` (one per drive). Returns `null`.
+- **`drives.shown`**: params `{"id": string}`. A shell shows request `id`. Nothing depends on it. Returns `null`; -32001 for a request that is not listed.
+- **`drives.respond`**: params `{"id": string, "values": {"passphrase": string}}`. Unlocks each locked container on the request's drive with it (`Encrypted.Unlock`), then mounts what is in them once udisks shows a filesystem there (it looks for up to 2 seconds). With none, a notification says the drive is unlocked. A wrong passphrase replaces the request with one under a new id, `retry` true. Any other failure ends the request, with a notification. Returns `null` once that is done; -32001 for a request that is not listed, -32602 for params of another shape (the error never quotes them).
+- **`drives.cancel`**: params `{"id": string}`. The user dismissed the request. Returns `null`; -32001 for a request that is not listed.
+- **`drives.eject`**: params `{"id": string}`. Unmounts each filesystem on the drive and locks each unlocked container, then powers it off (`Drive.PowerOff`) when udisks can, or ejects its media (`Drive.Eject`). Returns `null`.
+- **`drives.open`**: params `{"id": string}`. Opens the terminal at the drive's first mount point. Returns `null`.
+- **`drives.refresh`**: no params. Reads udisks again, and with it the free space. The shade calls it as it opens. Returns `null`.
+
 ### Tray
 
 strata-core is the system tray's StatusNotifierItem watcher and host (#343, [design.md](design.md#tray)): the items apps register are in the [`tray` part](#parts), and these act on them. `id` is an item's id there. Each is -32001 for an item the part doesn't list, and -32603 when the app fails, has no such method, or doesn't answer within 2 seconds ("the app is not responding").
@@ -1485,6 +1498,14 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 ```
 
 `agent` is `off` (the config's `bluetooth.enable` is off), `starting`, `registered` (BlueZ's default agent) or `unavailable` (no system bus, no bluetoothd, or registering failed). `pairing` is the `bluetooth.pair` in progress, else `null`: the device's address, its alias (`""` with none) and BlueZ's icon name. `request` is what BlueZ asks for that pairing, else `null`. `kind` is `confirm` (does `code` match the device's?), `authorize` (pair with no code?), `pin` or `passkey` (typed here, with `bluetooth.respond`), `displayPasskey` (type `code` on the device; `entered` counts the keys typed so far) or `displayPin` (type the PIN `code` on the device). A passkey's `code` is six digits. A display lasts until the pairing ends; the others until answered, cancelled, or BlueZ calls them off. All text is plain.
+
+**`drives`**: the removable drives, by label, and the passphrases asked for them ([Removable drives](#removable-drives)). There only with the config's `drives.enable`.
+
+```json
+{"status": "ready", "drives": [{"id": "/org/freedesktop/UDisks2/drives/Samsung_PSSD_T7_S6WB", "label": "Samsung PSSD T7", "size": 1000204886016, "sizeText": "1 TB", "contents": "exFAT · “T7”", "encrypted": false, "locked": false, "mountable": false, "mounted": true, "mounts": ["/run/media/alex/T7"], "free": 412000000000, "freeText": "412 GB", "canEject": true, "busy": ""}], "requests": [{"id": "drive:1", "kind": "drive", "drive": "/org/freedesktop/UDisks2/drives/Kingston_DataTraveler", "subject": "Kingston DataTraveler", "fields": [{"key": "passphrase", "label": "Passphrase", "secret": true}], "message": "Passphrase for Kingston DataTraveler", "retry": false}]}
+```
+
+`status` is `starting`, `ready` or `unavailable` (no system bus, or udisks does not answer). A drive is one udisks says is removable (`Removable` or `MediaRemovable`), or on USB, with a filesystem or a LUKS container on it that udisks does not mark `HintIgnore` or `HintSystem`. `id` is its udisks object path. `label` is its vendor and model, else a filesystem's label. `contents` says what is on it ("Encrypted" for a locked container). `locked`: a container on it is locked. `mountable`: a filesystem on it is not mounted. `free` is the free space on the first mount point, in bytes, `null` when not mounted. `canEject`: Eject has something to do. `busy` is `mounting`, `unlocking`, `ejecting` or `""`. A request is shaped as the [`secrets` part](#parts)'s, with `kind` `drive`, `drive` the drive's id and `subject` its label. `retry` is true after a wrong passphrase. No passphrase is ever in the part.
 
 **`portalDialogs`**: dialogs the portal backend waits on, oldest first ([Portals](#portals)).
 

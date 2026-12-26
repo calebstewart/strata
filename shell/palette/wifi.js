@@ -132,7 +132,8 @@ function placeholder(r, step) {
 function keys(r, step, sharing) {
     const fields = r.fields ?? [];
     const last = step >= fields.length - 1;
-    const parts = [last ? (r.kind === "wifi" ? "Enter join" : "Enter send") : "Enter next"];
+    const lastKey = r.kind === "wifi" ? "Enter join" : r.kind === "drive" ? "Enter unlock" : "Enter send";
+    const parts = [last ? lastKey : "Enter next"];
     if (step > 0)
         parts.push("Shift+Tab back");
     if (fields[step]?.secret && !sharing)

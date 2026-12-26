@@ -3,8 +3,8 @@
 # strata's authentication agent (#359), dconf (#418), Wayland for nixpkgs'
 # Electron and Chromium apps (#450), gnome-keyring's secrets component for
 # the lock screen (#444), what the portals need of the system (#446),
-# fwupd for the firmware update notices (#437), and GeoClue for apps that
-# ask where you are (#431).
+# fwupd for the firmware update notices (#437), udisks for removable
+# drives (#435), and GeoClue for apps that ask where you are (#431).
 #
 # GeoClue (geolocation.enable, off by default): strata-core is its agent,
 # `strata` (crates/strata-core/src/location), so it joins the whitelist
@@ -59,6 +59,10 @@
 # daemon for firmware updates after fwupd's own metadata refresh
 # (fwupd-refresh.timer, which NixOS's services.fwupd turns on), and a
 # notice's Update runs the system's fwupdmgr in a terminal.
+#
+# udisks: strata-core (home-manager's programs.strata.drives) follows its
+# daemon for removable drives, and mounts, unlocks and ejects them through
+# it. polkit lets the active session do that without a password.
 #
 # gnome-keyring: the lock screen hands the typed password to
 # pam_gnome_keyring (home-manager's programs.strata.lock.gnomeKeyring). The
@@ -167,7 +171,8 @@ in
         authentication agent, which home-manager's
         `programs.strata.polkit.enable` registers in the session. polkit's
         agent helper comes with it (`polkit-agent-helper.socket`). fwupd
-        (`firmware.enable`) turns polkit on by itself.
+        (`firmware.enable`) and udisks (`drives.enable`) turn polkit on by
+        themselves.
       '';
     };
 
@@ -251,6 +256,19 @@ in
         around you are sent to BeaconDB (nixpkgs'
         `services.geoclue2.geoProviderUrl`) for a position, with GeoClue's
         other sources (modem GPS, 3G) where there is hardware.
+      '';
+    };
+
+    drives.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      example = false;
+      description = ''
+        Turn udisks on (`services.udisks2.enable`, as a default) for
+        strata's removable drives (home-manager's `programs.strata.drives`):
+        a notification when a drive is plugged in, with Mount, and Eject
+        and Open in terminal in the palette and the shade. fwupd
+        (`firmware.enable`) turns udisks on by itself.
       '';
     };
 
@@ -361,6 +379,9 @@ in
           '';
         }
       ];
+    })
+    (lib.mkIf cfg.drives.enable {
+      services.udisks2.enable = lib.mkDefault true;
     })
     (lib.mkIf (cfg.chargeLimit != null) {
       services.upower.enable = lib.mkDefault true;

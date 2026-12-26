@@ -693,6 +693,29 @@ programs.strata.firmware.enable = true;
 
 Without fwupd, or with its daemon not answering, strata-core says so once in its log and announces nothing.
 
+## Removable drives
+
+Options under `programs.strata.drives`; see [Removable drives](usage.md#removable-drives). strata-core follows udisks and sends a notification when a drive is plugged in. Nothing is mounted until you ask.
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `true` | Follow removable drives. Off: strata-core never asks udisks, and the palette and the shade list no drives |
+
+udisks is the system's. strata's NixOS module turns it on:
+
+```nix
+# configuration.nix, or the system's modules in a flake
+imports = [ strata.nixosModules.default ];
+# On by default; false leaves services.udisks2 to the host.
+programs.strata.drives.enable = true;
+```
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `drives.enable` | `true` | Turn on `services.udisks2` (as a default). udisks' module turns polkit on as well. fwupd's module (`firmware.enable`) turns udisks on by itself, so a host's own `services.udisks2.enable = false` needs `firmware.enable = false` too |
+
+Without udisks, strata-core says so once in its log and lists no drives.
+
 ## Agents
 
 Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.claude-code.enable` is set.

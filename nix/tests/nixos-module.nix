@@ -18,6 +18,7 @@
 # geolocation (#431) is off by default; on, GeoClue whitelists the `strata`
 # agent beside nixpkgs' own, without the demo agent, from the static source
 # (NixOS's location.*, refused without it) or from Wi-Fi.
+# udisks (#435) likewise, with drives.enable and services.udisks2.enable.
 {
   pkgs,
   nixpkgs,
@@ -45,15 +46,22 @@ let
     }).config;
   limited = eval { chargeLimit = 85; };
   plain = eval { };
-  # fwupd's own module turns polkit on, so firmware goes too.
+  # fwupd's and udisks' own modules turn polkit on, so they go too.
   noPolkit = eval {
     polkit.enable = false;
     firmware.enable = false;
+    drives.enable = false;
   };
   noPortals = eval { portals.enable = false; };
   noOzone = eval { ozoneWayland.enable = false; };
   noFirmware = eval { firmware.enable = false; };
   fwupdOff = evalWith { } { services.fwupd.enable = false; };
+  # fwupd's module turns udisks on as well, so firmware goes too.
+  noDrives = eval {
+    drives.enable = false;
+    firmware.enable = false;
+  };
+  udisksOff = evalWith { firmware.enable = false; } { services.udisks2.enable = false; };
   keyring = eval { gnomeKeyring.enable = true; };
   keyringSecrets = keyring.systemd.user.services.gnome-keyring-secrets;
   keyringForcedOff = evalWith { gnomeKeyring.enable = true; } {
@@ -106,6 +114,9 @@ assert plain.services.fwupd.enable;
 assert plain.systemd.timers.fwupd-refresh.wantedBy == [ "timers.target" ];
 assert !noFirmware.services.fwupd.enable;
 assert !fwupdOff.services.fwupd.enable;
+assert plain.services.udisks2.enable;
+assert !noDrives.services.udisks2.enable;
+assert !udisksOff.services.udisks2.enable;
 assert keyring.services.gnome.gnome-keyring.enable;
 assert
   keyringSecrets.serviceConfig.ExecStart
