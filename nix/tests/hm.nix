@@ -373,14 +373,14 @@ let
     (hm.extendModules { modules = [ { programs.strata.nightLight.enable = false; } ]; })
     .config.home-files;
   # strata's lock screen turned off: the volume keys call strata-shell's
-  # pill alone. And the volume keys' sound turned on (#422): they call
-  # strata-core too.
+  # pill alone. And the volume keys' sound turned off (#422): they do not
+  # call strata-core either.
   noLockFiles =
     (hm.extendModules {
       modules = [
         {
           programs.strata.lock.enable = false;
-          programs.strata.notifications.sound.events.volume.enable = true;
+          programs.strata.notifications.sound.events.volume.enable = false;
         }
       ];
     }).config.home-files;
@@ -822,7 +822,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .notifications.sound.events.powerUnplug == {"enable": false, "name": "power-unplug"}
     and .notifications.sound.events.batteryCritical.name == "battery-caution"
     and .notifications.sound.events.preview == {"enable": true, "name": "audio-volume-change"}
-    and .notifications.sound.events.volume == {"enable": false, "name": "audio-volume-change"}
+    and .notifications.sound.events.volume == {"enable": true, "name": "audio-volume-change"}
     and (.notifications.sound.selfSounding | any(. == "vesktop"))
     and (.notifications.sound.player | test("^/nix/store/[^/]*-pipewire-[^/]*/bin/pw-play$"))
     and .notifications.sound.theme == "strata"
@@ -1650,27 +1650,27 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     test "$(grep -c 'call osd' "$noLockKey")" = 1 \
       || { echo "with the lock off, strata-key-$kind still calls a lock screen"; cat "$noLockKey"; exit 1; }
   done
-  # The volume keys' sound (#422): off by default, and then their script
-  # does not call strata-core at all. On, the volume and mute keys ask it
-  # for the sound beside the pill's calls, after wpctl; the mic and
-  # brightness keys never do.
+  # The volume keys' sound (#422): on by default, and the volume and mute
+  # keys ask strata-core for the sound beside the pill's calls, after
+  # wpctl; the mic and brightness keys never do. Off, their script does
+  # not call strata-core at all.
   for kind in volume mic brightness; do
     for from in ${files} ${noLockFiles}; do
       key=$(grep -o "/nix/store/[^ \"]*-strata-key-$kind" $from/.config/hypr/${hyprFile} | head -n1)
       want=0
-      if [ "$kind" = volume ] && [ "$from" = ${noLockFiles} ]; then want=1; fi
+      if [ "$kind" = volume ] && [ "$from" = ${files} ]; then want=1; fi
       test "$(grep -c '/bin/strata sound volume-changed >/dev/null 2>&1 &$' "$key")" = "$want" \
         || { echo "strata-key-$kind: $want calls for the volume sound expected"; cat "$key"; exit 1; }
     done
   done
-  volumeKey=$(grep -o '/nix/store/[^ "]*-strata-key-volume' ${noLockFiles}/.config/hypr/${hyprFile} | head -n1)
+  volumeKey=$(grep -o '/nix/store/[^ "]*-strata-key-volume' ${files}/.config/hypr/${hyprFile} | head -n1)
   test "$(grep -n -m1 -e '^"\$@"$' "$volumeKey" | cut -d: -f1)" -lt "$(grep -n 'sound volume-changed' "$volumeKey" | cut -d: -f1)" \
     && test "$(grep -n 'sound volume-changed' "$volumeKey" | cut -d: -f1)" -lt "$(grep -n -x 'wait' "$volumeKey" | cut -d: -f1)" \
     || { echo "the volume sound is not asked for between wpctl and the wait"; cat "$volumeKey"; exit 1; }
-  test "$(grep -o "$volumeKey" ${noLockFiles}/.config/hypr/${hyprFile} | wc -l)" = 3 \
+  test "$(grep -o "$volumeKey" ${files}/.config/hypr/${hyprFile} | wc -l)" = 3 \
     || { echo "volume up, down and mute do not all run the volume key's script"; exit 1; }
   volumeCore=$(grep -o -- '--config /nix/store/[^ ]*' ${noLockFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
-  ${pkgs.lib.getExe pkgs.jq} -e '.notifications.sound.events.volume == {"enable": true, "name": "audio-volume-change"}' "$volumeCore" >/dev/null \
+  ${pkgs.lib.getExe pkgs.jq} -e '.notifications.sound.events.volume == {"enable": false, "name": "audio-volume-change"}' "$volumeCore" >/dev/null \
     || { echo "sound.events.volume does not reach strata-core"; exit 1; }
   grep -qF 'call osd brightness "$percent"' "$(grep -o '/nix/store/[^ "]*-strata-key-brightness' ${files}/.config/hypr/${hyprFile} | head -n1)" \
     || { echo "the brightness key does not pass its level"; exit 1; }

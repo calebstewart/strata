@@ -238,8 +238,7 @@ pub enum Event {
     /// after the last change (feedback; [`super::level`]).
     Preview,
     /// The volume keys changed the system volume (#422): a sound at each
-    /// press, a held key's kept apart (feedback; [`super::volume`]). Off
-    /// by default.
+    /// press, a held key's kept apart (feedback; [`super::volume`]).
     Volume,
     /// A hosted agent's long turn ended well, or failed, while the user was
     /// elsewhere (#421; [`turn`]).
@@ -1569,14 +1568,22 @@ mod tests {
     }
 
     #[test]
-    fn the_volume_keys_sound_is_off_until_asked_for() {
+    fn the_volume_keys_sound_has_its_own_switch() {
+        // On by default, as the preview (strata's own level) is.
         let s = Settings::default();
-        assert!(feedback(Event::Volume, &s, false, false).is_none());
-        // The preview (strata's own level) does not depend on it.
+        assert!(feedback(Event::Volume, &s, false, false).is_some());
         assert!(feedback(Event::Preview, &s, false, false).is_some());
 
+        // Each switch is its own.
         let mut events = crate::config::SoundEvents::default();
-        events.volume.enable = true;
+        events.volume.enable = false;
+        let off = Settings {
+            events,
+            ..Settings::default()
+        };
+        assert!(feedback(Event::Volume, &off, false, false).is_none());
+        assert!(feedback(Event::Preview, &off, false, false).is_some());
+        let mut events = crate::config::SoundEvents::default();
         events.preview.enable = false;
         let on = Settings {
             events,

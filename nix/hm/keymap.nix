@@ -85,8 +85,7 @@ let
       ${osdCallsAnd also kind}
     ''} ${command}";
 
-  # The volume keys' sound (#422, `notifications.sound.events.volume`, off by
-  # default): strata-core plays it once `wpctl` has returned, so at the new
+  # The volume keys' sound (#422, `notifications.sound.events.volume`): strata-core plays it once `wpctl` has returned, so at the new
   # level, on the default sink, the one the keys change. Beside the pill's
   # calls, so the key takes no longer, and with no strata-core running it
   # fails quietly. Off, the script has no such line. A held key's sounds
