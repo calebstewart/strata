@@ -25,24 +25,15 @@ let
 
   colours = theme.roles cfg.palette;
 
-  # strata's own layout (#442) is a Lua one (./layout.lua), registered as
-  # `lua:strata`; "zones" is its old name. The hyprlang config cannot load
-  # it, so there "zones" stays Hyprland's master layout, the closest
-  # built-in shape (one large area plus a stack), and "strata" is refused.
-  strataLayout = cfg.layout == "strata" || cfg.layout == "zones";
-  hyprLayout =
-    if cfg.layout == "scrolling" then
-      "scrolling"
-    else if isLua then
-      "lua:strata"
-    else
-      "master";
+  # strata's own layout (#442), a Lua one (./layout.lua) registered as
+  # `lua:strata`. Off, `general.layout` is the Hyprland config's own.
+  strataLayout = cfg.layout.enable;
 
   # ./layout.lua with its options before it, as `local options`: loaded by
   # home-manager's `require` before the settings that name the layout.
   layoutOptions = {
-    ratio = cfg.layoutOptions.ratio;
-    side_visible = cfg.layoutOptions.sideVisible;
+    ratio = cfg.layout.ratio;
+    side_visible = cfg.layout.sideVisible;
     # The agent window's title (AGENT_WINDOW_TITLE_PREFIX in
     # crates/strata-core/src/project/mod.rs), the design viewer's app id
     # (nix/hm/design.nix) and the terminal's.
@@ -71,8 +62,8 @@ let
       gaps_in = lib.mkDefault 0;
       gaps_out = lib.mkDefault 0;
       border_size = lib.mkDefault 1;
-      layout = lib.mkDefault hyprLayout;
     }
+    // lib.optionalAttrs strataLayout { layout = lib.mkDefault "lua:strata"; }
     # Lua takes `col` as a nested table; hyprlang spells the key with a dot.
     // (
       if isLua then
@@ -87,10 +78,6 @@ let
       # strength.
       blur.size = lib.mkDefault theme.tokens.glass.blur;
     };
-
-    # Two columns visible on a laptop screen. Only read by the scrolling
-    # layout, so harmless under the others.
-    scrolling.column_width = lib.mkDefault 0.5;
 
     # A notification click hands the app an XDG activation token (#339).
     # Hyprland focuses the window the app presents with it, even on another
@@ -223,9 +210,9 @@ in
         '';
       }
       {
-        assertion = isLua || cfg.layout != "strata";
+        assertion = isLua || !strataLayout;
         message = ''
-          programs.strata.layout = "strata" is a Lua layout, which needs
+          programs.strata.layout.enable is a Lua layout, which needs
           wayland.windowManager.hyprland.configType = "lua".
         '';
       }

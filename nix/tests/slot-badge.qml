@@ -113,7 +113,10 @@ Rectangle {
             tryCompare(pill, "opacity", 1, 2000);
             compare(Slot.label(2), "+2");
             compare(Slot.label(0), "");
-            verify(pill.width >= pill.height);
+            // A rounded square, not a circle or a pill.
+            compare(pill.width, pill.height);
+            compare(pill.radius, Theme.radiusCard);
+            verify(pill.radius < pill.height / 2);
             pill.faded = true;
             tryCompare(pill, "opacity", Theme.slotBadgeFaded, 2000);
             pill.faded = false;

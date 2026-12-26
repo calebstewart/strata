@@ -174,44 +174,32 @@ in
       '';
     };
 
-    layout = lib.mkOption {
-      type = lib.types.enum [
-        "strata"
-        "scrolling"
-        "zones"
-      ];
-      default =
-        if (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua" then
-          "strata"
-        else
-          "scrolling";
-      defaultText = lib.literalMD ''
-        `"strata"` with Hyprland's Lua config, else `"scrolling"`
-      '';
-      description = ''
-        How a project's windows are arranged on this machine.
+    layout = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua";
+        defaultText = lib.literalMD "`true` with Hyprland's Lua config";
+        example = false;
+        description = ''
+          strata's layout (#442): a project's windows placed by kind, the
+          agent window on the left and its designs, terminals and other
+          windows in a column beside it. A Lua layout (`nix/hm/layout.lua`),
+          so it needs Hyprland's Lua config.
 
-        - `strata`: by kind (#442). The agent window on the left, and its
-          designs, terminals and other windows in a column beside it
-          ({option}`programs.strata.layoutOptions`). A Lua layout
-          (`nix/hm/layout.lua`), so it needs Hyprland's Lua config.
-        - `scrolling`: full-height columns in a horizontal strip
-          (Hyprland's built-in scrolling layout).
-        - `zones`: the old name of `strata`. With the hyprlang config,
-          which cannot load a Lua layout, it is still Hyprland's master
-          layout.
-      '';
-    };
+          Off, strata leaves `general.layout` to the Hyprland config, and
+          the window keys are the ones any layout takes: focus and move by
+          direction.
+        '';
+      };
 
-    layoutOptions = {
       ratio = lib.mkOption {
         type = lib.types.numbers.between 0.2 0.8;
         default = 0.6;
         example = 0.55;
         description = ''
-          The agent window's share of the width once anything is beside it,
-          under the `strata` layout. `Mod+-` and `Mod+=` change it for one
-          project until Hyprland restarts.
+          The agent window's share of the width once anything is beside it.
+          `Mod+-` and `Mod+=` change it for one project until Hyprland
+          restarts.
         '';
       };
 
@@ -220,11 +208,11 @@ in
         default = 0;
         example = 1;
         description = ''
-          How many windows the side column shows at once under the `strata`
-          layout. `0` stacks them all. On a small screen, `1` shows one at
-          full height: the newest, unless the one shown has focus. The rest
-          wait off-screen, `Mod+J` and `Mod+K` bring them in, and a badge
-          in the top right corner says how many there are.
+          How many windows the side column shows at once. `0` stacks them
+          all. On a small screen, `1` shows one at full height: the newest,
+          unless the one shown has focus. The rest wait off-screen, `Mod+J`
+          and `Mod+K` bring them in, in the column's order, and a badge in
+          the top right corner says how many there are.
         '';
       };
     };

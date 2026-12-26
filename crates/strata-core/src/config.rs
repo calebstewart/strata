@@ -9,9 +9,9 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
-    /// `programs.strata.layout`: "strata" or "scrolling" ("zones" is read as
-    /// "strata"). Reported in the state stream; the compositor side of it is
-    /// in the Hyprland config (nix/hm/layout.lua).
+    /// "strata" with `programs.strata.layout.enable`, else "hyprland" (the
+    /// Hyprland config's own layout). Reported in the state stream; the
+    /// compositor side of it is in the Hyprland config (nix/hm/layout.lua).
     pub layout: Layout,
     pub hyprland: HyprlandConfig,
     pub terminal: TerminalConfig,
@@ -71,7 +71,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            layout: Layout::Scrolling,
+            layout: Layout::Hyprland,
             hyprland: HyprlandConfig::default(),
             terminal: TerminalConfig::default(),
             snapshot_interval_secs: 15,
@@ -661,7 +661,10 @@ pub struct CommsConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Layout {
-    Scrolling,
+    /// Whatever the Hyprland config sets: strata's layout is off. Older
+    /// configs said "scrolling".
+    #[serde(alias = "scrolling")]
+    Hyprland,
     /// strata's own layout (#442), which "zones" was a placeholder for.
     #[serde(alias = "zones")]
     Strata,
@@ -774,7 +777,7 @@ mod tests {
     #[test]
     fn empty_object_is_the_default() {
         let config: Config = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.layout, Layout::Scrolling);
+        assert_eq!(config.layout, Layout::Hyprland);
         assert_eq!(config.hyprland.dispatch_syntax, DispatchSyntax::Lua);
         assert_eq!(config.terminal.class, "Alacritty");
         assert_eq!(config.agent_host.build, None);
@@ -972,10 +975,8 @@ mod tests {
         // Reported in the state stream by its new name, whichever was read.
         let zones: Config = serde_json::from_str(r#"{"layout": "zones"}"#).unwrap();
         assert_eq!(serde_json::to_value(zones.layout).unwrap(), "strata");
-        assert_eq!(
-            serde_json::to_value(Layout::Scrolling).unwrap(),
-            "scrolling"
-        );
+        let scrolling: Config = serde_json::from_str(r#"{"layout": "scrolling"}"#).unwrap();
+        assert_eq!(serde_json::to_value(scrolling.layout).unwrap(), "hyprland");
     }
 
     #[test]

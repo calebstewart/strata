@@ -163,6 +163,28 @@ end
 -- (they are side by side, rarely stacked this far).
 M.HIDDEN_OFFSET = 100000
 
+-- The first of the `visible` side windows to show so that `key` is among
+-- them, moving the run shown from `first` (a key, or nil) as little as it
+-- can. The run never wraps around the column's end: the slots, top to
+-- bottom, always show the column's order, so stepping through it moves the
+-- windows up or down rather than shuffling them.
+function M.reveal(order, first, key, visible)
+  local at = index_of(order, key)
+  if at == nil or #order == 0 then
+    return first
+  end
+  local from = first and index_of(order, first) or nil
+  if from == nil then
+    from = at - visible + 1
+  elseif at < from then
+    from = at
+  elseif at > from + visible - 1 then
+    from = at - visible + 1
+  end
+  from = math.max(1, math.min(from, #order - visible + 1))
+  return order[from]
+end
+
 -- Pure: the boxes for `items` ({key, kind}, in Hyprland's list order) in
 -- `area`, with the workspace's state `st`, `visible` side windows shown
 -- (0: all) and `active` the focused window's key (or nil). Returns a list
@@ -231,34 +253,34 @@ function M.arrange(area, items, st, visible, active)
     -- Kept for when the next window would hide one: the first shown.
     st.shown = order[1]
   else
-    -- The `visible` side windows from `key` on, wrapping.
-    local function group(key)
-      local first = index_of(order, key)
-      local keys = {}
-      for i = 1, visible do
-        keys[i] = order[(first - 1 + i - 1) % #order + 1]
-      end
-      return keys
-    end
-    local current = st.shown and index_of(order, st.shown) and st.shown or nil
     -- The newest window shows.
+    local first = st.shown
     if #new > 0 then
-      current = new[#new]
+      first = M.reveal(order, first, new[#new], visible)
     end
-    if current == nil then
-      current = order[#order]
+    if first == nil or index_of(order, first) == nil then
+      first = M.reveal(order, nil, order[#order], visible)
     end
     -- But never so that the focused side window is hidden, after a window
     -- maps, closes or moves: the keys would go to a window off-screen. A
     -- design that maps while you type in a terminal waits instead, and the
     -- badge counts it.
-    if active ~= nil and index_of(order, active) and not index_of(group(current), active) then
-      current = active
+    if active ~= nil and index_of(order, active) then
+      first = M.reveal(order, first, active, visible)
     end
-    st.shown = current
+    first = M.reveal(order, first, first, visible)
+    st.shown = first
+    local function group(key)
+      local at = index_of(order, key)
+      local keys = {}
+      for i = 1, visible do
+        keys[i] = order[at + i - 1]
+      end
+      return keys
+    end
     local slots = rows(column, visible)
     local visible_keys = {}
-    for i, key in ipairs(group(current)) do
+    for i, key in ipairs(group(first)) do
       visible_keys[key] = slots[i]
       shown[#shown + 1] = key
     end
@@ -275,7 +297,7 @@ function M.arrange(area, items, st, visible, active)
       end
     end
   end
-  st.last = { main = main.key, side = order, shown = shown }
+  st.last = { main = main.key, side = order, shown = shown, visible = visible }
   return out
 end
 
@@ -384,7 +406,7 @@ function M.message(ws, active, msg)
       end
       target = M.step(st, key, dir == "d" and 1 or -1)
       if target ~= nil and not index_of(last.shown, target) then
-        st.shown = target
+        st.shown = M.reveal(last.side, st.shown, target, last.visible or 1)
       end
     end
     if target ~= nil and target ~= key then
@@ -441,7 +463,7 @@ function M.activated(w)
     return false
   end
   if index_of(st.last.side, key) and not index_of(st.last.shown, key) then
-    st.shown = key
+    st.shown = M.reveal(st.last.side, st.shown, key, st.last.visible or 1)
     return true
   end
   return false

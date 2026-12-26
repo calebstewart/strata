@@ -1,4 +1,4 @@
-// The slot badge's pill (#442): "+2" on glass, the number of side windows
+// The slot badge (#442): "+2" on a rounded square of glass, the number of side windows
 // strata's layout keeps off-screen. Fades to `Theme.slotBadgeFaded` while
 // the pointer is over it (`faded`), so the window under it can be read.
 //
@@ -14,9 +14,10 @@ GlassPanel {
     property int count: 0
     property bool faded: false
 
-    implicitWidth: Math.max(implicitHeight, text.implicitWidth + 2 * Theme.spaceM)
+    // Square, widening only for a count too long to fit ("+12").
+    implicitWidth: Math.max(implicitHeight, text.implicitWidth + 2 * Theme.spaceS)
     implicitHeight: Theme.controlHeight
-    radius: height / 2
+    radius: Theme.radiusCard
     opacity: count <= 0 ? 0 : faded ? Theme.slotBadgeFaded : 1
 
     Behavior on opacity {

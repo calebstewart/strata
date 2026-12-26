@@ -241,6 +241,47 @@ do
   M.arrange(desk, four, st4, 2, "y")
   b = boxes(M.arrange(desk, { four[1], four[3], four[4] }, st4, 2, "y"))
   check("closing the first shown keeps the focused one shown", not b.y.hidden, show(st4.last))
+
+  -- side_visible 2: stepping through the column slides the run shown and
+  -- never wraps it, so the slots keep the column's order.
+  local hl5 = stub_hl()
+  local M5 = load_layout("{ ratio = 0.6, side_visible = 2 }", hl5)
+  local st5 = M5.state
+  local ws = { name = "w" }
+  local function run(active)
+    local s = st5.w or { order = {}, seen = {} }
+    st5.w = s
+    local out = M5.arrange(desk, four, s, 2, active)
+    local b = boxes(out)
+    local keys = {}
+    for _, k in ipairs(s.last.shown) do
+      keys[#keys + 1] = k
+    end
+    return b, keys
+  end
+  run("a")
+  st5.w.order = { "x", "y", "z" }
+  st5.w.shown = "x"
+  local b5, keys = run("y")
+  check("x over y shown", same(keys, { "x", "y" }) and b5.x.box.y < b5.y.box.y, show(keys))
+  M5.message("w", { address = "y", workspace = ws }, "focus down")
+  b5, keys = run("z")
+  check("down from the bottom slot: y moves up, z below it", same(keys, { "y", "z" }) and b5.y.box.y < b5.z.box.y, show(keys))
+  M5.message("w", { address = "z", workspace = ws }, "focus down")
+  b5, keys = run("x")
+  check("down from the last: back to the top, in order", same(keys, { "x", "y" }) and b5.x.box.y < b5.y.box.y, show(keys))
+  M5.message("w", { address = "x", workspace = ws }, "focus up")
+  b5, keys = run("z")
+  check("up from the first: the last two, in order", same(keys, { "y", "z" }) and b5.y.box.y < b5.z.box.y, show(keys))
+  -- Focused from elsewhere: the run moves as little as it can.
+  st5.w.shown = "x"
+  run("x")
+  check("a hidden window focused from elsewhere joins the run", M5.activated({ address = "z", workspace = ws }))
+  _, keys = run("z")
+  check("and the run slides to it", same(keys, { "y", "z" }), show(keys))
+  -- A new window at the column's end: the run slides down to it.
+  check("reveal clamps at the end", M5.reveal({ "p", "q", "r", "s" }, "p", "s", 2) == "r")
+  check("reveal keeps a run that holds the key", M5.reveal({ "p", "q", "r", "s" }, "q", "r", 2) == "q")
 end
 
 ------------------------------------------------------------------------
