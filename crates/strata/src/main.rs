@@ -712,7 +712,7 @@ enum TrayCommand {
 #[derive(Subcommand)]
 enum SoundCommand {
     /// Set the level: `60` (percent), or a step, `+5` or `-5`. A new level
-    /// unmutes, and plays one preview at it.
+    /// unmutes, and plays a preview at it, at once.
     Level {
         #[arg(allow_hyphen_values = true)]
         value: String,
@@ -1821,14 +1821,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 Some(SoundCommand::Mute { to }) => {
                     let params = match to {
-                        MuteTo::On => json!({ "muted": true }),
-                        MuteTo::Off => json!({ "muted": false }),
-                        MuteTo::Toggle => json!({ "toggleMute": true }),
+                        MuteTo::On => json!({ "muted": true, "press": true }),
+                        MuteTo::Off => json!({ "muted": false, "press": true }),
+                        MuteTo::Toggle => json!({ "toggleMute": true, "press": true }),
                     };
                     call(&mut client, "sound.level", params)?
                 }
                 Some(SoundCommand::VolumeChanged) => {
-                    call(&mut client, "sound.volumeChanged", Value::Null)?;
+                    call(&mut client, "sound.volumeChanged", json!({ "press": true }))?;
                     return Ok(());
                 }
             };
@@ -1953,10 +1953,11 @@ fn sound_level_params(text: &str) -> Result<Value, String> {
         return Err(bad());
     }
     let amount = percent / 100.0;
+    // `press`: heard at once, as a key is, not once the changes stop.
     Ok(match t.chars().next() {
-        Some('+') => json!({ "step": amount }),
-        Some('-') => json!({ "step": -amount }),
-        _ => json!({ "level": amount }),
+        Some('+') => json!({ "step": amount, "press": true }),
+        Some('-') => json!({ "step": -amount, "press": true }),
+        _ => json!({ "level": amount, "press": true }),
     })
 }
 
@@ -2962,10 +2963,22 @@ mod tests {
 
     #[test]
     fn awake_durations() {
-        assert_eq!(sound_level_params("60"), Ok(json!({ "level": 0.6 })));
-        assert_eq!(sound_level_params("60%"), Ok(json!({ "level": 0.6 })));
-        assert_eq!(sound_level_params("+5"), Ok(json!({ "step": 0.05 })));
-        assert_eq!(sound_level_params("-5"), Ok(json!({ "step": -0.05 })));
+        assert_eq!(
+            sound_level_params("60"),
+            Ok(json!({ "level": 0.6, "press": true }))
+        );
+        assert_eq!(
+            sound_level_params("60%"),
+            Ok(json!({ "level": 0.6, "press": true }))
+        );
+        assert_eq!(
+            sound_level_params("+5"),
+            Ok(json!({ "step": 0.05, "press": true }))
+        );
+        assert_eq!(
+            sound_level_params("-5"),
+            Ok(json!({ "step": -0.05, "press": true }))
+        );
         assert!(sound_level_params("loud").is_err());
         assert!(sound_level_params("150").is_err());
         assert!(sound_level_params("+-5").is_err());
