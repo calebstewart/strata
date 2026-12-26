@@ -81,6 +81,11 @@ Column {
     // The overlay (Overlay.qml: pin, close, interact, pointerPressed,
     // pointerReleased), or null.
     property var host: null
+    // strata-core can pair a Bluetooth device (its agent is registered):
+    // the Bluetooth list ends with "Pair a new device…", which asks for
+    // the palette's mode (`pairWanted`) and closes the shade.
+    property bool canPair: false
+    signal pairWanted
     // The shade is on screen (open, or sliding away): the now-playing card
     // animates and holds the player it shows.
     property bool shown: false
@@ -368,7 +373,12 @@ Column {
                 system.joinWifi(row.key);
             break;
         case "bluetooth":
-            bluetooth.toggleDevice(row.key);
+            if (row.key === "pair") {
+                host?.close();
+                pairWanted();
+            } else {
+                bluetooth.toggleDevice(row.key);
+            }
             break;
         case "awake":
             if (row.key === "off")
@@ -523,7 +533,8 @@ Column {
     }
 
     // The paired devices to connect or disconnect. A device turning by
-    // itself (reconnecting on its own) is pending too.
+    // itself (reconnecting on its own) is pending too. Then "Pair a new
+    // device…", while strata can pair (#438).
     readonly property var bluetoothList: ({
             title: "Bluetooth · " + bluetoothDevices.length + " paired",
             rows: bluetoothDevices.map(d => {
@@ -538,7 +549,16 @@ Column {
                     pending: pending !== "",
                     error: d.error ?? ""
                 };
-            })
+            }).concat(canPair ? [{
+                        key: "pair",
+                        glyph: "bt",
+                        name: "Pair a new device…",
+                        meta: "",
+                        hoverMeta: "in the palette",
+                        current: false,
+                        pending: false,
+                        error: ""
+                    }] : [])
         })
 
     // A device's glyph from its freedesktop icon name ("audio-headset").

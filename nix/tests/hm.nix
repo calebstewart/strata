@@ -288,6 +288,13 @@ let
     services.hyprpolkitagent.enable = true;
     programs.strata.polkit.enable = false;
   };
+  # strata's Bluetooth agent and blueman's applet both on fails evaluation
+  # (#438): BlueZ keeps one default agent. Either alone evaluates.
+  bothBluetoothAgents = evaluatesWith { services.blueman-applet.enable = true; };
+  bluemanAlone = evaluatesWith {
+    services.blueman-applet.enable = true;
+    programs.strata.bluetooth.enable = false;
+  };
   repeatedTile = evaluates {
     tiles = [
       "spend"
@@ -692,7 +699,7 @@ let
         "hl.layer_rule({"
         ''["blur"] = true,''
         ''["ignore_alpha"] = 0.6,''
-        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop|slot)$"''
+        ''["namespace"] = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|bluetooth|desktop|slot)$"''
         # The desktop widgets fade themselves in; Hyprland does not too.
         ''["no_anim"] = true''
         ''["namespace"] = "^strata-desktop$"''
@@ -742,8 +749,8 @@ let
         # Blur behind the glass layer surfaces (not the lock screen), at the
         # theme's strength.
         "size=14"
-        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop|slot)$"
-        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop|slot)$"
+        "layerrule=blur on, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|bluetooth|desktop|slot)$"
+        "layerrule=ignore_alpha 0.6, match:namespace ^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|bluetooth|desktop|slot)$"
         "layerrule=no_anim on, match:namespace ^strata-desktop$"
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
@@ -898,6 +905,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.share.slurp | endswith("/bin/slurp"))
     and (.capture.pwDump | endswith("/bin/pw-dump"))
     and .polkit == {"enable": true, "maxFailures": 3}
+    and .bluetooth == {"enable": true}
     and .projects == {"firstOpen": ["agents", {"app": "obsidian"}, {"command": ["true"]}]}
     and (has("remote") | not)
     and .nightLight == {"enable": true, "temperature": 4000, "schedule": null}
@@ -1770,6 +1778,18 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
         ""
       else
         "echo 'hyprpolkitagent with strata polkit off does not evaluate'; exit 1"
+    }
+    ${
+      if bothBluetoothAgents then
+        "echo 'strata bluetooth and blueman-applet together do not fail evaluation'; exit 1"
+      else
+        ""
+    }
+    ${
+      if bluemanAlone then
+        ""
+      else
+        "echo 'blueman-applet with strata bluetooth off does not evaluate'; exit 1"
     }
     ${if repeatedTile then "echo 'a repeated overlay tile does not fail evaluation'; exit 1" else ""}
     ${if oddTile then "echo 'a malformed external tile name does not fail evaluation'; exit 1" else ""}

@@ -93,6 +93,26 @@ TestCase {
         compare(Entries.toggles({}), []);
     }
 
+    // "Pair a Bluetooth device…" (#438): only while the adapter is on, not
+    // switching, and strata-core's agent is registered.
+    function test_pairing_needs_bluetooth_on_and_the_agent() {
+        const s = {
+            focus: null,
+            bluetooth: { present: true, enabled: true, pending: "", agent: "registered" }
+        };
+        let list = Entries.toggles(s);
+        compare(keys(list), ["toggle:bluetooth", "bluetooth-pair"]);
+        compare(list[1].label, "Pair a Bluetooth device…");
+        verify(list[1].bluetoothPair);
+        verify(list[1].extra.includes("headphones"));
+        s.bluetooth = { present: true, enabled: true, pending: "", agent: "unavailable" };
+        compare(keys(Entries.toggles(s)), ["toggle:bluetooth"], "no agent");
+        s.bluetooth = { present: true, enabled: false, pending: "", agent: "registered" };
+        compare(keys(Entries.toggles(s)), ["toggle:bluetooth"], "adapter off");
+        s.bluetooth = { present: true, enabled: true, pending: "off", agent: "registered" };
+        compare(keys(Entries.toggles(s)), [], "turning off");
+    }
+
     // Power (#244): the other profiles, and the charge limit's actions.
     function test_power_offers_the_other_profiles_and_the_limit_actions() {
         compare(Entries.power(null), []);

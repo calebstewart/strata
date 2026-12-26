@@ -42,6 +42,8 @@
 //!   shown on the portal card through a stand-in `hyprland-dialog`.
 //! - `polkit`: the polkit authentication agent, whose prompt the shell
 //!   shows.
+//! - `bluetooth`: the BlueZ pairing agent, for the palette's "Pair a
+//!   Bluetooth device…" and the shell's pairing card.
 //! - `fdstore`: systemd's fd store, which keeps keep awake's and the apps'
 //!   inhibitors across a restart.
 //!
@@ -50,6 +52,7 @@
 mod agents;
 mod attention;
 mod awake;
+mod bluetooth;
 mod calendar;
 mod capture;
 mod clipboard;
@@ -377,6 +380,7 @@ async fn run(config: Config) -> Result<(), String> {
 
     let power_store = store.clone();
     let polkit_config = config.polkit.clone();
+    let bluetooth_enable = config.bluetooth.enable;
     let night_store = store.clone();
     let calendar_store = store.clone();
     let weather_store = store.clone();
@@ -631,6 +635,16 @@ async fn run(config: Config) -> Result<(), String> {
     let polkit_agent = polkit_agent(&polkit_config, hub.clone());
     let polkit_enable = polkit_config.enable;
     polkit::rpc::register(&mut registry, polkit_agent.clone());
+    // The BlueZ pairing agent (#438).
+    let bluetooth_agent = bluetooth::Agent::new(
+        hub.clone(),
+        if bluetooth_enable {
+            bluetooth::Status::Starting
+        } else {
+            bluetooth::Status::Off
+        },
+    );
+    bluetooth::rpc::register(&mut registry, bluetooth_agent.clone());
     vpn::rpc::register(&mut registry, vpn);
     if let Some(night_light) = night_light {
         nightlight::rpc::register(&mut registry, night_light);
@@ -712,6 +726,10 @@ async fn run(config: Config) -> Result<(), String> {
     // strata-core about to fail must not register for the session.
     if polkit_enable {
         tokio::spawn(polkit::dbus::run(polkit_agent));
+    }
+    // Likewise: a second strata-core must not take BlueZ's default agent.
+    if bluetooth_enable {
+        tokio::spawn(bluetooth::dbus::run(bluetooth_agent));
     }
     // Both intakes' clicks carry a token, so the app's window comes forward.
     let tokens = notifications::activation::start(hypr::Locator::Env);

@@ -89,7 +89,8 @@ let
   # Blur behind the glass layer surfaces: the overlay, the palette, the
   # toasts, the status line's hover peek, the agent inbox, the system
   # monitor, the notification centre, the volume and brightness pill, the
-  # portal and polkit cards, the desktop widgets, the slot badge (#442), and
+  # portal, polkit and Bluetooth pairing cards, the desktop widgets, the slot
+  # badge (#442), and
   # the scratch terminal when it is a panel (scratch.nix; its dim is the
   # palette's). `ignore_alpha` skips pixels more
   # transparent than the threshold, so only the glass panel is blurred, not
@@ -97,7 +98,7 @@ let
   # the palette, the inbox and the system monitor, at 0.45, and the notification centre's, at 0.35) around it. The glass
   # (0.78) and the overlay's shade (0.82) are above it. The lock screen is
   # deliberately not matched.
-  glassNamespaces = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|desktop|slot${lib.optionalString scratchPanel "|scratch"})$";
+  glassNamespaces = "^strata-(overlay|palette|toasts|peek|inbox|sysmon|notifications|osd|portal|polkit|bluetooth|desktop|slot${lib.optionalString scratchPanel "|scratch"})$";
   scratchPanel = cfg.scratch.enable && cfg.scratch.backend == "panel";
   glassIgnoreAlpha = "0.6";
   # The desktop widgets fade themselves in (shell/desktop/DesktopWindow.qml).

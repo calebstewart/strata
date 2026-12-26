@@ -22,6 +22,7 @@ import Quickshell.Hyprland
 import Quickshell.Wayland
 import QtQuick
 import ".."
+import "../bluetooth"
 
 PanelWindow {
     id: root
@@ -235,6 +236,8 @@ PanelWindow {
                     appTitle: id => (DesktopEntries.byId(id) ?? DesktopEntries.heuristicLookup(id))?.name ?? ""
                     battery: Battery
                     daemon: StrataState
+                    canPair: StrataState.connected && StrataState.parts.bluetooth?.agent === "registered"
+                    onPairWanted: BluetoothPairing.show()
                     now: root.host.now
                     idle: ({
                             managed: ShellConfig.idleManaged,

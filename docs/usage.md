@@ -227,7 +227,7 @@ The status line is the 3px line along the top of each monitor:
 - **Mic.** A slider like volume for the default input, shown when there is one. The icon mutes it, the same as the mic-mute key, and with two or more inputs the chevron opens a list for choosing the input. While an app is listening, its name follows the input's in red and the icon is tinted red.
 - **Brightness.** A slider like volume, shown only when there is a backlight. It names the display it dims, such as "Built-in display · eDP-1".
 - **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
-- **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect.
+- **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect. Its last row, "Pair a new device…", opens [pairing](#pairing-a-bluetooth-device) in the palette.
 - **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle"). When an app is keeping the machine up instead (a copy, a video), the tile is outlined and reads **Held**, naming the app and why ("by Files: copying 3 files"); its list shows each one under **Held by**, with what it stops. The button still turns your own keep awake on; the apps let go when they are done.
 - **Power mode.** Shown with power-profiles-daemon. The value is the profile in use (Power saver, Balanced, Performance), and the tile is tinted while it is not Balanced. The button turns Power saver on, and off again to the profile you had before. Click the rest of the tile to pick a profile. It says when Performance is slowed ("degraded · lap detected") or an app is holding a profile ("held by Steam"). On battery at 20% (`battery.powerSaver`), strata turns Power saver on by itself and shows a pill ("Power saver on · battery at 20%"); the tile then says "battery low · was balanced". Plugging in, or the charge climbing back 5 points, puts the profile back with another pill ("Balanced · plugged in"). A profile you pick in between is kept until you next plug in or unplug.
 - **Charge limit.** Shown when the battery supports a limit (UPower 1.90 or later), such as on a Framework laptop. The battery stops charging at the limit (80% unless you [set another](configuration.md#power)), which is easier on it. The button charges to 100% once, for a trip: the limit comes back on by itself when you next unplug. Pressing it again cancels that, and with the limit off it turns the limit on. The tile's list has the limit, one full charge, and no limit. UPower remembers your choice across reboots.
@@ -322,11 +322,24 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 - "Search conversations…": find a session by what was said in it ([below](#searching-conversations));
 - "App shortcuts…": the keys apps were allowed ([App shortcuts](#app-shortcuts));
 - "Permissions…": what apps were allowed or refused through the portals ([Permissions](#permissions));
+- "Pair a Bluetooth device…", while Bluetooth is on ([below](#pairing-a-bluetooth-device));
 - the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project; while off, also "… for 1 hour" and "… for…", see [focus mode](#notifications)), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
 
 With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
 
 Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`, and first ask your apps: if one wants to finish (a download running), the row says so, "Chromium asked to finish first: 2 downloads", and a second `Enter` goes ahead anyway. Lock runs at once, and so does suspend unless an app is holding it off, when it asks the same way. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name, a project's new name or a design's path. `Esc` or a click outside closes the palette.
+
+### Pairing a Bluetooth device
+
+"Pair a Bluetooth device…" (or "Pair a new device…" at the end of the overlay's Bluetooth list) scans for devices nearby while it is open and lists the ones not paired yet, named ones first. Put the device in pairing mode and it appears; type to filter. `Enter` pairs the one selected.
+
+- **A code to compare** (phones, most headsets with a screen): a card shows six digits and asks whether they match the ones on the device. `Enter` or Pair says yes.
+- **A code to type on the device** (keyboards): the card shows it, and the digits you have typed light up as you go. Press `Enter` on the keyboard itself to finish.
+- **A PIN** (car kits, older headsets, often 0000 or 1234) or a code the device shows: type it on the card and press `Enter`.
+
+On the card, `Enter` counts only half a second after it appears, `Tab` moves between the field, Pair and Cancel, and `Esc` cancels. Once paired, the device is trusted (it reconnects by itself) and connected, and the palette closes; it is in the tile's list from then on. A pairing that fails says why on its row ("Rejected by the device", "Couldn't reach the device. Is it in pairing mode?"); `Enter` tries again. In the palette, `Esc` cancels a pairing in progress, then goes back to the search. Locking the screen ends the scan and any pairing.
+
+strata answers only pairings started here: a device that tries to pair with this machine on its own is refused. There is no key for it by default: bind `palette bluetooth` over Quickshell IPC in `programs.strata.binds`, as for [conversations](#searching-conversations). Turning pairing off, and the other agents it can't run beside, is in [configuration](configuration.md#bluetooth-pairing).
 
 ### Searching conversations
 

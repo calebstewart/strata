@@ -18,6 +18,10 @@ The palette also has "Project intake in …", "Open design for …" and "Hand of
 
 Focus mode, Wi-Fi, Bluetooth and muting the output or the mic are in the palette too, each named for what it will do: "Turn Wi-Fi off", "Unmute mic".
 
+## Pair a Bluetooth device
+
+"Pair a Bluetooth device…" scans for devices nearby and lists the ones not paired yet. `Enter` pairs one: a card shows the code to compare, the code to type on a keyboard, or takes the PIN an older device wants. A paired device is trusted and connected. See [Pairing a Bluetooth device](../../docs/usage.md#pairing-a-bluetooth-device).
+
 ## Clipboard history
 
 `Mod+V` opens the palette on what you have copied since you last unlocked, with a preview of the one selected. Copies from password managers are never kept, and the history is dropped when the screen locks: see [Clipboard history](clipboard.md).

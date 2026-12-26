@@ -302,6 +302,16 @@ strata-core's polkit authentication agent ([design.md](design.md#polkit)) asks f
 - **`polkit.identity`**: params `{"id": int, "uid": int}`. Authenticate as another of the request's `identities`: the attempt under way ends and one for that user starts, without counting as a failure. A uid the request does not list is ignored. Returns `null`; -32001 for a request that is not listed.
 - **`polkit.cancel`**: params `{"id": int}`. The user dismissed the request: polkitd is answered `org.freedesktop.PolicyKit1.Error.Cancelled`. Returns `{"cancelled": bool}`, false when it is gone.
 
+### Bluetooth pairing
+
+strata-core's BlueZ pairing agent ([design.md](design.md#bluetooth-pairing)) pairs a device the shell lists, and asks for what BlueZ wants through the shell: each agent request for that pairing is the [`bluetooth` part](#parts)'s `request` until it ends. A PIN or passkey the user types is sent with `bluetooth.respond`; it is never in the part, and never logged.
+
+- **`bluetooth.pair`**: params `{"address": string}`. Pairs the device (`Device1.Pair()` on the agent's connection), then trusts and connects it. Held open until all of that is done, or the pairing fails. One at a time. Returns `{"paired": true, "connected": bool}` (`connected` false when the device paired but would not connect); -32603 when it failed, with what the palette's row says as the message ("Already pairing a device", "Already paired", "The device is gone", "Bluetooth is not available", "Cancelled", "Rejected by the device", …).
+- **`bluetooth.shown`**: params `{"id": int}`. A shell shows request `id`. One that needs an answer and no client says it shows within 2 seconds is rejected. The pairing card does not say so while the screen is locked. Returns `null`; -32001 for a request that is not up.
+- **`bluetooth.confirm`**: params `{"id": int}`. Yes to a `confirm` or `authorize` request. Returns `null`; -32001 for a request that is not up or is another kind.
+- **`bluetooth.respond`**: params `{"id": int, "text": string}`. The PIN (`pin`: 1 to 16 characters) or passkey (`passkey`: up to 6 digits) typed for request `id`. Returns `null`; -32001 for a request that is not up or is another kind, -32602 for params of another shape or a value BlueZ would not take (the error says what is wanted, never what came; the request stays up).
+- **`bluetooth.cancel`**: no params. The user called the pairing off: the request up is rejected and BlueZ is asked to stop pairing (`CancelPairing`). Returns `{"cancelled": bool}`, false when there was nothing to stop.
+
 ### Tray
 
 strata-core is the system tray's StatusNotifierItem watcher and host (#343, [design.md](design.md#tray)): the items apps register are in the [`tray` part](#parts), and these act on them. `id` is an item's id there. Each is -32001 for an item the part doesn't list, and -32603 when the app fails, has no such method, or doesn't answer within 2 seconds ("the app is not responding").
@@ -1358,6 +1368,14 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 ```
 
 `agent` is `off` (the config's `polkit.enable` is off), `starting`, `registered`, `taken` (another agent is registered for the session; `other` names it when strata-core recognised its process, else `null`) or `unavailable` (no system bus, no polkitd, or registering failed). A request's `message`, `iconName` and `actionId` are polkitd's. `program` and `pid` are who asks: for pkexec (a `commandLine` is set) pkexec itself, otherwise the subject polkitd names; `program` is `""` when the process is gone. `details` are polkitd's other details, `[key, value]` sorted by key, without `polkit.*`, pkexec's `program`, `command_line` and `user*`, and, when `unit` is set, `unit` and `verb`. `unit` is `{"name": string, "verb": string, "description": string, "transient": bool}` for a systemd unit job (`org.freedesktop.systemd1.manage-units` with a `unit` detail), else `null`. `description` is systemd's, filled in when strata-core has asked systemd (at most 500 ms after the request appears); it is `""` until then, for a unit systemd doesn't have or that has no description, and for a transient unit. `transient` marks a new transient unit (`StartTransientUnit`, as run0 and systemd-run call it), which doesn't exist until the request is approved. `identities` are the users polkitd will take, the current user first; `uid` is the one being authenticated. `prompt` is PAM's (`echo` false for a hidden answer), `null` while there is none: before the helper asks, between attempts, while the request is not on screen, or while a fingerprint reader waits. `checking` is true from a response until the helper's next line. `info` and `error` are PAM's last info and error messages (`""` for none); a response clears both. `failures` counts failed attempts; at `maxFailures` the request fails. All text is plain.
+
+**`bluetooth`**: the BlueZ pairing agent, the pairing in progress and what BlueZ asks for it ([Bluetooth pairing](#bluetooth-pairing)).
+
+```json
+{"agent": "registered", "pairing": {"address": "AA:BB:CC:DD:EE:01", "name": "Pixel 8", "icon": "phone", "since": 1798071178000}, "request": {"id": 3, "kind": "confirm", "address": "AA:BB:CC:DD:EE:01", "name": "Pixel 8", "icon": "phone", "code": "048213", "entered": null, "since": 1798071179000}}
+```
+
+`agent` is `off` (the config's `bluetooth.enable` is off), `starting`, `registered` (BlueZ's default agent) or `unavailable` (no system bus, no bluetoothd, or registering failed). `pairing` is the `bluetooth.pair` in progress, else `null`: the device's address, its alias (`""` with none) and BlueZ's icon name. `request` is what BlueZ asks for that pairing, else `null`. `kind` is `confirm` (does `code` match the device's?), `authorize` (pair with no code?), `pin` or `passkey` (typed here, with `bluetooth.respond`), `displayPasskey` (type `code` on the device; `entered` counts the keys typed so far) or `displayPin` (type the PIN `code` on the device). A passkey's `code` is six digits. A display lasts until the pairing ends; the others until answered, cancelled, or BlueZ calls them off. All text is plain.
 
 **`portalDialogs`**: dialogs the portal backend waits on, oldest first ([Portals](#portals)).
 

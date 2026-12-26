@@ -3,8 +3,10 @@
 // and what the tile has asked of them (BluetoothRequests). SystemInfo has
 // one as `bluetooth`.
 //
-// There is no scanning or pairing here: only paired devices are listed, and
-// the tile turns the adapter on and off and connects or disconnects them.
+// The tile lists only paired devices, turns the adapter on and off, and
+// connects or disconnects them. The palette's "Pair a Bluetooth device…"
+// (#438) sets `scanning` while it is up and lists `nearbyDevices`; the
+// pairing itself is strata-core's (crates/strata-core/src/bluetooth).
 import Quickshell
 import Quickshell.Bluetooth
 import QtQuick
@@ -25,6 +27,20 @@ Scope {
     readonly property bool enabled: power === "on"
     // "on" or "off" while turning on or off; "" otherwise.
     readonly property string pending: requests.pending
+
+    // Scan for devices nearby (BlueZ's discovery, on the shell's own bus
+    // connection, so BlueZ stops it if the shell goes away). Only while
+    // the adapter is on.
+    property bool scanning: false
+    readonly property bool discovering: adapter?.discovering ?? false
+
+    // The devices BlueZ knows that are not paired: those a scan found.
+    // { address, name ("" with none of its own), icon }.
+    readonly property var nearbyDevices: (adapter?.devices?.values ?? []).filter(d => d && !d.paired).map(d => ({
+                address: d.address,
+                name: d.deviceName || "",
+                icon: d.icon ?? ""
+            }))
 
     // The paired devices, as BlueZ lists them.
     readonly property var pairedDevices: (adapter?.devices?.values ?? []).filter(d => d && d.paired)
@@ -98,6 +114,24 @@ Scope {
     onActiveChanged: {
         if (!active)
             requests.clearErrors();
+    }
+
+    // Asks BlueZ when it should differ: the scan wanted and the adapter on.
+    // A scan someone else runs is left alone when this one stops.
+    property bool scanAsked: false
+    function syncScan() {
+        const want = scanning && enabled && adapter !== null;
+        if (want === scanAsked)
+            return;
+        scanAsked = want;
+        if (adapter && (want || adapter.discovering))
+            adapter.discovering = want;
+    }
+    onScanningChanged: syncScan()
+    onEnabledChanged: syncScan()
+    onAdapterChanged: {
+        scanAsked = false;
+        syncScan();
     }
 
     BluetoothRequests {

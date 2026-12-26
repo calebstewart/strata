@@ -568,6 +568,16 @@ polkit keeps **one agent per session**. Turn any other one off, or strata-core l
 
 polkit itself is the system's. strata's NixOS module turns it on (`programs.strata.polkit.enable`, on by default, sets `security.polkit.enable` as a default). The password is checked by polkit's helper: with polkit 126 and later it runs as root from `polkit-agent-helper.socket` (on with polkit on NixOS); with older polkit, strata runs the setuid `polkit-agent-helper-1` (`/run/wrappers/bin`, `/usr/lib/polkit-1`, `/usr/libexec`). Either way it runs the `polkit-1` PAM stack, so whatever that stack asks for (a fingerprint, a security key) works as with polkit's own agents.
 
+## Bluetooth pairing
+
+Options under `programs.strata.bluetooth`; see [Pairing a Bluetooth device](usage.md#pairing-a-bluetooth-device). strata-core registers as BlueZ's pairing agent, so the palette can pair a new device and the code to confirm is strata's card.
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `true` | Register strata's agent. Off: strata-core leaves BlueZ's agents alone, and the palette offers no pairing |
+
+BlueZ keeps **one default agent**. With home-manager's `services.blueman-applet.enable` on, the configuration does not evaluate until one of the two is off. Another agent started some other way, and registered after strata-core, takes the default; strata's own pairings still work, but requests strata did not start go to that agent. Bluetooth itself is the system's (`hardware.bluetooth.enable` on NixOS). Without bluetoothd, strata-core waits and registers when it starts.
+
 ## Agents
 
 Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.claude-code.enable` is set.
