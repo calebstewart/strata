@@ -47,6 +47,8 @@
 #                    (declares its own option)
 #   hm/network-secrets.nix  NetworkManager's secret agent: strata-core's
 #                    `secrets` config (declares its own option)
+#   hm/firmware.nix  firmware update notices from fwupd: strata-core's
+#                    `firmware` config (declares its own options)
 #   hm/wallpaper.nix  the wallpaper: swaybg's service (declares its own
 #                    options)
 #   hm/ozone.nix     Wayland for Electron apps: ELECTRON_OZONE_PLATFORM_HINT
@@ -89,6 +91,7 @@
     ./hm/polkit.nix
     ./hm/bluetooth.nix
     ./hm/network-secrets.nix
+    ./hm/firmware.nix
     ./hm/nightlight.nix
     ./hm/wallpaper.nix
     ./hm/ozone.nix

@@ -926,8 +926,8 @@ PanelWindow {
                 extra: p.path,
                 // Home is never closed: it is "home" until focused. A
                 // project on another monitor says which: choosing it
-                // focuses it there.
-                hint: p.active ? "active" : p.monitor ? "on " + p.monitor : p.home ? "home" : p.open ? "open" : "closed",
+                // focuses it there. A closed one says what it still holds.
+                hint: Entries.projectHint(p, StrataState.parts.agents),
                 project: p
             });
         }
@@ -975,7 +975,7 @@ PanelWindow {
                 intake: p
             });
         }
-        // Rename and forget each project (#256).
+        // Rename, close and forget each project (#256).
         for (const e of Entries.projectActions(byActive))
             out.push(e);
         // What approving a design asks for (#386).
@@ -1449,6 +1449,8 @@ PanelWindow {
             beginSpawn(entry.spawn);
         } else if (entry.rename) {
             beginRename(entry.rename);
+        } else if (entry.close) {
+            StrataState.call("project.close", { project: entry.close.id }, err => err ? fail(err.message) : close());
         } else if (entry.forget) {
             StrataState.call("project.forget", { project: entry.forget.id }, err => err ? fail(err.message) : close());
         } else if (entry.intake) {

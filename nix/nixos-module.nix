@@ -2,8 +2,9 @@
 # cannot do as the user: the battery's charge limit (#244), polkit for
 # strata's authentication agent (#359), dconf (#418), Wayland for nixpkgs'
 # Electron and Chromium apps (#450), gnome-keyring's secrets component for
-# the lock screen (#444), what the portals need of the system (#446), and
-# GeoClue for apps that ask where you are (#431).
+# the lock screen (#444), what the portals need of the system (#446),
+# fwupd for the firmware update notices (#437), and GeoClue for apps that
+# ask where you are (#431).
 #
 # GeoClue (geolocation.enable, off by default): strata-core is its agent,
 # `strata` (crates/strata-core/src/location), so it joins the whitelist
@@ -53,6 +54,11 @@
 # Ozone Wayland flags when there is a Wayland display; without it those
 # apps run under XWayland, blurry at a fractional scale. The home-manager
 # module sets ELECTRON_OZONE_PLATFORM_HINT for Electron apps from elsewhere.
+#
+# fwupd: strata-core (home-manager's programs.strata.firmware) asks its
+# daemon for firmware updates after fwupd's own metadata refresh
+# (fwupd-refresh.timer, which NixOS's services.fwupd turns on), and a
+# notice's Update runs the system's fwupdmgr in a terminal.
 #
 # gnome-keyring: the lock screen hands the typed password to
 # pam_gnome_keyring (home-manager's programs.strata.lock.gnomeKeyring). The
@@ -160,7 +166,8 @@ in
         Turn polkit on (`security.polkit.enable`, as a default) for strata's
         authentication agent, which home-manager's
         `programs.strata.polkit.enable` registers in the session. polkit's
-        agent helper comes with it (`polkit-agent-helper.socket`).
+        agent helper comes with it (`polkit-agent-helper.socket`). fwupd
+        (`firmware.enable`) turns polkit on by itself.
       '';
     };
 
@@ -202,6 +209,18 @@ in
         home-manager's `programs.strata.lock.gnomeKeyring.enable`: without
         the secrets component, the first unlock after an autologin that
         starts locked is refused as if the password were wrong.
+      '';
+    };
+
+    firmware.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      example = false;
+      description = ''
+        Turn fwupd on (`services.fwupd.enable`, as a default), with its
+        metadata refresh timer, for strata's firmware update notices
+        (home-manager's `programs.strata.firmware`): one notification per
+        new release, whose Update runs `fwupdmgr update` in a terminal.
       '';
     };
 
@@ -308,6 +327,9 @@ in
           ExecStart = "${config.security.wrapperDir}/gnome-keyring-daemon --start --components=secrets";
         };
       };
+    })
+    (lib.mkIf cfg.firmware.enable {
+      services.fwupd.enable = lib.mkDefault true;
     })
     (lib.mkIf cfg.geolocation.enable {
       services.geoclue2 = {

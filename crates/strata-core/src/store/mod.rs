@@ -284,8 +284,13 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 53,
+        name: "firmware",
+        sql: include_str!("migrations/0053_firmware.sql"),
+    },
+    Migration {
+        version: 54,
         name: "location",
-        sql: include_str!("migrations/0053_location.sql"),
+        sql: include_str!("migrations/0054_location.sql"),
     },
 ];
 

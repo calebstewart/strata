@@ -23,11 +23,11 @@ strata has no bar. Along the top of each monitor is a 3px line of colour, and it
 
 ## Closing hides, opening is instant
 
-`strata project close` hides a project's windows on a special workspace instead of closing them. Opening the project again brings them all back at once.
+`strata project close`, or "Close …" in the palette, hides a project's windows on a special workspace instead of closing them. Nothing is stopped: apps, terminals and agents keep running, and an agent that needs you still lights the status line. Opening the project again brings them all back at once. In the palette, a closed project's row says what it still holds ("closed · 4 hidden · 2 agents").
 
 Terminals on a project's workspace are remembered with their working directory and started again after a reboot. Programs such as `nvim` and `less` come back with the files they had open. Scrollback and other running programs aren't kept.
 
-`strata project rename` gives a project a new name, and `strata project forget` drops one whose repository moved or is gone. Both are in the palette too.
+`strata project rename` gives a project a new name, and `strata project forget` drops one whose repository moved or is gone. Both are in the palette too, beside Close.
 
 ## Home is where you start
 

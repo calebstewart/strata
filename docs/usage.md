@@ -316,14 +316,14 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 
 `Mod+Space` opens one search over:
 
-- projects, windows, desktop apps and system actions;
+- projects, windows, desktop apps and system actions. A closed project's row says what it still holds ("closed · 4 hidden · 2 agents"), and its hidden windows are listed too: choosing one opens the project;
 - keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on (with the apps holding it up, if any);
 - timers and alarms: type `timer 10m tea` or `alarm 7:30` ([below](#timers-and-alarms)), and "Cancel timer: …" for each one running;
 - night light: "Turn night light on" or "Turn night light off", saying when the schedule takes over again ("back on tomorrow at 16:32"), while hyprsunset runs;
 - power: each power profile you are not on ("Power saver", "Balanced", "Performance"), and the charge limit's actions that apply now: "Charge to 100% once", "Turn off charge limit", "Limit charge to 80%", or "Keep the charge limit" while a full charge is pending. These need strata-core;
 - agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
 - agent actions: "New agent in …", "Project intake in …", "Open design for …" and "Hand off … to a terminal";
-- project actions: "Rename …" (type the new name, `Enter`) and "Forget …" for a closed project with no windows left (a second `Enter`, the row saying what it deletes), as [`strata project rename` and `forget`](#projects) do;
+- project actions: "Rename …" (type the new name, `Enter`), "Close …" for an open project (at once: closing only hides), and "Forget …" for a closed project with no windows left (a second `Enter`, the row saying what it deletes), as [`strata project rename`, `close` and `forget`](#projects) do;
 - "Clipboard history" (the same as `Mod+V`; `Esc` comes back to the search) and "Clear clipboard history";
 - "Search conversations…": find a session by what was said in it ([below](#searching-conversations));
 - "App shortcuts…": the keys apps were allowed ([App shortcuts](#app-shortcuts));
@@ -430,6 +430,12 @@ strata notifications focus [<project>] [--on | --off | --for 1h]
 strata notifications rule [<app> --mute | --no-toasts | --silent | --clear]
 strata notifications end-sharing
 ```
+
+### Firmware updates
+
+When fwupd has a firmware update ("Framework System Firmware 0.0.3.8"), strata sends one low-urgency notification for it. It goes straight to the notification centre, already read, and never toasts. strata looks after fwupd's own metadata refresh (`fwupd-refresh.timer`), two minutes after login, and once a day. Each release is announced once, also across restarts. A newer release for the same device replaces a notice you have not dealt with yet. The notice names the version installed and any security issues the release fixes.
+
+**Update** (or clicking the notice) opens your terminal running `fwupdmgr update`, then your shell, so what it said stays on screen. fwupdmgr asks which device to update and whether to reboot. If fwupd wants a password (not for a signed release from the LVFS), strata's [authentication prompt](#authentication-required) asks. fwupd refuses some updates on battery or below a charge level, and says so in the terminal. strata checks nothing itself. To be told only about security fixes, see the [options](configuration.md#firmware-updates).
 
 ### Sounds
 
@@ -601,7 +607,7 @@ strata project time [--since 2026-12-01]  # focused time per project and day (de
 ```
 
 - **Opening an empty project** (no saved terminals, no windows) shows its agent window, not a terminal. To change that for one project, use the palette's "*project* opens with…": Enter picks a row (Default, Agent window, Terminal, Nothing, or an app), Tab ticks several to open together, and Ctrl+H lists hidden apps too. `strata project first-open <project> terminal app:obsidian` does the same from a shell (`default` goes back to the configured one; without a value it shows the current one). `programs.strata.projects.firstOpen` sets it for every project, and takes custom commands as well ([configuration.md](configuration.md#projects)). Home opens with nothing.
-- **Closing** a project hides its windows on a special workspace instead of closing them. Opening it again brings them back at once.
+- **Closing** a project (`strata project close`, or "Close …" in the palette) hides its windows on a special workspace instead of closing them. Nothing is stopped: apps, terminals and what runs in them, the agent window and the agents themselves keep going, and an agent that needs you still lights the status line. The project leaves the status line and gives up its colour. Opening it again brings everything back at once. To reach one thing in it, choose a hidden window in the palette, or an agent there or in the overlay: that opens the project.
 - **Terminals** on a project's workspace are remembered with their working directory and started again after a reboot. Programs in `terminal.restoreCommands` (`nvim`, `less`, `htop`, …) are restarted with the files they had open. Scrollback and other running programs are not kept.
 - **Renaming** changes only the name shown (status line, palette, agents). The workspace keeps the name it was made with, so its windows and terminals are untouched. Home is always Home.
 - **Forgetting** a project drops it from strata with what was kept for it: saved terminals, its intake conversation and ideas, agents' briefs, "always allow" rules. Files on disk are not touched. Close it first, and close its windows, scratch terminal and agent sessions: strata refuses while any are left. If the repository is still there, opening it again makes a new project.
