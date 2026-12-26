@@ -1232,7 +1232,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     ${pkgs.lib.getExe pkgs.jq} -e '.nightLight.enable == false' "$noNightCore" >/dev/null \
       || { echo "strata-core is not told night light is off"; cat "$noNightCore"; exit 1; }
     noNightShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${noNightFiles}/.config/systemd/user/strata-shell.service | head -n1)
-    grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","external"]' "$noNightShell/ShellConfig.qml" \
+    grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","timers","spend","power-mode","charge-limit","external"]' "$noNightShell/ShellConfig.qml" \
       || { echo "night light's tile stays with night light off"; cat "$noNightShell/ShellConfig.qml"; exit 1; }
   ''}
 
@@ -1734,7 +1734,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "ShellConfig.qml lacks a skipped lock as -1"; cat "$qshell/ShellConfig.qml"; exit 1; }
   # The overlay's tiles and sliders (#249): today's set by default, and the
   # home's own, in its order.
-  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","night-light","external"]' "$shell/ShellConfig.qml" \
+  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","timers","spend","power-mode","charge-limit","night-light","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay tiles"; cat "$shell/ShellConfig.qml"; exit 1; }
   grep -qF 'overlaySliders: ["volume","sounds","mic","brightness","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay sliders"; cat "$shell/ShellConfig.qml"; exit 1; }

@@ -225,6 +225,7 @@ PanelWindow {
                     capture: StrataState.parts.capture?.uses ?? []
                     projects: StrataState.projects
                     awake: StrataState.connected ? (StrataState.parts.awake ?? null) : null
+                    timers: StrataState.connected ? (StrataState.parts.timers ?? null) : null
                     power: StrataState.connected ? (StrataState.parts.power ?? null) : null
                     vpn: StrataState.connected ? (StrataState.parts.vpn ?? null) : null
                     nightLight: StrataState.connected ? (StrataState.parts.nightLight ?? null) : null

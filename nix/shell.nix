@@ -34,6 +34,7 @@
     "network"
     "bluetooth"
     "keep-awake"
+    "timers"
     "spend"
     "power-mode"
     "charge-limit"

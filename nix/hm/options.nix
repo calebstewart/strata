@@ -501,6 +501,7 @@ in
           "network"
           "bluetooth"
           "keep-awake"
+          "timers"
           "spend"
           "power-mode"
           "charge-limit"
@@ -513,6 +514,7 @@ in
         "network"
         "bluetooth"
         "keep-awake"
+        "timers"
         "spend"
         "power-mode"
         "charge-limit"
@@ -531,7 +533,8 @@ in
         Bluetooth adapter, no power-profiles-daemon, a battery without a
         charge limit, no saved VPN) drops out and the next one in the list
         takes its place. `vpn` (saved NetworkManager VPN and WireGuard
-        connections) is not in the default; add it to show it. Night
+        connections) is not in the default; add it to show it. `timers`
+        shows only while a timer or alarm from the palette runs. Night
         light's tile is left out while
         {option}`programs.strata.nightLight.enable` is off. At most 8 are shown; further names are fallbacks for a
         machine that lacks some devices. An empty list leaves only the

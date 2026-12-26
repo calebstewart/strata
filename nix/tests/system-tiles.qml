@@ -404,7 +404,7 @@ Rectangle {
             block.battery = null;
             block.vpn = null;
             block.external = null;
-            block.tileNames = ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit"];
+            block.tileNames = ["network", "bluetooth", "keep-awake", "timers", "spend", "power-mode", "charge-limit"];
             block.sliderNames = ["volume", "mic", "brightness"];
             block.tileLimit = 8;
             host.calls = [];
@@ -416,6 +416,7 @@ Rectangle {
             block.spend = null;
             block.limits = null;
             block.awake = null;
+            block.timers = null;
             block.idle = { managed: true, lockAfter: 180, screenOffAfter: 300, suspendAfter: 600 };
             daemon.calls = [];
         }
@@ -1781,6 +1782,61 @@ Rectangle {
             openedList();
             block.awake = null;
             compare(block.openList, "");
+        }
+
+        // --- timers (#436) ------------------------------------------------
+
+        function timersTile() {
+            return tiles().find(t => t.visible && (t.eyebrow === "Timer" || t.eyebrow === "Alarm" || t.eyebrow.startsWith("Timers")));
+        }
+
+        function timer(id, kind, label, untilIn, seconds) {
+            return { id: id, kind: kind, label: label, seconds: seconds ?? null, until: block.now.getTime() + untilIn, started: block.now.getTime(), snoozed: false };
+        }
+
+        function test_no_timers_tile_while_none_runs() {
+            block.awake = awakePart({});
+            verify(!block.shownTiles.includes("timers"));
+            block.timers = [];
+            verify(!block.shownTiles.includes("timers"));
+            compare(timersTile(), undefined);
+        }
+
+        function test_the_timers_tile_counts_down_the_soonest() {
+            block.awake = awakePart({});
+            block.timers = [timer(3, "timer", "tea", 9 * 60000 + 41000, 600)];
+            compare(block.shownTiles.slice(0, 4), ["network", "keep-awake", "timers", "spend"]);
+            const t = timersTile();
+            compare(t.eyebrow, "Timer");
+            compare(t.value, "9:41");
+            compare(t.detail, "tea · rings at " + Qt.formatTime(new Date(block.now.getTime() + 9 * 60000 + 41000), Theme.clockFormat));
+            verify(t.connected);
+            block.timers = [timer(3, "timer", null, 102 * 60000, 7200), timer(4, "alarm", null, 200 * 60000)];
+            compare(t.eyebrow, "Timers · 2");
+            compare(t.value, "1 h 42 min");
+            verify(t.detail.startsWith("2 h timer · rings at "));
+            block.timers = [timer(4, "alarm", "wake", 60000)];
+            compare(t.eyebrow, "Alarm");
+            compare(t.value, "1:00");
+        }
+
+        function test_the_timers_list_cancels_one() {
+            block.awake = awakePart({});
+            block.timers = [timer(3, "timer", "tea", 9 * 60000, 600), timer(4, "alarm", null, 3 * 3600000)];
+            const t = timersTile();
+            mouseClick(t, t.width / 2, t.height - 4);
+            compare(block.openList, "timers");
+            const list = openedList();
+            compare(list.title, "Timers · 2 running");
+            compare(rowsOf(list), ["tea", "Alarm"]);
+            compare(list.rows[0].meta, "9 min left · " + Qt.formatTime(new Date(block.now.getTime() + 9 * 60000), Theme.clockFormat));
+            const row = name => find(list, Text, []).find(x => x.text === name).parent;
+            mouseClick(row("Alarm"));
+            compare(daemon.calls, [["timer.cancel", { id: 4 }]]);
+            // The last one rung or cancelled: the tile and its list go.
+            block.timers = [];
+            compare(block.openList, "");
+            compare(timersTile(), undefined);
         }
 
 

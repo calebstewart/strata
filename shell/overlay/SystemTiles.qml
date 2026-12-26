@@ -1,7 +1,8 @@
 // The overlay's control block beside the clock (#196): a row of wide
 // sliders (volume, strata's own sounds, #425, the mic, brightness) over rows of toggle tiles (Wi-Fi or
-// the network, Bluetooth, keep awake, spend, power mode and the charge limit,
-// #244, the VPN, #255, and night light, #252), and below them, while media
+// the network, Bluetooth, keep awake, running timers, #436, spend, power mode
+// and the charge limit, #244, the VPN, #255, and night light, #252), and
+// below them, while media
 // plays or is paused, the now-playing card (MediaCard). Which sliders and
 // tiles show, and in what order, is
 // `sliderNames` and `tileNames` (programs.strata.overlay.sliders and .tiles,
@@ -29,6 +30,7 @@ import QtQuick
 import ".."
 import "../capture.js" as Capture
 import "../nightlight.js" as NightLight
+import "../timers.js" as Timers
 
 Column {
     id: block
@@ -46,6 +48,9 @@ Column {
     property var projects: []
     // The `awake` part (keep awake), or null while strata-core is down.
     property var awake: null
+    // The `timers` part (#436): running timers and alarms, soonest first,
+    // or null while strata-core is down.
+    property var timers: null
     // The `power` part (#244): power-profiles-daemon's profiles and the
     // battery's charge limit, or null while strata-core is down.
     property var power: null
@@ -89,7 +94,7 @@ Column {
     // overlaySliders and overlayTiles. Unknown names, and a name again, are
     // left out.
     property var sliderNames: ["volume", "sounds", "mic", "brightness"]
-    property var tileNames: ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit", "night-light"]
+    property var tileNames: ["network", "bluetooth", "keep-awake", "timers", "spend", "power-mode", "charge-limit", "night-light"]
     // The most tiles shown: two rows of four, so the shade grows no taller
     // than that whatever is listed. Fixed; a property so the test can
     // lower it below the catalogue.
@@ -128,6 +133,7 @@ Column {
             "network": true,
             "bluetooth": hasBluetooth,
             "keep-awake": true,
+            "timers": hasTimers,
             "spend": true,
             "power-mode": hasProfileTile,
             "charge-limit": hasChargeTile,
@@ -256,6 +262,7 @@ Column {
             "wifi": "network",
             "bluetooth": "bluetooth",
             "awake": "keep-awake",
+            "timers": "timers",
             "spend": "spend",
             "profile": "power-mode",
             "charge": "charge-limit",
@@ -282,7 +289,7 @@ Column {
     }
 
     // The list that is open below the rows: "output", "input", "wifi",
-    // "bluetooth", "awake", "spend", "profile", "charge", "vpn",
+    // "bluetooth", "awake", "timers", "spend", "profile", "charge", "vpn",
     // "ext:<app-id>/<tile-id>" (an external tile's menu), or "" for none.
     property string openList: ""
     // The one open before, so an external tile hears its menu close.
@@ -341,6 +348,8 @@ Column {
             return bluetoothList;
         case "awake":
             return awakeList;
+        case "timers":
+            return timersList;
         case "spend":
             return spendList;
         case "profile":
@@ -375,6 +384,9 @@ Column {
                 setAwake(false, 0);
             else
                 setAwake(true, row.minutes);
+            break;
+        case "timers":
+            daemon?.call("timer.cancel", { id: row.id });
             break;
         case "profile":
             if (!row.current)
@@ -610,6 +622,19 @@ Column {
             return "less than a minute left";
         return minutesSpan(Math.ceil(ms / 60000)) + " left";
     }
+
+    // Timers and alarms (#436): strata-core keeps and rings them. The tile
+    // is there only while one runs, with the soonest one's countdown; its
+    // list cancels one.
+    readonly property bool hasTimers: (timers ?? []).length > 0
+    function clockText(ms) {
+        return Qt.formatTime(new Date(ms), Theme.clockFormat);
+    }
+    readonly property var timersState: Timers.tile(timers, now.getTime(), clockText)
+    readonly property var timersList: ({
+            title: "Timers · " + (timers ?? []).length + " running",
+            rows: Timers.listRows(timers, now.getTime(), clockText)
+        })
 
     // Apps holding the machine up through the portal (#290): the awake
     // part's holders that hold now (an idle-only one lets go while locked)
@@ -1405,6 +1430,31 @@ Column {
             host: block.host
             onClicked: block.toggleList("awake")
             onIconClicked: block.setAwake(!block.awakeOn, 0)
+        }
+
+        // Running timers and alarms (#436): only while one runs. Its button
+        // opens the list too: a click there cancels one.
+        Tile {
+            id: timersTile
+
+            readonly property var slot: block.tileSlot("timers")
+
+            visible: slot !== null
+            x: slot?.x ?? 0
+            y: slot?.y ?? 0
+            width: slot?.width ?? 0
+            glyph: "clock"
+            iconKind: "on"
+            eyebrow: block.timersState?.eyebrow ?? "Timer"
+            value: block.timersState?.value ?? ""
+            detail: block.timersState?.detail ?? ""
+            connected: true
+            chevron: true
+            clickable: true
+            open: block.openList === "timers"
+            host: block.host
+            onClicked: block.toggleList("timers")
+            onIconClicked: block.toggleList("timers")
         }
 
         // What agents spent since Monday (the `spend` part): estimated from
