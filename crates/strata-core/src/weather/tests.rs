@@ -501,3 +501,55 @@ async fn from_geoclue_the_last_place_stands_until_it_answers() {
         .unwrap();
     assert!(again.weather.due().await);
 }
+
+/// Answers once let go, so a test can act while a fetch is asked.
+struct Gate {
+    open: tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl Fetcher for Gate {
+    fn get<'a>(
+        &'a self,
+        _url: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            if let Some(rx) = self.open.lock().await.take() {
+                let _ = rx.await;
+            }
+            Ok(answer())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_fetch_for_a_place_geoclue_moved_from_is_dropped() {
+    let (let_go, rx) = tokio::sync::oneshot::channel();
+    let weather = Weather::new(
+        Arc::new(StateHub::new()),
+        None,
+        true,
+        Units::Metric,
+        Parts {
+            fetcher: Box::new(Gate {
+                open: tokio::sync::Mutex::new(Some(rx)),
+            }),
+            store: None,
+            clock: Arc::new(|| DAY0 * 1000 + 9 * H + 42 * MIN),
+        },
+    );
+    weather.locate(48.85, 2.35).await;
+    let w = weather.clone();
+    let asked = tokio::spawn(async move { w.fetch().await });
+    tokio::task::yield_now().await;
+    // GeoClue answers London while Paris is being asked.
+    weather.locate(51.5072, -0.1276).await;
+    let_go.send(()).unwrap();
+    asked.await.unwrap();
+    assert_eq!(weather.get().await["now"], Value::Null, "no Paris reading");
+    weather
+        .shown(live_peer(), vec!["DP-1".into()])
+        .await
+        .unwrap();
+    assert!(weather.due().await, "London is fetched next");
+}

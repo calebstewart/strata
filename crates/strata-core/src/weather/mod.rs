@@ -233,6 +233,14 @@ impl Weather {
             .await
             .and_then(|text| forecast::parse(&text, started, place, self.units));
         let mut inner = self.inner.lock().await;
+        // GeoClue moved the place while this was asked: the answer is for
+        // somewhere else, and the new place is fetched next.
+        if self.place() != Some(place) {
+            inner.attempted = None;
+            drop(inner);
+            self.wake.notify_one();
+            return;
+        }
         match result {
             Ok(reading) => {
                 if let Some(store) = &self.parts.store {

@@ -223,8 +223,10 @@ impl Location {
         } else {
             inner.since = None;
             inner.hosts.clear();
-            inner.started.clear();
         }
+        // A start just before the location left use may be the one that
+        // brings it back: those within LEAD stay.
+        Self::prune(&mut inner, now);
         self.publish(&mut inner);
     }
 
@@ -271,11 +273,20 @@ impl Location {
             inner.started.retain(|(a, _)| *a != app);
             inner.started.push((app, now));
         }
-        // Starts too old to have led to anything are forgotten.
-        inner
-            .started
-            .retain(|(_, at)| now.duration_since(*at) <= LEAD);
+        Self::prune(&mut inner, now);
         self.publish(&mut inner);
+    }
+
+    /// Forgets the starts that name nobody: while in use, those more than
+    /// [`LEAD`] before it came into use (the rest name their apps until it
+    /// ends); while not, those more than LEAD ago.
+    fn prune(inner: &mut Inner, now: Instant) {
+        match inner.since {
+            Some(since) if inner.in_use => inner.started.retain(|(_, at)| *at + LEAD >= since),
+            _ => inner
+                .started
+                .retain(|(_, at)| now.saturating_duration_since(*at) <= LEAD),
+        }
     }
 
     /// The apps reading the location, for capture: `None` while it is not

@@ -112,10 +112,10 @@ fn a_portal_start_names_its_app() {
     assert_eq!(told(&mut rx), None, "nothing in use yet");
     location.set_in_use(true, t0 + Duration::from_secs(1));
     assert_eq!(told(&mut rx), Some(Some(ids(&["org.gnome.Maps"]))));
-    // Done: forgotten.
+    // Done, and long enough ago: forgotten.
     location.set_in_use(false, t0 + Duration::from_secs(9));
     assert_eq!(told(&mut rx), Some(None));
-    location.set_in_use(true, t0 + Duration::from_secs(10));
+    location.set_in_use(true, t0 + LEAD + Duration::from_secs(2));
     assert_eq!(told(&mut rx), Some(Some(vec![])));
 }
 
@@ -149,6 +149,41 @@ fn a_start_while_in_use_is_named() {
         t0 + Duration::from_secs(600),
     );
     assert_eq!(told(&mut rx), Some(Some(ids(&["org.gnome.Weather"]))));
+}
+
+#[test]
+fn a_name_stays_while_another_app_starts_later() {
+    let (_hub, location, mut rx) = service(None);
+    let t0 = Instant::now();
+    location.seed(&HashMap::new());
+    location.stamps(&entries(&[("org.gnome.Maps", "1")]), t0);
+    location.set_in_use(true, t0 + Duration::from_secs(1));
+    location.stamps(
+        &entries(&[("org.gnome.Maps", "1"), ("org.gnome.Weather", "2")]),
+        t0 + Duration::from_secs(600),
+    );
+    assert_eq!(
+        told(&mut rx),
+        Some(Some(ids(&["org.gnome.Maps", "org.gnome.Weather"])))
+    );
+}
+
+#[test]
+fn a_start_across_a_gap_in_use_is_named() {
+    let (_hub, location, mut rx) = service(None);
+    let t0 = Instant::now();
+    location.seed(&HashMap::new());
+    // A host app reads; Maps' portal start is written; the host app stops
+    // and Maps' client starts a moment later.
+    location.set_in_use(true, t0);
+    location.set_hosts(ids(&["firefox"]));
+    location.stamps(
+        &entries(&[("org.gnome.Maps", "1")]),
+        t0 + Duration::from_secs(60),
+    );
+    location.set_in_use(false, t0 + Duration::from_millis(60_500));
+    location.set_in_use(true, t0 + Duration::from_secs(61));
+    assert_eq!(told(&mut rx), Some(Some(ids(&["org.gnome.Maps"]))));
 }
 
 #[test]
