@@ -19,13 +19,16 @@
 //! takes the window's own buffer, not the pill over it. A share an app
 //! remembered (a restore token) skips the picker, so it never shows keys.
 //!
-//! A showing lasts as long as its screencast. Hyprland says only that a
-//! screencast started or stopped (`screencast>>STATE,OWNER`), not whose, so
-//! each showing notes how many ran when it was picked: it is live once
-//! more run, and over once no more than that run again. One whose
-//! screencast does not start within [`LIVE_WAIT`] (the app or the recorder
-//! gave up) is over too. Two shares at once can end the wrong one's
-//! showing first: that errs towards hiding.
+//! A showing shows nothing until it is live, so a pick cancelled, or a
+//! recorder or app that gives up, never shows the keys over a desktop that
+//! is not captured; one not live within [`LIVE_WAIT`] is dropped. A
+//! recording's follows the `recording` part ([`Keys::follow_recording`]):
+//! live while it records, over once it stops or its pick fails. An app's
+//! lasts as long as its screencast. Hyprland says only that a screencast
+//! started or stopped (`screencast>>STATE,OWNER`), not whose, so it notes
+//! how many ran when it was picked: it is live once more run, and over once
+//! no more than that run again. Another share stopping first can end it
+//! early: that errs towards hiding.
 //!
 //! Nothing is shown while the session is locked, and a lock clears the
 //! chord shown. The shell merges repeats and times each chord out.
@@ -87,10 +90,12 @@ pub type Place = Value;
 struct Showing {
     id: u64,
     place: Place,
+    /// strata's own recording's: follows the `recording` part, not the
+    /// screencast count.
     recording: bool,
-    /// Screencasts running when it was picked.
+    /// Screencasts running when it was picked (an app's).
     base: u32,
-    /// Its screencast has started.
+    /// Its recording or screencast has started.
     live: bool,
 }
 
@@ -195,22 +200,76 @@ impl Keys {
         let mut inner = self.inner();
         inner.casts += 1;
         let casts = inner.casts;
-        for s in inner.showings.iter_mut() {
+        for s in inner.showings.iter_mut().filter(|s| !s.recording) {
             if casts > s.base {
                 s.live = true;
             }
         }
+        self.publish(&inner);
     }
 
     fn cast_stopped(&self) {
         let mut inner = self.inner();
         inner.casts = inner.casts.saturating_sub(1);
         let casts = inner.casts;
+        // One not live yet waits for a screencast beyond those still
+        // running: another that stopped first was not its own.
+        for s in inner.showings.iter_mut().filter(|s| !s.live) {
+            s.base = s.base.min(casts);
+        }
         let before = inner.showings.len();
-        inner.showings.retain(|s| !(s.live && casts <= s.base));
+        inner
+            .showings
+            .retain(|s| s.recording || !(s.live && casts <= s.base));
         if inner.showings.len() != before {
             ended(&mut inner);
             self.publish(&inner);
+        }
+    }
+
+    /// strata's recording is in `state` (the `recording` part's): its
+    /// showing is live while it records, and over once it is not picking
+    /// or recording any more.
+    pub fn recording_state(&self, state: &str) {
+        let mut inner = self.inner();
+        match state {
+            "recording" => {
+                for s in inner.showings.iter_mut().filter(|s| s.recording) {
+                    s.live = true;
+                }
+            }
+            "picking" => return,
+            _ => {
+                inner.showings.retain(|s| !s.recording);
+                ended(&mut inner);
+            }
+        }
+        self.publish(&inner);
+    }
+
+    /// Follows the `recording` part for the daemon's lifetime.
+    pub async fn follow_recording(self: Arc<Self>) {
+        let (mut updates, snapshot) = self.hub.subscribe();
+        let state = |v: &Value| v["state"].as_str().map(str::to_owned);
+        if let Some(s) = snapshot.parts.get("recording").and_then(state) {
+            self.recording_state(&s);
+        }
+        loop {
+            match updates.recv().await {
+                Ok(update) if update.part == "recording" => {
+                    if let Some(s) = state(&update.value) {
+                        self.recording_state(&s);
+                    }
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let now = self.hub.snapshot();
+                    if let Some(s) = now.parts.get("recording").and_then(state) {
+                        self.recording_state(&s);
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
         }
     }
 
@@ -218,7 +277,7 @@ impl Keys {
     /// not locked, else dropped.
     pub fn pressed(&self, chord: Chord) {
         let mut inner = self.inner();
-        if inner.locked || inner.showings.is_empty() {
+        if inner.locked || !inner.showings.iter().any(|s| s.live) {
             return;
         }
         inner.seq += 1;
@@ -240,13 +299,11 @@ impl Keys {
     }
 
     fn publish(&self, inner: &Inner) {
-        // strata's own recording first, else the latest pick.
-        let place = inner
-            .showings
-            .iter()
-            .rev()
+        // A live one: strata's own recording first, else the latest pick.
+        let live = || inner.showings.iter().rev().filter(|s| s.live);
+        let place = live()
             .find(|s| s.recording)
-            .or_else(|| inner.showings.last())
+            .or_else(|| live().next())
             .map(|s| s.place.clone());
         let chord = match (&place, &inner.chord) {
             (Some(_), Some(c)) if !inner.locked => {

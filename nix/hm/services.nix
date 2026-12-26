@@ -8,6 +8,10 @@
 }:
 let
   cfg = config.programs.strata;
+  # The keys just pressed (#495) come from strata's binds in the Lua config
+  # (hyprland.nix): without it, the picker offers no Keys chip.
+  keysSent =
+    cfg.hyprland.enable && (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua";
   theme = import ../theme.nix { inherit lib; };
 
   # The shell config with this home's palette, scale and fonts baked into
@@ -219,6 +223,7 @@ let
           slurp = lib.getExe pkgs.slurp;
           # Where an app's pick starts its Keys chip (#495).
           inherit (cfg.sharePicker) showKeys;
+          offerKeys = keysSent;
         };
         # Capture in use (crates/strata-core/src/capture): PipeWire's graph
         # is followed with pw-dump --monitor.

@@ -270,6 +270,7 @@ async fn run(config: Config) -> Result<(), String> {
     let keys = keys::Keys::new(hub.clone());
     let (signals_tx, signals_rx) = mpsc::channel(256);
     tokio::spawn(keys::run(cast_rx, signals_tx, keys.clone()));
+    tokio::spawn(keys.clone().follow_recording());
     let palette = palette::Palette::new(
         store.clone(),
         config.terminal.clone(),
@@ -377,8 +378,9 @@ async fn run(config: Config) -> Result<(), String> {
     );
     // The picker's Keys chip (#495): a pick chosen with it shows the keys.
     // A recording is offered only with strata's share picker, so its own
-    // default matters only then.
-    {
+    // default matters only then. Without strata's binds in the Lua config
+    // nothing sends the keys, so no chip is offered.
+    if config.share.offer_keys {
         let keys = keys.clone();
         shares.on_keys(
             Arc::new(move |place, recording| keys.show(place, recording)),

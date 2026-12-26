@@ -651,42 +651,42 @@ let
   # so it cannot be one of the fixed strings below.
   paletteBind =
     if isLua then
-      ''hl\.bind\("ALT \+ Space", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) return hl\.dispatch\(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+      ''hl\.bind\("ALT \+ Space", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) local d = \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
     else
       "^bind=ALT, Space, exec, .*/bin/quickshell ipc ";
 
   # The clipboard history's (Mod+V), the same way.
   clipboardBind =
     if isLua then
-      ''hl\.bind\("ALT \+ V", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) return hl\.dispatch\(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+      ''hl\.bind\("ALT \+ V", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) local d = \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
     else
       "^bind=ALT, V, exec, .*/bin/quickshell ipc ";
 
   # The agent window's, the same way.
   agentWindowBind =
     if isLua then
-      ''hl\.bind\("ALT \+ SHIFT \+ A", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) return hl\.dispatch\(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+      ''hl\.bind\("ALT \+ SHIFT \+ A", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) local d = \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
     else
       "^bind=ALT SHIFT, A, exec, .*/bin/quickshell ipc ";
 
   # The inbox's, on the bare modifier: no clash with the agent window's.
   inboxBind =
     if isLua then
-      ''hl\.bind\("ALT \+ A", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) return hl\.dispatch\(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+      ''hl\.bind\("ALT \+ A", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) local d = \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
     else
       "^bind=ALT, A, exec, .*/bin/quickshell ipc ";
 
   # The system monitor's (#397).
   sysmonBind =
     if isLua then
-      ''hl\.bind\("ALT \+ M", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) return hl\.dispatch\(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+      ''hl\.bind\("ALT \+ M", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) local d = \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
     else
       "^bind=ALT, M, exec, .*/bin/quickshell ipc ";
 
   # The notification centre's (#105).
   centreBind =
     if isLua then
-      ''hl\.bind\("ALT \+ N", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) return hl\.dispatch\(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
+      ''hl\.bind\("ALT \+ N", \(function\(\) hl\.dispatch\(hl\.dsp\.event\("strata-key>>[^"]*"\)\) local d = \(hl\.dsp\.exec_cmd\(".*/bin/quickshell ipc ''
     else
       "^bind=ALT, N, exec, .*/bin/quickshell ipc ";
 
@@ -710,13 +710,13 @@ let
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''["focus_on_activate"] = true''
-        ''hl.bind("ALT + T", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+T>>test")) return hl.dispatch(hl.dsp.exec_cmd("true")) end), ({ description = "strata:''
-        ''hl.bind("ALT + C", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+C>>comms")) return hl.dispatch(hl.dsp.workspace.toggle_special("comms")) end), ({ description = "strata:''
+        ''hl.bind("ALT + T", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+T>>test")) local d = (hl.dsp.exec_cmd("true")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
+        ''hl.bind("ALT + C", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+C>>comms")) local d = (hl.dsp.workspace.toggle_special("comms")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
         ''hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
-        ''hl.bind("ALT + T", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+T>>test-release")) return hl.dispatch(hl.dsp.exec_cmd("false")) end), ({ release = true, description = "strata:''
+        ''hl.bind("ALT + T", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+T>>test-release")) local d = (hl.dsp.exec_cmd("false")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ release = true, description = "strata:''
         # The overlay on its own key, Super by default, not on `modifier`.
         ''hl.bind("Super_L", (hl.dsp.global("strata:overlay")), ({ ignore_mods = true, non_consuming = true, description = "strata:''
-        ''hl.bind("ALT + F", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+F>>focus-mode")) return hl.dispatch(hl.dsp.exec_cmd("${focusCommand}")) end), ({ description = "strata:''
+        ''hl.bind("ALT + F", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+F>>focus-mode")) local d = (hl.dsp.exec_cmd("${focusCommand}")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
         ''["workspace"] = "special:comms silent"''
         ''["workspace"] = "special:research silent"''
         ''["class"] = "^strata-research$"''
@@ -727,21 +727,24 @@ let
         ''["tile"] = true''
         # The scratch terminal (scratch.nix): its key, a floating box that
         # keeps focus, the palette's dim, and Esc passed to it over a space.
-        ''hl.bind("ALT + grave", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+grave>>scratch")) return hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
+        ''hl.bind("ALT + grave", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+grave>>scratch")) local d = (hl.dsp.exec_cmd("/nix/store/''
         ''["class"] = "^strata-scratch$"''
         ''["stay_focused"] = true''
         ''["dim_around"] = 0.45''
         ''if w ~= nil and w.class == "strata-scratch" then''
         # The keymap (keymap.nix), under strata's layout.
-        ''hl.bind("ALT + H", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+H>>focus-left")) return hl.dispatch(hl.dsp.layout("focus left")) end), ({ description = "strata:''
-        ''hl.bind("ALT + SHIFT + H", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+SHIFT+H>>move-column-left")) return hl.dispatch(hl.dsp.layout("swap")) end), ({ description = "strata:''
-        ''hl.bind("ALT + SHIFT + J", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+SHIFT+J>>move-window-down")) return hl.dispatch(hl.dsp.layout("move down")) end), ({ description = "strata:''
-        ''hl.bind("ALT + Tab", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+Tab>>previous-project")) return hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
-        ''/bin/strata project previous")) end), ({ description = "strata:''
-        ''hl.bind("ALT + O", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+O>>move-project-to-monitor")) return hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
-        ''/bin/strata project move")) end), ({ description = "strata:''
-        ''hl.bind("ALT + Q", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+Q>>close-window")) return hl.dispatch(hl.dsp.window.close()) end), ({ description = "strata:close-window" }))''
-        ''hl.bind("ALT + Return", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+Return>>terminal")) return hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
+        ''hl.bind("ALT + H", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+H>>focus-left")) local d = (hl.dsp.layout("focus left")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
+        ''hl.bind("ALT + SHIFT + H", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+SHIFT+H>>move-column-left")) local d = (hl.dsp.layout("swap")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
+        ''hl.bind("ALT + SHIFT + J", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+SHIFT+J>>move-window-down")) local d = (hl.dsp.layout("move down")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
+        ''hl.bind("ALT + Tab", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+Tab>>previous-project")) local d = (hl.dsp.exec_cmd("/nix/store/''
+        ''/bin/strata project previous")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
+        ''hl.bind("ALT + O", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+O>>move-project-to-monitor")) local d = (hl.dsp.exec_cmd("/nix/store/''
+        ''/bin/strata project move")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
+        # A bind that is a callback itself (research's, which starts the
+        # browser first) is run, not dispatched (#495).
+        ''hl.bind("ALT + R", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+R>>research")) local d = (function()''
+        ''hl.bind("ALT + Q", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+Q>>close-window")) local d = (hl.dsp.window.close()) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:close-window" }))''
+        ''hl.bind("ALT + Return", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+Return>>terminal")) local d = (hl.dsp.exec_cmd("/nix/store/''
         ''hl.bind("XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
         # strata's own sound level (#425): Shift with the volume keys.
         ''hl.bind("SHIFT + XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
@@ -913,6 +916,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .recordings.audio == "none"
     and .recordings.showKeys == true
     and .share.showKeys == false
+    and .share.offerKeys == ${if isLua then "true" else "false"}
     and .recordings.enable == true
     and (.capture.pwDump | endswith("/bin/pw-dump"))
     and .polkit == {"enable": true, "maxFailures": 3}

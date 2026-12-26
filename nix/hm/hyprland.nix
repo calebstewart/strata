@@ -177,7 +177,9 @@ let
   luaDispatcher =
     bind:
     if showsKeys bind then
-      "function() hl.dispatch(hl.dsp.event(${builtins.toJSON (keyEvent bind)})) return hl.dispatch(${bind.lua}) end"
+      # A bind's `lua` may be a callback itself: it is run, so what it
+      # returns (`{ pass_event = true }`) still counts; else dispatched.
+      "function() hl.dispatch(hl.dsp.event(${builtins.toJSON (keyEvent bind)})) local d = (${bind.lua}) if type(d) == \"function\" then return d() end return hl.dispatch(d) end"
     else
       bind.lua;
   # Each bind is described as `strata:<name>`, so `hyprctl binds` and the

@@ -50,22 +50,29 @@ Scope {
             state.clear();
         } else if (seq !== seenSeq && seenSeq >= 0) {
             state.press(part.chord.combo, part.chord.name, Date.now());
-            expiry.restart();
+            expiry.wake();
         }
         seenSeq = seq;
     }
 
-    // Wakes for the next row to go.
+    // Wakes for the next row to go, set afresh each time: the soonest may
+    // be sooner than the last wait.
     Timer {
         id: expiry
 
-        interval: Math.max(1, state.nextExpiry(Date.now()))
+        function wake() {
+            const left = state.nextExpiry(Date.now());
+            if (left < 0) {
+                stop();
+                return;
+            }
+            interval = Math.max(1, left);
+            restart();
+        }
+
         onTriggered: {
             state.expire(Date.now());
-            if (state.rows.count > 0) {
-                interval = Math.max(1, state.nextExpiry(Date.now()));
-                restart();
-            }
+            wake();
         }
     }
 

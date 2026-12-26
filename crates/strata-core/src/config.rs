@@ -624,6 +624,9 @@ pub struct ShareConfig {
     pub slurp: String,
     /// Whether an app's pick starts with the Keys chip on (#495).
     pub show_keys: bool,
+    /// Whether the picker offers the Keys chip at all: only strata's binds
+    /// in Hyprland's Lua config tell strata-core of the keys.
+    pub offer_keys: bool,
 }
 
 impl Default for ShareConfig {
@@ -631,6 +634,7 @@ impl Default for ShareConfig {
         Self {
             slurp: "slurp".into(),
             show_keys: false,
+            offer_keys: true,
         }
     }
 }
@@ -994,7 +998,7 @@ mod tests {
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate", "powerSaver": 15},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
                 "recordings": {"enable": false, "dir": "~/Clips", "recorder": "/bin/gpu-screen-recorder", "maxMinutes": 10, "audio": "both", "showKeys": false},
-                "share": {"slurp": "/bin/slurp", "showKeys": true},
+                "share": {"slurp": "/bin/slurp", "showKeys": true, "offerKeys": false},
                 "capture": {"pwDump": "/bin/pw-dump"},
                 "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]},
                 "remote": {"enable": true},
@@ -1021,6 +1025,7 @@ mod tests {
             }
         );
         assert!(config.share.show_keys);
+        assert!(!config.share.offer_keys);
         assert_eq!(config.capture.pw_dump, "/bin/pw-dump");
         assert_eq!(config.screenshots.copy, "/bin/wl-copy");
         assert_eq!(config.clipboard_history.max_entries, 20);
