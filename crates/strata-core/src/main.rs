@@ -502,7 +502,9 @@ async fn run(config: Config) -> Result<(), String> {
     // Windows holding idle off (#433), read with Hyprland's windows.
     {
         let awake = awake.clone();
-        projects.on_idle_windows(Box::new(move |classes| awake.set_windows(classes)));
+        projects
+            .on_idle_windows(Box::new(move |classes| awake.set_windows(classes)))
+            .await;
     }
     {
         let saved = portal::inhibit::recover::path("inhibit")

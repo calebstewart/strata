@@ -423,6 +423,13 @@ async fn an_app_holding_through_the_portal_too_shows_once() {
         let holders = part(&hub)["holders"].clone();
         assert_eq!(holders.as_array().unwrap().len(), 3, "{portal}");
     }
+    // Another id, the same name (a desktop entry's id, a short class).
+    awake.set_holders(serde_json::json!([
+        {"app": OTHER, "appId": "org.example.Other", "what": ["idle"], "held": true}
+    ]));
+    let holders = part(&hub)["holders"].clone();
+    assert_eq!(holders.as_array().unwrap().len(), 2);
+    assert_eq!(holders[1]["appId"], VIDEO);
 }
 
 /// The fd store: what was stored and removed, by name.

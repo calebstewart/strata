@@ -120,21 +120,25 @@ struct WindowHolder {
 
 impl Holders {
     /// The portal's holders, then each window's app that none of them
-    /// already names while it holds the lock or suspend off.
+    /// already names while it holds the lock or suspend off: by app id (a
+    /// Flatpak's is its class too) or by name, since a host app's id can be
+    /// its desktop entry's (`org.mozilla.firefox`) and its class a short one
+    /// (`firefox`).
     fn to_json(&self) -> Value {
         let portal = self.portal.as_array().cloned().unwrap_or_default();
-        let named = |class: &str| {
+        let same = |v: &Value, s: &str| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case(s));
+        let named = |w: &WindowHolder| {
             portal.iter().any(|h| {
                 h["held"] == true
                     && h["what"]
                         .as_array()
-                        .is_some_and(|w| w.iter().any(|k| k == "idle" || k == "sleep"))
-                    && h["appId"]
-                        .as_str()
-                        .is_some_and(|id| id.eq_ignore_ascii_case(class))
+                        .is_some_and(|k| k.iter().any(|k| k == "idle" || k == "sleep"))
+                    && (same(&h["appId"], &w.class)
+                        || (w.app != crate::portal::inhibit::names::UNKNOWN
+                            && same(&h["app"], &w.app)))
             })
         };
-        let windows = self.windows.iter().filter(|w| !named(&w.class)).map(|w| {
+        let windows = self.windows.iter().filter(|w| !named(w)).map(|w| {
             json!({
                 "id": format!("w:{}", w.class),
                 "source": "window",
@@ -258,20 +262,35 @@ impl Awake {
     /// (`project`, after each read of Hyprland's windows). Publishes only
     /// when the apps among them change.
     pub fn set_windows(&self, classes: Vec<String>) {
-        let mut all = self.holders.lock().unwrap_or_else(|e| e.into_inner());
         let mut classes = classes;
         classes.sort();
         classes.dedup();
-        let same = classes.len() == all.windows.len()
-            && all.windows.iter().all(|w| classes.contains(&w.class));
-        if same {
-            return;
-        }
-        let now = (self.clock)();
-        all.windows.retain(|w| classes.contains(&w.class));
-        for class in classes {
-            if !all.windows.iter().any(|w| w.class == class) {
+        let known = |all: &Holders, class: &str| all.windows.iter().any(|w| w.class == class);
+        let new: Vec<String> = {
+            let all = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+            let same = classes.len() == all.windows.len() && classes.iter().all(|c| known(&all, c));
+            if same {
+                return;
+            }
+            classes
+                .iter()
+                .filter(|c| !known(&all, c))
+                .cloned()
+                .collect()
+        };
+        // Named off the lock: it reads desktop entries from disk.
+        let named: Vec<(String, String)> = new
+            .into_iter()
+            .map(|class| {
                 let app = (self.names)(&class);
+                (class, app)
+            })
+            .collect();
+        let now = (self.clock)();
+        let mut all = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        all.windows.retain(|w| classes.contains(&w.class));
+        for (class, app) in named {
+            if !known(&all, &class) {
                 all.windows.push(WindowHolder {
                     class,
                     app,

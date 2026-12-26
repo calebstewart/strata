@@ -274,9 +274,13 @@ impl ProjectService {
     /// Where the windows holding idle off go (keep awake's holders, #433).
     /// Hyprland sends no event when a window's inhibitor starts or stops,
     /// so they are read on every refresh: window events and the snapshot
-    /// tick.
-    pub fn on_idle_windows(&self, sink: IdleWindows) {
+    /// tick. The sink is told the windows read so far at once: a refresh
+    /// that ran before it was set told nobody.
+    pub async fn on_idle_windows(&self, sink: IdleWindows) {
+        // Under `inner`, as refreshes tell it: none can slip between.
+        let inner = self.inner.lock().await;
         *self.idle_windows.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+        self.tell_idle_windows(&inner.windows);
     }
 
     fn tell_idle_windows(&self, windows: &BTreeMap<String, hypr::Client>) {
