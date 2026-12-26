@@ -113,6 +113,26 @@ TestCase {
         compare(keys(Entries.toggles(s)), [], "turning off");
     }
 
+    // "Join Wi-Fi network…" (#432): only while the radio is on, not
+    // switching, and strata-core is there to join.
+    function test_joining_needs_wifi_on_and_strata_core() {
+        const s = {
+            focus: null,
+            wifi: { present: true, enabled: true, pending: "", join: true }
+        };
+        let list = Entries.toggles(s);
+        compare(keys(list), ["toggle:wifi", "wifi-join"]);
+        compare(list[1].label, "Join Wi-Fi network…");
+        verify(list[1].wifiList);
+        verify(list[1].extra.includes("password"));
+        s.wifi = { present: true, enabled: true, pending: "", join: false };
+        compare(keys(Entries.toggles(s)), ["toggle:wifi"], "no strata-core");
+        s.wifi = { present: true, enabled: false, pending: "", join: true };
+        compare(keys(Entries.toggles(s)), ["toggle:wifi"], "radio off");
+        s.wifi = { present: true, enabled: true, pending: "off", join: true };
+        compare(keys(Entries.toggles(s)), [], "turning off");
+    }
+
     // Power (#244): the other profiles, and the charge limit's actions.
     function test_power_offers_the_other_profiles_and_the_limit_actions() {
         compare(Entries.power(null), []);

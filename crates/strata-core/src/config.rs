@@ -55,6 +55,7 @@ pub struct Config {
     pub capture: CaptureConfig,
     pub polkit: PolkitConfig,
     pub bluetooth: BluetoothConfig,
+    pub secrets: SecretsConfig,
     pub projects: ProjectsConfig,
     pub tiles: TilesConfig,
     /// The Home project's directory (every numbered workspace is Home).
@@ -99,6 +100,7 @@ impl Default for Config {
             capture: CaptureConfig::default(),
             polkit: PolkitConfig::default(),
             bluetooth: BluetoothConfig::default(),
+            secrets: SecretsConfig::default(),
             projects: ProjectsConfig::default(),
             tiles: TilesConfig::default(),
             home: None,
@@ -547,6 +549,32 @@ pub struct BluetoothConfig {
     /// `programs.strata.bluetooth.enable` is on by default), so a
     /// strata-core run by hand does not take the agent from another.
     pub enable: bool,
+}
+
+/// NetworkManager's secret agent (crate::secrets, #432).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretsConfig {
+    /// Register as a NetworkManager secret agent, so the palette asks for
+    /// the passwords NetworkManager needs. Off without the home-manager
+    /// module (whose `programs.strata.networkSecrets.enable` is on by
+    /// default), as polkit's agent is.
+    pub enable: bool,
+    /// Where VPN plugins' `.name` files are looked for, in order: they
+    /// name each plugin's auth dialog.
+    pub vpn_plugin_dirs: Vec<String>,
+}
+
+impl Default for SecretsConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            vpn_plugin_dirs: vec![
+                "/etc/NetworkManager/VPN".into(),
+                "/usr/lib/NetworkManager/VPN".into(),
+            ],
+        }
+    }
 }
 
 /// The screen-share picker (crate::share).

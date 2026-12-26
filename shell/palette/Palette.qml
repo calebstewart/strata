@@ -139,6 +139,22 @@
 // its row. Leaving the mode, closing the palette or locking the screen
 // cancels a pairing in progress and stops the scan.
 //
+// Joining a Wi-Fi network (#432) is another (wifi.js): "Join Wi-Fi
+// network…", `palette wifi`, or the shade's list (WifiJoin.show) lists the
+// networks nearby, scanning while it is up, with "Other network…" for a
+// hidden one (its name is typed in the input). Enter on one not saved
+// calls strata-core's `wifi.join`; NetworkManager then asks its secret
+// agent for the password, and the request (the `secrets` part) turns the
+// input into a masked password field. A request NetworkManager makes on
+// its own (a changed password, 802.1x, a VPN that asks) opens the palette
+// on it once it is not in use, as an app chooser does. Each field is one
+// Enter (Shift+Tab goes back, Tab shows what is typed, except while the
+// screen is shared); the last sends them all (`secrets.respond`). The
+// values are never in a part, never searched or recorded (the input is
+// `typing`), and the field is cleared as it sends. Esc or closing cancels
+// (`secrets.cancel`); locking the screen drops what was typed and holds
+// the request until the unlock.
+//
 // The system tray (#343): every tray item is an entry (Enter activates it,
 // `tray.activate`), and one with a menu has "<app> menu…" too. A tray menu
 // is a mode of its own (`trayMenu`), entered from that entry or from the
@@ -168,6 +184,7 @@ import "permissions.js" as Permissions
 import "bluetooth.js" as Bt
 import "chooser.js" as Chooser
 import "files.js" as Files
+import "wifi.js" as Wifi
 import "firstopen.js" as FirstOpen
 import "../tray"
 import "../bluetooth"
@@ -230,7 +247,7 @@ PanelWindow {
     property bool renameBusy: false
     // The input holds text being written (a new agent's prompt or name, a
     // project's new name) rather than a search: there is no list.
-    readonly property bool typing: spawning !== null || renaming !== null
+    readonly property bool typing: spawning !== null || renaming !== null || secretFor !== null || wifiNaming
     // The design list mode: while set, the list is the hosted sessions'
     // designs (agent.design.list) and Enter shows one again.
     property bool listingDesigns: false
@@ -269,8 +286,42 @@ PanelWindow {
     property var pairErrors: ({})
     readonly property var btAgent: StrataState.connected ? (StrataState.parts.bluetooth?.agent ?? "") : ""
     readonly property bool locked: StrataState.parts.notifications?.locked === true
-    onLockedChanged: if (locked && listingDevices)
-        close()
+    onLockedChanged: {
+        if (locked && secretFor)
+            holdSecret();
+        if (locked && listingDevices)
+            close();
+        if (!locked)
+            syncSecrets();
+    }
+    // Joining a Wi-Fi network (#432, wifi.js): `listingWifi` lists the
+    // networks nearby (`wifiFrom` as `devicesFrom`), `wifiNaming` takes a
+    // hidden one's name in the input. `wifiWaiting` is the network a
+    // `wifi.join` is out for ("" for none), `wifiAttempt` the join's number
+    // once `wifi.join` has answered (0 before): the `wifi` part's `attempt`
+    // at it or past it, with nothing joining, is that join's end. And
+    // `wifiErrors` is what the palette's own calls failed with, by name.
+    property bool listingWifi: false
+    property string wifiFrom: "palette"
+    property bool wifiNaming: false
+    property string wifiWaiting: ""
+    property int wifiAttempt: 0
+    property var wifiErrors: ({})
+    readonly property var coreWifi: StrataState.parts.wifi ?? null
+    // NetworkManager's secret being asked for (#432): { request, step,
+    // values, from } while the input takes it. `step` is the field typed,
+    // `values` those typed before it, `from` "join" (the palette's own
+    // join waited for it) or "network" (it opened the palette).
+    // `secretShown`: Tab shows a secret field as typed. `secretsShown`:
+    // the ids `secrets.shown` went out for; `secretsDone` those answered,
+    // cancelled or held back, until the part drops them.
+    property var secretFor: null
+    property bool secretShown: false
+    property bool secretSending: false
+    property var secretsShown: ({})
+    property var secretsDone: ({})
+    readonly property var secretRequests: StrataState.parts.secrets?.requests ?? []
+    readonly property bool screenShared: (StrataState.parts.capture?.uses ?? []).some(u => u.kind === "screen")
     property var grants: []
     property bool grantsLoading: false
     property bool grantsError: false
@@ -384,9 +435,8 @@ PanelWindow {
         id: system
 
         active: root.open
-        // The overlay's copy scans for its Wi-Fi list; this one must not
-        // bind the same device property.
-        scanner: false
+        // Networks are looked for while the Wi-Fi mode is up.
+        wifiScanning: root.open && root.listingWifi
     }
 
     // Scanning for devices while the Bluetooth mode is up.
@@ -400,6 +450,13 @@ PanelWindow {
     readonly property string deviceRows: listingDevices ? deviceEntries().map(e => e.key + "\t" + e.label + "\t" + e.hint).join("\n") : ""
     onDeviceRowsChanged: if (open && listingDevices)
         refresh(false)
+
+    // And the networks, as the scan finds them and joins move.
+    readonly property string wifiRows: listingWifi ? wifiEntries().map(e => e.key + "\t" + e.hint).join("\n") : ""
+    onWifiRowsChanged: if (open && listingWifi)
+        refresh(false)
+    onSecretRequestsChanged: syncSecrets()
+    onCoreWifiChanged: wifiJoinMoved()
 
     // A mute toggle sent and not yet reported back: { entry, what, muted }.
     // The palette stays open until PipeWire reports the new value, since
@@ -453,7 +510,7 @@ PanelWindow {
                 on: (notes.focus ?? []).indexOf(String(project)) >= 0,
                 untilHint: focusHint(Centre.focusUntil(notes, project))
             } : null,
-            wifi: { present: system.hasNetworkManager && system.hasWifi, enabled: system.wifiEnabled, pending: system.wifiPending },
+            wifi: { present: system.hasNetworkManager && system.hasWifi, enabled: system.wifiEnabled, pending: system.wifiPending, join: StrataState.connected },
             bluetooth: { present: bt.present, enabled: bt.enabled, pending: bt.pending ?? "", blocked: bt.power === "blocked", agent: btAgent },
             output: { present: system.hasVolume, muted: system.muted },
             mic: { present: system.hasMic, muted: system.micMuted }
@@ -486,7 +543,7 @@ PanelWindow {
     }
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
             refresh(false);
     }
 
@@ -549,6 +606,11 @@ PanelWindow {
             root.open && root.listingDevices ? root.close() : root.showDevices("bind");
         }
 
+        // The Wi-Fi networks nearby, or closed if they are what is open.
+        function wifi(): void {
+            root.open && root.listingWifi ? root.close() : root.showWifi("bind", {});
+        }
+
         // The conversation search, or closed if it is what is open.
         function conversations(): void {
             root.open && root.searchingHistory ? root.close() : root.showConversations("bind");
@@ -581,7 +643,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !choosing && !filing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !searchingHistory && !trayMenu) {
+        if (!sending && !sharing && !choosing && !filing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !searchingHistory && !trayMenu) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -759,6 +821,8 @@ PanelWindow {
         endKeysState();
         endPermissionsState();
         endDevicesState();
+        endWifiState();
+        endSecretState();
         endTrayMenuState();
         focusFor = null;
         opensFor = null;
@@ -770,6 +834,8 @@ PanelWindow {
         resetOnRank = false;
         // An app chooser that waited for the palette, or the next one.
         Qt.callLater(syncChooser);
+        // And a secret NetworkManager asked for meanwhile.
+        Qt.callLater(syncSecrets);
     }
 
     // --- entries ---------------------------------------------------------
@@ -1218,11 +1284,11 @@ PanelWindow {
             refreshOpeners(resetSelection);
             return;
         }
-        if (focusFor && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices) {
+        if (focusFor && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi) {
             refreshFocus(resetSelection);
             return;
         }
-        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : listingPermissions ? permissionEntries() : listingDevices ? deviceEntries() : entries();
+        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : listingPermissions ? permissionEntries() : listingDevices ? deviceEntries() : listingWifi ? wifiEntries() : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
         resetOnRank = resetOnRank || resetSelection;
@@ -1231,17 +1297,17 @@ PanelWindow {
         const selected = results[current] ? results[current].entry : null;
         const was = current;
         const head = [];
-        const path = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices ? "" : pathQuery();
+        const path = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi ? "" : pathQuery();
         if (path)
             head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
         // `timer 10m tea`, `alarm 7:30` (#436): what Enter does, first.
-        if (StrataState.connected && !clipping && !listingDesigns && !listingKeys && !listingPermissions)
+        if (StrataState.connected && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingWifi)
             for (const e of Timers.head(query, Date.now(), clockText))
                 head.push({ entry: e, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
         // Every clip can be listed (strata-core keeps 100 by default).
-        const limit = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices ? 200 : 50;
+        const limit = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi ? 200 : 50;
         StrataState.call("palette.rank", { query: query, items: items, limit: limit }, (err, ranked) => {
             if (seq !== rankSeq)
                 return;
@@ -1325,6 +1391,12 @@ PanelWindow {
             pairDevice(entry.pairDevice);
         } else if (entry.bluetoothPair) {
             showDevices("palette");
+        } else if (entry.wifiNetwork) {
+            joinNetwork(entry.wifiNetwork);
+        } else if (entry.wifiOther) {
+            beginWifiName();
+        } else if (entry.wifiList) {
+            showWifi("palette", {});
         } else if (entry.share) {
             chooseShare(entry.share);
         } else if (entry.chooseApp && choosing) {
@@ -1662,7 +1734,7 @@ PanelWindow {
     // A menu, from "<app> menu…" (`from` "palette") or the overlay's chips
     // (`from` "overlay"). `target` is { id, name, stop }: TrayMenus.show's.
     function showTrayMenu(target, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         trayMenu = {
             id: target.id ?? "",
@@ -1817,7 +1889,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -1929,7 +2001,7 @@ PanelWindow {
     // "Pair a Bluetooth device…" (`from` "palette": Esc goes back to the
     // search) or `palette bluetooth` (`from` "bind": Esc closes).
     function showDevices(from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingWifi || clipping || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         listingDevices = true;
         devicesFrom = from;
@@ -2016,6 +2088,349 @@ PanelWindow {
         query = "";
         input.text = "";
         refresh(true);
+    }
+
+    // --- joining a Wi-Fi network (#432) -------------------------------------
+
+    // The rows: wifi.js's, from the palette's SystemInfo, with strata-core's
+    // join under way and failures.
+    function wifiEntries() {
+        const errors = Object.assign({}, coreWifi?.errors ?? {}, wifiErrors);
+        const joining = wifiWaiting || (coreWifi?.joining ?? "");
+        return Wifi.entries(system.nearbyNetworks, joining, errors);
+    }
+
+    // "Join Wi-Fi network…" (`from` "palette": Esc goes back to the
+    // search), `palette wifi` ("bind") or the shade ("overlay": Esc
+    // closes). `target` is WifiJoin.show's: { ssid } goes straight to that
+    // network's join, { other } to a hidden one's name.
+    function showWifi(from, target) {
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+            close();
+        listingWifi = true;
+        wifiFrom = from;
+        wifiErrors = {};
+        if (open) {
+            focusFor = null;
+            opensFor = null;
+            query = "";
+            input.text = "";
+            status = "";
+            confirming = -1;
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+        if (target?.other) {
+            beginWifiName();
+        } else if (target?.ssid) {
+            const n = system.nearbyNetworks.find(x => x.name === target.ssid);
+            if (n)
+                joinNetwork(n);
+            else
+                startJoin(target.ssid, false);
+        }
+    }
+
+    // Enter on a network (Wifi.action says what it takes).
+    function joinNetwork(n) {
+        switch (Wifi.action(n)) {
+        case "current":
+            return;
+        case "saved":
+            system.joinWifi(n.name);
+            close();
+            return;
+        case "enterprise":
+            status = n.name + " is an enterprise network: set it up with nmcli.";
+            return;
+        default:
+            startJoin(n.name, false);
+        }
+    }
+
+    // `wifi.join`: the palette waits in the list, and the password prompt
+    // takes the input when NetworkManager asks (syncSecrets); once the
+    // join is over (wifiJoinMoved) it closes, or the row says why not.
+    function startJoin(ssid, hidden) {
+        if (wifiWaiting !== "" || !ssid)
+            return;
+        const errors = Object.assign({}, wifiErrors);
+        delete errors[ssid];
+        wifiErrors = errors;
+        wifiWaiting = ssid;
+        wifiAttempt = 0;
+        status = "Joining " + ssid + "…";
+        StrataState.call("wifi.join", { ssid: ssid, hidden: hidden }, (err, result) => {
+            if (wifiWaiting !== ssid)
+                return;
+            if (err) {
+                wifiWaiting = "";
+                status = "";
+                const next = Object.assign({}, wifiErrors);
+                next[ssid] = err.message;
+                wifiErrors = next;
+                return;
+            }
+            // The reply can come before the part's change, or after the
+            // join's end: the attempt number tells which.
+            wifiAttempt = result?.attempt ?? 0;
+            wifiJoinMoved();
+        });
+        syncSecrets();
+    }
+
+    // The `wifi` part changed: the join waited on is under way, or over.
+    function wifiJoinMoved() {
+        if (wifiWaiting === "" || wifiAttempt === 0)
+            return;
+        // Not there yet, or still under way.
+        if ((coreWifi?.attempt ?? 0) < wifiAttempt || (coreWifi?.joining ?? "") !== "")
+            return;
+        const ssid = wifiWaiting;
+        const why = (coreWifi?.errors ?? {})[ssid] ?? "";
+        wifiWaiting = "";
+        wifiAttempt = 0;
+        if (secretFor && secretFor.from === "join")
+            endSecretState();
+        if (why === "") {
+            if (open && listingWifi)
+                close();
+            return;
+        }
+        status = "";
+        if (open && listingWifi) {
+            input.text = "";
+            refresh(false);
+        }
+    }
+
+    // "Other network…": the input takes a hidden network's name.
+    function beginWifiName() {
+        wifiNaming = true;
+        status = "";
+        input.text = "";
+        input.forceActiveFocus();
+    }
+
+    function endWifiName() {
+        wifiNaming = false;
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    function submitWifiName() {
+        const name = input.text.trim();
+        if (!name) {
+            status = "Type the network's name first.";
+            return;
+        }
+        endWifiName();
+        startJoin(name, true);
+    }
+
+    // What leaving the mode clears. A join already out goes on: its
+    // password, if NetworkManager asks, opens the palette again.
+    function endWifiState() {
+        listingWifi = false;
+        wifiNaming = false;
+        wifiWaiting = "";
+        wifiAttempt = 0;
+        wifiErrors = {};
+    }
+
+    // Esc in the list: back to the search, or closed when the shade or the
+    // bind opened it.
+    function endWifi() {
+        if (wifiFrom !== "palette") {
+            close();
+            return;
+        }
+        endWifiState();
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // --- NetworkManager's secrets (#432) -----------------------------------
+
+    // The `secrets` part changed (or the palette closed, or the screen
+    // unlocked): say every request listed is shown, end the prompt whose
+    // request is gone, and take the next one when the palette is free.
+    function syncSecrets() {
+        const list = secretRequests;
+        const shown = {};
+        const done = {};
+        for (const r of list) {
+            const id = String(r.id);
+            if (secretsShown[id])
+                shown[id] = true;
+            else {
+                shown[id] = true;
+                // Shown, also while held behind the lock or another mode,
+                // so it does not fail for waiting.
+                StrataState.call("secrets.shown", { id: r.id }, err => {
+                    if (err)
+                        console.warn("strata: secrets.shown failed:", err.message);
+                });
+            }
+            if (secretsDone[id])
+                done[id] = true;
+        }
+        secretsShown = shown;
+        secretsDone = done;
+        if (secretFor) {
+            if (list.some(r => r.id === secretFor.request.id))
+                return;
+            // Answered and over, or NetworkManager withdrew it. A wrong
+            // answer comes back as a new request (`retry`), taken below
+            // in its place.
+            const from = secretFor.from;
+            endSecretState();
+            if (from === "network") {
+                const again = Wifi.pending(list, done);
+                if (again && open && !locked)
+                    beginSecret(again, "network");
+                else if (open)
+                    close();
+                return;
+            }
+            if (open)
+                refresh(false);
+        }
+        if (locked)
+            return;
+        // The palette's own join waits for this one.
+        if (open && listingWifi && wifiWaiting !== "") {
+            const mine = Wifi.forJoin(list.filter(r => !done[String(r.id)]), wifiWaiting);
+            if (mine)
+                beginSecret(mine, "join");
+            return;
+        }
+        // In use otherwise: the request waits until it closes.
+        if (open)
+            return;
+        const next = Wifi.pending(list, done);
+        if (next) {
+            show();
+            beginSecret(next, "network");
+        }
+    }
+
+    function beginSecret(r, from) {
+        secretFor = { request: r, step: 0, values: {}, from: from };
+        secretShown = false;
+        secretSending = false;
+        status = "";
+        input.text = "";
+        input.forceActiveFocus();
+    }
+
+    // Enter: the field's value is kept and the next field taken; the last
+    // sends them all.
+    function submitSecretField() {
+        if (!secretFor || secretSending)
+            return;
+        const r = secretFor.request;
+        const field = r.fields[secretFor.step];
+        const value = input.text;
+        if (value === "") {
+            status = "Type the " + field.label.toLowerCase() + " first.";
+            return;
+        }
+        const values = Object.assign({}, secretFor.values);
+        values[field.key] = value;
+        input.text = "";
+        status = "";
+        if (secretFor.step + 1 < r.fields.length) {
+            const step = secretFor.step + 1;
+            secretFor = { request: r, step: step, values: values, from: secretFor.from };
+            secretShown = false;
+            const next = r.fields[step];
+            if (!next.secret && values[next.key])
+                input.text = values[next.key];
+            return;
+        }
+        const params = Wifi.answer(r, values);
+        // Not kept past the call.
+        secretFor = { request: r, step: secretFor.step, values: {}, from: secretFor.from };
+        if (!params)
+            return;
+        secretSending = true;
+        status = r.kind === "wifi" ? "Joining " + Wifi.subject(r) + "…" : "Checking…";
+        const done = Object.assign({}, secretsDone);
+        done[String(r.id)] = true;
+        secretsDone = done;
+        StrataState.call("secrets.respond", params, err => {
+            if (err && secretFor && secretFor.request.id === r.id) {
+                secretSending = false;
+                status = err.message;
+            }
+        });
+    }
+
+    // Shift+Tab: back to the field before, its value to type again (a
+    // shown one is put back).
+    function backSecretField() {
+        if (!secretFor || secretFor.step === 0 || secretSending)
+            return;
+        const r = secretFor.request;
+        const step = secretFor.step - 1;
+        const values = Object.assign({}, secretFor.values);
+        const field = r.fields[step];
+        const prior = field.secret ? "" : (values[field.key] ?? "");
+        delete values[field.key];
+        secretFor = { request: r, step: step, values: values, from: secretFor.from };
+        secretShown = false;
+        input.text = prior;
+        status = "";
+    }
+
+    // Esc: NetworkManager is told the user cancelled (closing does it).
+    // In the Wi-Fi list, back to it: the join ends, and its row says so.
+    function cancelSecret() {
+        if (secretFor?.from === "join") {
+            endSecretState();
+            status = "";
+            refresh(false);
+            return;
+        }
+        close();
+    }
+
+    // What ending the prompt clears. A request not answered yet is
+    // cancelled: NetworkManager is told no answer is coming.
+    function endSecretState() {
+        if (!secretFor)
+            return;
+        const r = secretFor.request;
+        secretFor = null;
+        secretShown = false;
+        secretSending = false;
+        input.text = "";
+        if (secretsDone[String(r.id)])
+            return;
+        const done = Object.assign({}, secretsDone);
+        done[String(r.id)] = true;
+        secretsDone = done;
+        StrataState.call("secrets.cancel", { id: r.id }, err => {
+            if (err)
+                console.warn("strata: secrets.cancel failed:", err.message);
+        });
+    }
+
+    // The screen locked: what was typed goes, and the request waits for
+    // the unlock (syncSecrets takes it again then).
+    function holdSecret() {
+        secretFor = null;
+        secretShown = false;
+        secretSending = false;
+        input.text = "";
+        close();
     }
 
     // --- permissions -------------------------------------------------------
@@ -2219,7 +2634,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || focusFor || opensFor || trayMenu))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -2371,7 +2786,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || searchingHistory || focusFor || opensFor || trayMenu))
             close();
         clipping = true;
         clipsFrom = from;
@@ -2459,6 +2874,8 @@ PanelWindow {
         endKeysState();
         endPermissionsState();
         endDevicesState();
+        endWifiState();
+        endSecretState();
         endTrayMenuState();
         focusFor = null;
         opensFor = null;
@@ -3340,6 +3757,15 @@ PanelWindow {
         }
     }
 
+    // The shade's Wi-Fi list joins networks here (#432).
+    Connections {
+        target: WifiJoin
+
+        function onJoinWanted(target) {
+            root.showWifi("overlay", target);
+        }
+    }
+
     // The overlay's chips open a menu here.
     Connections {
         target: TrayMenus
@@ -3512,6 +3938,12 @@ PanelWindow {
                     font: Theme.withFont(Theme.title, { weight: Font.Normal })
                     clip: true
                     focus: true
+                    // A secret NetworkManager asks for (#432) is masked,
+                    // unless Tab shows it (never while the screen is
+                    // shared). Masked, Qt copies and cuts nothing, so it
+                    // never reaches the clipboard (or its history).
+                    echoMode: root.secretFor && Wifi.masked(root.secretFor.request, root.secretFor.step, root.secretShown, root.screenShared) ? TextInput.Password : TextInput.Normal
+                    inputMethodHints: root.secretFor ? Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase : Qt.ImhNone
 
                     onTextChanged: {
                         // Writing an agent's prompt or a new name: nothing
@@ -3528,9 +3960,9 @@ PanelWindow {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: (!!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && input.text === ""
+                        visible: (!!root.secretFor || root.wifiNaming || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.secretFor ? Wifi.placeholder(root.secretFor.request, root.secretFor.step) : root.wifiNaming ? "Network name" : root.listingWifi ? "Search networks nearby…" : root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? "Send screenshot to…" : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -3556,6 +3988,25 @@ PanelWindow {
                         // spawn field like any typing.
                         if (ctrl && event.key === Qt.Key_U) {
                             input.remove(0, input.length);
+                        } else if (root.secretFor) {
+                            if (event.key === Qt.Key_Escape)
+                                root.cancelSecret();
+                            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                root.submitSecretField();
+                            else if (event.key === Qt.Key_Backtab)
+                                root.backSecretField();
+                            else if (event.key === Qt.Key_Tab) {
+                                if (!root.screenShared)
+                                    root.secretShown = !root.secretShown;
+                            } else
+                                return;
+                        } else if (root.wifiNaming) {
+                            if (event.key === Qt.Key_Escape)
+                                root.endWifiName();
+                            else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                root.submitWifiName();
+                            else
+                                return;
                         } else if (root.renaming) {
                             if (event.key === Qt.Key_Escape)
                                 root.endRename();
@@ -3605,6 +4056,8 @@ PanelWindow {
                                 root.endPermissions();
                             else if (root.listingDevices)
                                 root.endDevices();
+                            else if (root.listingWifi)
+                                root.endWifi();
                             else if (root.focusFor)
                                 root.endFocusDurations();
                             else if (root.opensFor)
@@ -3621,7 +4074,7 @@ PanelWindow {
                             root.removeShortcut();
                         } else if (root.listingPermissions && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.changePermission("remove");
-                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.listingDevices && !root.searchingHistory && !root.trayMenu && !root.opensFor && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.listingDevices && !root.listingWifi && !root.searchingHistory && !root.trayMenu && !root.opensFor && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -3924,6 +4377,58 @@ PanelWindow {
                 }
             }
 
+            // A secret NetworkManager asks for (#432): what for, and the
+            // keys.
+            Item {
+                visible: root.secretFor !== null
+                width: parent.width
+                height: visible ? 2 * Theme.rowHeight : 0
+
+                Text {
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.secretFor ? Wifi.title(root.secretFor.request) : ""
+                    color: root.secretFor?.request.retry ? Theme.error : Theme.text2
+                    font: Theme.body
+                }
+
+                Text {
+                    y: Theme.rowHeight
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.secretFor ? Wifi.keys(root.secretFor.request, root.secretFor.step, root.screenShared) : ""
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+            }
+
+            // A hidden network's name: the keys.
+            Item {
+                visible: root.wifiNaming
+                width: parent.width
+                height: visible ? Theme.rowHeight : 0
+
+                Text {
+                    x: Theme.spaceL + Theme.spaceXs
+                    width: parent.width - 2 * x
+                    height: Theme.rowHeight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: "A hidden network's name, exactly  -  Enter join  -  Esc back"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+            }
+
             // Renaming a project: which one, and the keys.
             Item {
                 visible: root.renaming !== null
@@ -3983,7 +4488,7 @@ PanelWindow {
                     error: root.grantsError,
                     loading: root.grantsLoading,
                     query: root.query
-                }) : root.listingDevices ? Bt.emptyText({
+                }) : root.listingWifi ? (root.query !== "" ? "No matches" : "") : root.listingDevices ? Bt.emptyText({
                     enabled: system.bluetooth.enabled,
                     agent: root.btAgent,
                     query: root.query
@@ -3995,7 +4500,7 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.filing ? (root.fileError !== "" ? root.fileError : root.fileListing === null || root.rankPending ? "" : root.query === "" ? "Nothing here" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
+                visible: root.status !== "" || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -4406,6 +4911,19 @@ PanelWindow {
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 text: (root.results.length > 0 ? "↑↓ choose  -  Enter open  -  " : "") + (tab ? tab + "  -  " : "") + "Esc " + (root.historyFrom === "palette" ? "back" : "close")
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            // The Wi-Fi networks: the keys.
+            Text {
+                visible: root.listingWifi && !root.typing
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: (root.results.length > 0 ? "↑↓ choose  -  Enter join  -  " : "") + "Esc " + (root.wifiFrom === "palette" ? "back" : "close")
                 color: Theme.text3
                 font: Theme.hint
             }

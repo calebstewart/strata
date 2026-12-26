@@ -211,6 +211,9 @@ let
         # The Bluetooth pairing agent (hm/bluetooth.nix,
         # crates/strata-core/src/bluetooth).
         bluetooth = { inherit (cfg.bluetooth) enable; };
+        # NetworkManager's secret agent (hm/network-secrets.nix,
+        # crates/strata-core/src/secrets).
+        secrets.enable = cfg.networkSecrets.enable;
         # What a project with nothing in it opens with
         # (crates/strata-core/src/project/first_open.rs).
         projects.firstOpen = map (

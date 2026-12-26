@@ -341,6 +341,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's Wi-Fi rows and secret prompts (#432), offscreen.
+          palette-wifi = import ./nix/tests/palette-wifi.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The palette's design list rows, offscreen.
           palette-designs = import ./nix/tests/palette-designs.nix {
             inherit pkgs;

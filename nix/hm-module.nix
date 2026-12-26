@@ -45,6 +45,8 @@
 #   hm/bluetooth.nix the Bluetooth pairing agent: strata-core's `bluetooth`
 #                    config and the check against blueman's applet
 #                    (declares its own option)
+#   hm/network-secrets.nix  NetworkManager's secret agent: strata-core's
+#                    `secrets` config (declares its own option)
 #   hm/wallpaper.nix  the wallpaper: swaybg's service (declares its own
 #                    options)
 #   hm/ozone.nix     Wayland for Electron apps: ELECTRON_OZONE_PLATFORM_HINT
@@ -86,6 +88,7 @@
     ./hm/portals.nix
     ./hm/polkit.nix
     ./hm/bluetooth.nix
+    ./hm/network-secrets.nix
     ./hm/nightlight.nix
     ./hm/wallpaper.nix
     ./hm/ozone.nix

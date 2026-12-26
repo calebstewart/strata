@@ -89,15 +89,21 @@ Rectangle {
         function joinWifi(name) {
             calls.push(["join", name]);
         }
+        function joinNew(name) {
+            calls.push(["joinNew", name]);
+        }
+        function joinOther() {
+            calls.push(["joinOther"]);
+        }
     }
 
     // As SystemInfo lists them: in no order.
     readonly property var networks: [
-        { name: "NETGEAR-71", signal: 0.5, saved: false, connected: false, secure: true, connecting: false, error: "" },
-        { name: "Home-2.4", signal: 0.6, saved: true, connected: false, secure: true, connecting: false, error: "" },
-        { name: "Library", signal: 0.9, saved: false, connected: false, secure: false, connecting: false, error: "" },
-        { name: "Home-5G", signal: 0.7, saved: true, connected: true, secure: true, connecting: false, error: "" },
-        { name: "Café Lumen", signal: 0.8, saved: true, connected: false, secure: false, connecting: false, error: "" }
+        { name: "NETGEAR-71", signal: 0.5, saved: false, connected: false, secure: true, security: "psk", connecting: false, error: "" },
+        { name: "Home-2.4", signal: 0.6, saved: true, connected: false, secure: true, security: "psk", connecting: false, error: "" },
+        { name: "Library", signal: 0.9, saved: false, connected: false, secure: false, security: "open", connecting: false, error: "" },
+        { name: "Home-5G", signal: 0.7, saved: true, connected: true, secure: true, security: "sae", connecting: false, error: "" },
+        { name: "Café Lumen", signal: 0.8, saved: true, connected: false, secure: false, security: "open", connecting: false, error: "" }
     ]
 
     // BluetoothInfo, as the tiles see it.
@@ -1297,28 +1303,52 @@ Rectangle {
             const list = openedList();
             compare(list.title, "Wi-Fi · 5 networks");
             // The one in use, the saved ones, the rest; each by signal.
-            compare(rowsOf(list), ["Home-5G", "Café Lumen", "Home-2.4", "Library", "NETGEAR-71"]);
+            // "Other network…" last.
+            compare(rowsOf(list), ["Home-5G", "Café Lumen", "Home-2.4", "Library", "NETGEAR-71", "Other network…"]);
             const rows = list.rows;
-            compare(rows.map(r => r.glyph), ["check", "wifi", "lock", "wifi", "lock"]);
-            compare(rows.map(r => r.meta), ["connected", "saved", "saved", "not saved", "not saved"]);
-            compare(rows.map(r => !!r.dim), [false, false, false, true, true]);
+            compare(rows.map(r => r.glyph), ["check", "wifi", "lock", "wifi", "lock", "plus"]);
+            compare(rows.map(r => r.meta), ["connected", "saved", "saved", "open", "not saved", ""]);
+            compare(rows.map(r => !!r.dim), [false, false, false, false, false, false]);
             verify(rows[0].current);
             compare(rows[0].bars, 3);
-            compare(rows[1].hoverMeta, "connect");
-            compare(rows[0].hoverMeta, "");
+            compare(rows.map(r => r.hoverMeta), ["", "connect", "connect", "connect", "join…", "hidden name"]);
             // Its signal shows beside "connected".
             verify(find(wifiRow(list, "Home-5G"), Rectangle, []).some(r => r.visible && r.height === Theme.spaceM));
-            // A saved network joins; the one in use and unsaved ones do
-            // nothing.
-            for (const n of ["Home-5G", "NETGEAR-71", "Home-2.4"])
+            // The one in use does nothing; a saved network joins; an open
+            // one joins through strata-core with the shade up; one with a
+            // password goes to the palette, and the shade with it.
+            for (const n of ["Home-5G", "Home-2.4", "Library"])
                 mouseClick(wifiRow(list, n));
-            compare(sys.calls, [["join", "Home-2.4"]]);
+            compare(sys.calls, [["join", "Home-2.4"], ["joinNew", "Library"]]);
+            verify(!host.calls.includes("close"));
+            mouseClick(wifiRow(list, "NETGEAR-71"));
+            compare(sys.calls[2], ["joinNew", "NETGEAR-71"]);
+            verify(host.calls.includes("close"));
             // The body again collapses it, still pinned.
             host.calls = [];
             mouseClick(t, t.width / 2, t.height - 4);
             compare(block.openList, "");
             verify(!sys.wifiScanning);
             verify(!host.calls.includes("pin"));
+        }
+
+        function test_other_networks_and_enterprise_ones() {
+            block.toggleList("wifi");
+            const list = openedList();
+            host.calls = [];
+            mouseClick(wifiRow(list, "Other network…"));
+            compare(sys.calls, [["joinOther"]]);
+            compare(host.calls.filter(c => c === "close"), ["close"]);
+            // An enterprise network is not set up here: dimmed, no click.
+            sys.calls = [];
+            sys.nearbyNetworks = networks.concat([{ name: "eduroam", signal: 0.4, saved: false, connected: false, secure: true, security: "enterprise", connecting: false, error: "" }]);
+            const again = openedList();
+            const row = again.rows.find(r => r.key === "eduroam");
+            verify(row.dim);
+            compare(row.meta, "enterprise");
+            compare(row.hoverMeta, "");
+            mouseClick(wifiRow(again, "eduroam"));
+            compare(sys.calls, []);
         }
 
         function test_joining_shows_in_the_row() {

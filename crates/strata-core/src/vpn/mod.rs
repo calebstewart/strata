@@ -1,10 +1,10 @@
 //! VPN (#255): NetworkManager's saved VPN and WireGuard connections, for the
 //! shade's VPN tile, brought up and down on request.
 //!
-//! Only saved connections: they hold their own secrets (or ask
-//! NetworkManager's secret agents, nm-applet say), so strata never asks for
-//! text. One that needs a password nobody gives fails, and the connection
-//! says why ("needs a password"). NetworkManager's polkit action
+//! Only saved connections: they hold their own secrets, or NetworkManager
+//! asks its secret agents (strata's, crate::secrets, asks in the palette).
+//! One that needs a password nobody gives fails, and the connection says
+//! why ("needs a password"). NetworkManager's polkit action
 //! (`network-control`) allows the active session, which a user service is
 //! counted in, so no extra privilege is needed.
 //!

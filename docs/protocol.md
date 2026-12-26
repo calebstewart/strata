@@ -302,6 +302,20 @@ strata-core's polkit authentication agent ([design.md](design.md#polkit)) asks f
 - **`polkit.identity`**: params `{"id": int, "uid": int}`. Authenticate as another of the request's `identities`: the attempt under way ends and one for that user starts, without counting as a failure. A uid the request does not list is ignored. Returns `null`; -32001 for a request that is not listed.
 - **`polkit.cancel`**: params `{"id": int}`. The user dismissed the request: polkitd is answered `org.freedesktop.PolicyKit1.Error.Cancelled`. Returns `{"cancelled": bool}`, false when it is gone.
 
+### Network secrets
+
+strata-core's NetworkManager secret agent ([design.md](design.md#network-secrets)) asks for the secrets NetworkManager needs through the shell: each `GetSecrets` call is a request in the [`secrets` part](#parts) until it ends. What the user types is sent with `secrets.respond` and goes to NetworkManager, which stores it; it is never in the part, and never logged. A call from anyone but NetworkManager's bus name is refused, and one without NetworkManager's `ALLOW_INTERACTION` flag is answered `NoSecrets` at once: strata keeps no secrets.
+
+- **`secrets.shown`**: params `{"id": int}`. A shell shows request `id`, or holds it (behind the lock, or another palette mode). A request no client says it shows within 2 seconds is answered `NoSecrets`. Returns `null`; -32001 for a request that is not listed.
+- **`secrets.respond`**: params `{"id": int, "values": {key: string}}`, a value for each of the request's `fields`. One missing a field is dropped (the request stays up). Returns `null`; -32001 for a request that is not listed, -32602 for params of another shape (the error never quotes them).
+- **`secrets.cancel`**: params `{"id": int}`. The user dismissed the request: NetworkManager is answered `UserCanceled`. Returns `{"cancelled": bool}`, false when it is gone.
+
+### Wi-Fi
+
+Joining a Wi-Fi network that is not saved (#432), in the [`wifi` part](#parts).
+
+- **`wifi.join`**: params `{"ssid": string, "hidden"?: bool}`. Joins the network: a saved profile of that name is brought up; otherwise strata-core makes one from the strongest access point of that name (its security from the access point's flags; WPA personal for a `hidden` one no access point answers to), kept to this user (`connection.permissions`), with no secret, and asks NetworkManager to add it in memory and bring it up (`AddAndActivateConnection2`, `persist: memory`). NetworkManager asks its secret agents for the password. The profile is saved to disk once the connection is up, and deleted when it fails. One at a time. Returns `{"joining": true, "attempt": int}` once started; the join goes on in the part, and is over when the part's `attempt` is at least that and `joining` is `""` (the reply and the part's change can come in either order). -32602 for a name that is empty or over 32 bytes, -32603 while another join is under way. An enterprise (802.1x) network, one not in range, or a failure (`no password given`, `no answer`, `couldn't connect`, …) ends the join with that reason as its error.
+
 ### Bluetooth pairing
 
 strata-core's BlueZ pairing agent ([design.md](design.md#bluetooth-pairing)) pairs a device the shell lists, and asks for what BlueZ wants through the shell: each agent request for that pairing is the [`bluetooth` part](#parts)'s `request` until it ends. A PIN or passkey the user types is sent with `bluetooth.respond`; it is never in the part, and never logged.
@@ -359,7 +373,7 @@ strata-core follows power-profiles-daemon (`org.freedesktop.UPower.PowerProfiles
 - **`vpn.down`**: params `{"uuid": "…"}`. Calls `DeactivateConnection` on its active connection, which also calls off one still activating. Returns the `vpn` part. Nothing to do for one not up. Fails as `vpn.up`.
 - **`vpn.get`**: no params. Returns the `vpn` part.
 
-strata-core follows NetworkManager's saved connections of type `vpn` (any plugin) and `wireguard`, and the active connections among them. It reads them again on each change notice (a connection added, removed or edited; `ActiveConnections` changing; an active connection's `StateChanged`) and on each change of NetworkManager's bus name; notices that come together are read once. An active connection that ends with a reason other than being asked to (`user-disconnected`) or deleted puts that reason in the connection's `error` (`needs a password` for `no-secrets`, `login failed`, `no answer`, `plugin failed to start`, `connection lost` for one that was up), which stays until the next attempt or the connection is next up. An end that comes before `ActivateConnection` replies is still put down to it, and one brought up that two readings in a row leave out counts as `couldn't connect`. Active connections that have ended but are still listed count as off, and only notices from NetworkManager's own bus name are believed. Only saved connections are brought up, and strata registers no secret agent: one whose secrets are "ask every time" fails unless another agent (nm-applet, say) answers. NetworkManager's `network-control` polkit action allows the active session, which strata-core's user service counts in.
+strata-core follows NetworkManager's saved connections of type `vpn` (any plugin) and `wireguard`, and the active connections among them. It reads them again on each change notice (a connection added, removed or edited; `ActiveConnections` changing; an active connection's `StateChanged`) and on each change of NetworkManager's bus name; notices that come together are read once. An active connection that ends with a reason other than being asked to (`user-disconnected`) or deleted puts that reason in the connection's `error` (`needs a password` for `no-secrets`, `login failed`, `no answer`, `plugin failed to start`, `connection lost` for one that was up), which stays until the next attempt or the connection is next up. An end that comes before `ActivateConnection` replies is still put down to it, and one brought up that two readings in a row leave out counts as `couldn't connect`. Active connections that have ended but are still listed count as off, and only notices from NetworkManager's own bus name are believed. Only saved connections are brought up. A connection whose secrets are "ask every time" asks NetworkManager's secret agents, strata's among them ([Network secrets](#network-secrets)), so the palette asks for them. NetworkManager's `network-control` polkit action allows the active session, which strata-core's user service counts in.
 ### External tiles
 
 Tiles that apps ask for over D-Bus (#367, [External tiles](external-tiles.md)), in the [`tiles` part](#parts). `key` is a tile's `<app-id>/<tile-id>` there.
@@ -1387,6 +1401,22 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 ```
 
 `agent` is `off` (the config's `polkit.enable` is off), `starting`, `registered`, `taken` (another agent is registered for the session; `other` names it when strata-core recognised its process, else `null`) or `unavailable` (no system bus, no polkitd, or registering failed). A request's `message`, `iconName` and `actionId` are polkitd's. `program` and `pid` are who asks: for pkexec (a `commandLine` is set) pkexec itself, otherwise the subject polkitd names; `program` is `""` when the process is gone. `details` are polkitd's other details, `[key, value]` sorted by key, without `polkit.*`, pkexec's `program`, `command_line` and `user*`, and, when `unit` is set, `unit` and `verb`. `unit` is `{"name": string, "verb": string, "description": string, "transient": bool}` for a systemd unit job (`org.freedesktop.systemd1.manage-units` with a `unit` detail), else `null`. `description` is systemd's, filled in when strata-core has asked systemd (at most 500 ms after the request appears); it is `""` until then, for a unit systemd doesn't have or that has no description, and for a transient unit. `transient` marks a new transient unit (`StartTransientUnit`, as run0 and systemd-run call it), which doesn't exist until the request is approved. `identities` are the users polkitd will take, the current user first; `uid` is the one being authenticated. `prompt` is PAM's (`echo` false for a hidden answer), `null` while there is none: before the helper asks, between attempts, while the request is not on screen, or while a fingerprint reader waits. `checking` is true from a response until the helper's next line. `info` and `error` are PAM's last info and error messages (`""` for none); a response clears both. `failures` counts failed attempts; at `maxFailures` the request fails. All text is plain.
+
+**`secrets`**: NetworkManager's secret agent and its requests ([Network secrets](#network-secrets)).
+
+```json
+{"agent": "registered", "requests": [{"id": 2, "kind": "wifi", "connection": "Café Lumen", "uuid": "8f0c…", "ssid": "Café Lumen", "setting": "802-11-wireless-security", "fields": [{"key": "psk", "label": "Password", "secret": true}], "message": "", "retry": false, "since": 1798071178061}]}
+```
+
+`agent` is `off` (the config's `secrets.enable` is off), `starting`, `registered` or `unavailable` (no system bus, no NetworkManager, or registering failed). A request's `kind` is `wifi`, `8021x`, `vpn` or `other`; `connection` and `uuid` are the connection's, `ssid` the Wi-Fi network's name (`""` for another kind), `setting` the setting NetworkManager asks about. `fields` are what to ask for, in order: the secret's key in the setting, a label, and whether to hide what is typed (a VPN's user name is not hidden). `message` is the VPN plugin's or NetworkManager's words about it, or `""`. `retry` is true when NetworkManager asks again because the last answer was wrong. All text is plain; no value is ever in the part.
+
+**`wifi`**: joining a Wi-Fi network that is not saved (`wifi.join`).
+
+```json
+{"joining": "Café Lumen", "errors": {"NETGEAR-71": "no password given"}, "attempt": 4}
+```
+
+`joining` is the network being joined, or `""`. `attempt` counts the joins started since strata-core started. `errors` is why the last join of each network failed, by name, until it is tried again.
 
 **`bluetooth`**: the BlueZ pairing agent, the pairing in progress and what BlueZ asks for it ([Bluetooth pairing](#bluetooth-pairing)).
 

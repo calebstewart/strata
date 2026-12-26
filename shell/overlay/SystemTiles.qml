@@ -378,8 +378,22 @@ Column {
             break;
         case "wifi":
             // The network in use does nothing: no accidental disconnect.
-            if (!row.current)
+            // One not saved is joined through strata-core, and one with a
+            // password or a hidden one through the palette, which takes the
+            // keyboard: the shade goes.
+            if (row.other) {
+                host?.close();
+                system.joinOther();
+            } else if (row.current) {
+                break;
+            } else if (row.saved) {
                 system.joinWifi(row.key);
+            } else if (!row.dim) {
+                // A dimmed row, an enterprise network, is not joined here.
+                if (row.secure)
+                    host?.close();
+                system.joinNew(row.key);
+            }
             break;
         case "bluetooth":
             if (row.key === "pair") {
@@ -478,25 +492,38 @@ Column {
     // The networks, for a Wi-Fi radio that is on (and not turning off).
     readonly property bool hasWifiList: system.hasNetworkManager && system.hasWifi && system.wifiEnabled && (system.wifiPending ?? "") !== "off"
     // The one in use first (checked, with its signal), then the saved ones
-    // (a click joins), then the rest (dimmed: they would need a password);
-    // each group by signal.
+    // (a click joins), then the rest (a click joins through strata-core,
+    // and the palette asks for a password; an enterprise one is dimmed:
+    // strata does not set those up), each group by signal. "Other
+    // network…" last, for a hidden one.
     readonly property var wifiList: {
         const group = n => n.connected ? 0 : n.saved ? 1 : 2;
         const nets = (system.nearbyNetworks ?? []).slice().sort((a, b) => group(a) - group(b) || b.signal - a.signal || a.name.localeCompare(b.name));
+        const open = n => n.security === "open" || n.security === "owe";
+        const enterprise = n => n.security === "enterprise";
         return {
             title: "Wi-Fi · " + (nets.length === 0 ? "no networks" : nets.length === 1 ? "1 network" : nets.length + " networks"),
             rows: nets.map(n => ({
                         key: n.name,
                         glyph: n.connected ? "check" : n.secure ? "lock" : "wifi",
                         name: n.name,
-                        meta: n.connected ? "connected" : n.connecting ? "connecting…" : n.saved ? "saved" : "not saved",
+                        meta: n.connected ? "connected" : n.connecting ? "connecting…" : n.saved ? "saved" : enterprise(n) ? "enterprise" : open(n) ? "open" : "not saved",
                         bars: n.connected ? signalBars(n.signal) : 0,
-                        hoverMeta: !n.connected && n.saved ? "connect" : "",
+                        hoverMeta: n.connected || enterprise(n) ? "" : n.saved || open(n) ? "connect" : "join…",
                         current: n.connected,
-                        dim: !n.connected && !n.saved,
+                        saved: n.saved,
+                        secure: !open(n),
+                        dim: !n.connected && !n.saved && enterprise(n),
                         pending: n.connecting,
                         error: n.connected || n.connecting ? "" : n.error
-                    }))
+                    })).concat([{
+                        key: "",
+                        other: true,
+                        glyph: "plus",
+                        name: "Other network…",
+                        meta: "",
+                        hoverMeta: "hidden name"
+                    }])
         };
     }
 

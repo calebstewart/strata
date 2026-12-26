@@ -7,7 +7,7 @@ Hold `Super` and a shade pulls down from the status line on the focused monitor,
 - **The tab strip.** The status line's project slots with their names, and what the unread and agent segments mean.
 - **The clock and date**, in large type.
 - **Volume, mic and brightness**, as wide sliders. Drag or scroll them, 5% a step. Click the icon to mute. With more than one output or input, a chevron opens a list to choose one. While an app is listening, the mic slider names it in red.
-- **Wi-Fi and Bluetooth.** A button turns the radio or adapter on and off. The rest of the tile lists saved networks or paired devices to join or connect.
+- **Wi-Fi and Bluetooth.** A button turns the radio or adapter on and off. The rest of the tile lists the networks nearby or the paired devices, to join or connect.
 - **Keep awake.** Holds off locking and suspend, until you turn it off or for a set time, and names any app that's holding the machine up: see [Lock and keep awake](lock.md).
 - **Spend · week.** What agents have cost since Monday, as an estimate, and the 5-hour and weekly usage limits with their reset times.
 - **Power mode and Charge limit**, on a laptop that has them: see [Battery and power](power.md).
@@ -36,7 +36,7 @@ The volume, mute, mic-mute and brightness keys, and `Shift` with the volume keys
 
 ## What it leaves to a settings app
 
-The overlay only shows saved networks and paired devices, and never asks for a Wi-Fi password, because that needs typing into the shade. To pair a new Bluetooth device, the list's last row opens the [palette](palette.md#pair-a-bluetooth-device). A tile whose service is down reads `--`, and a device that isn't there (no backlight, no Bluetooth adapter) has no tile.
+The shade has no text input, so what needs typing happens in the [palette](palette.md#join-a-wi-fi-network). The Wi-Fi list shows every network nearby: a saved or open one joins with a click, one with a password opens the palette to ask for it, and the last row, "Other network…", takes a hidden one's name. To pair a new Bluetooth device, the Bluetooth list's last row opens the [palette](palette.md#pair-a-bluetooth-device). A tile whose service is down reads `--`, and a device that isn't there (no backlight, no Bluetooth adapter) has no tile.
 
 ## In the documentation
 

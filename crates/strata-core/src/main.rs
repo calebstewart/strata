@@ -36,6 +36,7 @@
 //!   shown once the user approves them.
 //! - `vpn`: NetworkManager's saved VPN and WireGuard connections, brought
 //!   up and down.
+//! - `wifi`: joining a Wi-Fi network that is not saved yet.
 //! - `clipboard`: clipboard history for the palette, in memory, cleared on
 //!   lock.
 //! - `portal`: strata's xdg-desktop-portal backend, and the portal dialogs
@@ -46,6 +47,8 @@
 //!   shows.
 //! - `bluetooth`: the BlueZ pairing agent, for the palette's "Pair a
 //!   Bluetooth device…" and the shell's pairing card.
+//! - `secrets`: NetworkManager's secret agent, whose prompt the palette
+//!   shows.
 //! - `fdstore`: systemd's fd store, which keeps keep awake's and the apps'
 //!   inhibitors across a restart.
 //!
@@ -73,6 +76,7 @@ mod power;
 mod project;
 mod rpc;
 mod screenshot;
+mod secrets;
 mod share;
 mod spawn;
 mod state;
@@ -85,6 +89,7 @@ mod timers;
 mod tray;
 mod vpn;
 mod weather;
+mod wifi;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -386,6 +391,7 @@ async fn run(config: Config) -> Result<(), String> {
     let power_store = store.clone();
     let polkit_config = config.polkit.clone();
     let bluetooth_enable = config.bluetooth.enable;
+    let secrets_config = config.secrets.clone();
     let night_store = store.clone();
     let calendar_store = store.clone();
     let weather_store = store.clone();
@@ -603,6 +609,18 @@ async fn run(config: Config) -> Result<(), String> {
             vpn::VpnService::new(hub.clone(), Box::new(vpn::dbus::Unavailable))
         }
     };
+    // Joining a new Wi-Fi network (#432), through NetworkManager.
+    let wifi = {
+        let user = polkit::helper::passwd(rustix::process::getuid().as_raw())
+            .map(|(name, _)| name)
+            .or_else(|| std::env::var("USER").ok())
+            .unwrap_or_default();
+        let backend: Box<dyn wifi::Backend> = match zbus::Connection::system().await {
+            Ok(connection) => Box::new(wifi::dbus::Dbus::new(connection)),
+            Err(_) => Box::new(wifi::dbus::Unavailable),
+        };
+        wifi::WifiService::new(hub.clone(), backend, user)
+    };
     // Night light (#252): hyprsunset's tint, on a schedule or by hand.
     let night_light = night_config.enable.then(|| {
         let service = nightlight::NightLight::new(
@@ -660,6 +678,24 @@ async fn run(config: Config) -> Result<(), String> {
     );
     bluetooth::rpc::register(&mut registry, bluetooth_agent.clone());
     vpn::rpc::register(&mut registry, vpn);
+    wifi::rpc::register(&mut registry, wifi);
+    // NetworkManager's secret agent (#432).
+    let secrets_agent = secrets::Agent::new(
+        hub.clone(),
+        Arc::new(secrets::vpn::AuthDialogs {
+            dirs: secrets_config
+                .vpn_plugin_dirs
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+        }),
+        if secrets_config.enable {
+            secrets::Status::Starting
+        } else {
+            secrets::Status::Off
+        },
+    );
+    secrets::rpc::register(&mut registry, secrets_agent.clone());
     if let Some(night_light) = night_light {
         nightlight::rpc::register(&mut registry, night_light);
     }
@@ -756,6 +792,9 @@ async fn run(config: Config) -> Result<(), String> {
     // Likewise: a second strata-core must not take BlueZ's default agent.
     if bluetooth_enable {
         tokio::spawn(bluetooth::dbus::run(bluetooth_agent));
+    }
+    if secrets_config.enable {
+        tokio::spawn(secrets::dbus::run(secrets_agent));
     }
     // Both intakes' clicks carry a token, so the app's window comes forward.
     let tokens = notifications::activation::start(hypr::Locator::Env);

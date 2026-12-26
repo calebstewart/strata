@@ -571,6 +571,16 @@ polkit keeps **one agent per session**. Turn any other one off, or strata-core l
 
 polkit itself is the system's. strata's NixOS module turns it on (`programs.strata.polkit.enable`, on by default, sets `security.polkit.enable` as a default). The password is checked by polkit's helper: with polkit 126 and later it runs as root from `polkit-agent-helper.socket` (on with polkit on NixOS); with older polkit, strata runs the setuid `polkit-agent-helper-1` (`/run/wrappers/bin`, `/usr/lib/polkit-1`, `/usr/libexec`). Either way it runs the `polkit-1` PAM stack, so whatever that stack asks for (a fingerprint, a security key) works as with polkit's own agents.
 
+## Network secrets
+
+Options under `programs.strata.networkSecrets`; see [Joining a Wi-Fi network](usage.md#joining-a-wi-fi-network). strata-core registers as a NetworkManager secret agent, so the passwords NetworkManager needs are asked for in the palette.
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `true` | Register strata's agent. Off: a network or VPN that needs a password fails unless another agent (nm-applet, say) answers; open networks still join from the palette |
+
+NetworkManager keeps **several agents** per user and asks them in turn, so another one (nm-applet, GNOME Shell's) can stay. NetworkManager itself is the system's (`networking.networkmanager.enable` on NixOS); without it, strata-core waits and registers when it starts. VPN plugins are found by their `.name` files in `/etc/NetworkManager/VPN` (where NixOS links them) and `/usr/lib/NetworkManager/VPN`; a plugin whose auth dialog supports `--external-ui-mode` says what to ask for, and any other gets a single password field.
+
 ## Bluetooth pairing
 
 Options under `programs.strata.bluetooth`; see [Pairing a Bluetooth device](usage.md#pairing-a-bluetooth-device). strata-core registers as BlueZ's pairing agent, so the palette can pair a new device and the code to confirm is strata's card.

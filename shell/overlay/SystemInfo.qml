@@ -29,12 +29,14 @@
 // "Turning on…" until NetworkManager reports the new state (or snaps back
 // when it refuses, nmcli is missing, or nothing happens within
 // `radioTimeout`). Joining a saved network goes through Quickshell
-// (`Network.connect()`).
+// (`Network.connect()`); one not saved yet through strata-core's
+// `wifi.join`, whose password the palette asks for (#432).
 import Quickshell
 import Quickshell.Io
 import Quickshell.Networking
 import Quickshell.Services.Pipewire
 import QtQuick
+import ".."
 import "backlight.js" as Backlight
 
 Scope {
@@ -140,33 +142,57 @@ Scope {
         onTriggered: root.radioSettled()
     }
 
-    // Look for networks while the Wi-Fi list is open (SystemTiles), so it
-    // is current. NetworkManager rate-limits the scans.
+    // Look for networks while the Wi-Fi list is open (SystemTiles, and the
+    // palette's "Join Wi-Fi network…"), so it is current. NetworkManager
+    // rate-limits the scans. Every SystemInfo says what it wants to
+    // WifiJoin, which holds the one Binding on the device.
     property bool wifiScanning: false
-    // Whether this instance drives the scanner at all. The palette's copy
-    // (it only toggles the radio) sets it false: two Bindings on the same
-    // device property would overwrite each other, and the overlay's list
-    // could stop scanning.
-    property bool scanner: true
+    readonly property string scanKey: "info-" + Math.random().toString(36).slice(2)
 
-    Binding {
-        target: root.wifiDevice
-        property: "scannerEnabled"
-        value: root.wifiScanning
-        when: root.scanner && root.wifiDevice !== null && root.wifiEnabled
+    onWifiScanningChanged: WifiJoin.want(scanKey, wifiScanning)
+    Component.onDestruction: WifiJoin.want(scanKey, false)
+
+    // What a network asks for, as a word: "open", "owe", "wep", "psk",
+    // "sae" or "enterprise" (802.1x, which strata does not set up).
+    function securityOf(n) {
+        switch (n.security) {
+        case WifiSecurityType.Open:
+            return "open";
+        case WifiSecurityType.Owe:
+            return "owe";
+        case WifiSecurityType.StaticWep:
+            return "wep";
+        case WifiSecurityType.Sae:
+            return "sae";
+        case WifiSecurityType.WpaEap:
+        case WifiSecurityType.Wpa2Eap:
+        case WifiSecurityType.Wpa3SuiteB192:
+        case WifiSecurityType.DynamicWep:
+        case WifiSecurityType.Leap:
+            return "enterprise";
+        default:
+            return "psk";
+        }
     }
 
+    // strata-core's joins of networks not saved yet (#432): the one under
+    // way, and why the last attempt on each failed.
+    readonly property var coreWifi: StrataState.parts.wifi ?? null
+    readonly property string coreJoining: coreWifi?.joining ?? ""
+    readonly property var coreErrors: coreWifi?.errors ?? ({})
+
     // Every network the Wi-Fi device sees, for the tile's list, as plain
-    // values: { name, signal (0..1), saved, connected, secure, connecting,
-    // error }. Hidden networks (no name) are left out.
+    // values: { name, signal (0..1), saved, connected, secure, security,
+    // connecting, error }. Hidden networks (no name) are left out.
     readonly property var nearbyNetworks: wifiNetworks.filter(n => n.name).map(n => ({
                 name: n.name,
                 signal: n.signalStrength,
                 saved: n.known,
                 connected: n.connected,
                 secure: n.security !== WifiSecurityType.Open && n.security !== WifiSecurityType.Owe,
-                connecting: !n.connected && (n.name === wifiJoining || n.state === ConnectionState.Connecting),
-                error: wifiErrors[n.name] ?? ""
+                security: securityOf(n),
+                connecting: !n.connected && (n.name === wifiJoining || n.name === coreJoining || n.state === ConnectionState.Connecting),
+                error: wifiErrors[n.name] ?? coreErrors[n.name] ?? ""
             }))
 
     // The saved network being joined, by name, and why the last attempt on
@@ -189,6 +215,27 @@ Scope {
         joinStarted = false;
         joinTimeout.restart();
         n.connect();
+    }
+
+    // Join a network that is not saved (#432). An open one is joined at
+    // once; one with a password goes through the palette, which asks for
+    // it when NetworkManager does. An enterprise one is not set up here.
+    function joinNew(name) {
+        const n = nearbyNetworks.find(x => x.name === name);
+        if (!n || n.saved || n.connected || n.security === "enterprise")
+            return;
+        if (n.security === "open" || n.security === "owe")
+            StrataState.call("wifi.join", { ssid: name }, err => {
+                if (err)
+                    setWifiError(name, err.message);
+            });
+        else
+            WifiJoin.show({ ssid: name });
+    }
+
+    // A hidden network: the palette asks for its name.
+    function joinOther() {
+        WifiJoin.show({ other: true });
     }
 
     function setWifiError(name, error) {
