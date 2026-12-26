@@ -20,6 +20,18 @@ let
   # One argument of a unit's ExecStart: quoted, since a path may hold
   # spaces, with `%` and `$` doubled so systemd expands neither.
   arg = value: lib.replaceStrings [ "%" "$" ] [ "%%" "$$" ] (builtins.toJSON value);
+
+  # A Nix path is copied to the store under a fixed name: its own may hold
+  # characters a store name cannot (`./My Wallpaper.png`). swaybg reads the
+  # format from the file, not its name. A string is used where it is.
+  image =
+    if builtins.isPath wp.image then
+      builtins.path {
+        path = wp.image;
+        name = "strata-wallpaper";
+      }
+    else
+      wp.image;
 in
 {
   options.programs.strata.wallpaper = {
@@ -81,7 +93,7 @@ in
           (lib.getExe' wp.package "swaybg")
           "--mode ${wp.mode}"
           "--color ${arg "#${wp.color}"}"
-          "--image ${arg "${wp.image}"}"
+          "--image ${arg "${image}"}"
         ];
         Restart = "on-failure";
         RestartSec = 2;

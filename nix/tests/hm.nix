@@ -375,6 +375,12 @@ let
       strayPortal
       { programs.strata.portals.routes."org.freedesktop.impl.portal.ScreenCast" = [ "wlr" ]; }
     ];
+  # A wallpaper as a Nix path whose name a store path cannot carry (#448):
+  # copied under a fixed name. The file is empty: only the unit is read.
+  nixWallpaperFiles =
+    (hm.extendModules {
+      modules = [ { programs.strata.wallpaper.image = ./wallpaper + "/My Wallpaper.png"; } ];
+    }).config.home-files;
   noNightFiles =
     (hm.extendModules { modules = [ { programs.strata.nightLight.enable = false; } ]; })
     .config.home-files;
@@ -1125,6 +1131,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   grep -qx 'PartOf=strata.target' "$altUnits/strata-wallpaper.service" \
     && test -e "$altUnits/strata.target.wants/strata-wallpaper.service" \
     || { echo "strata-wallpaper.service is not part of strata.target"; exit 1; }
+  grep -qxE 'ExecStart=/nix/store/[^ ]*/bin/swaybg --mode fill --color "#[0-9a-fA-F]{6}" --image "/nix/store/[a-z0-9]{32}-strata-wallpaper"' ${nixWallpaperFiles}/.config/systemd/user/strata-wallpaper.service \
+    || { echo "a Nix path wallpaper is not copied to the store under a fixed name"; cat ${nixWallpaperFiles}/.config/systemd/user/strata-wallpaper.service; exit 1; }
 
   # Night light (#252): hyprsunset under strata.target, untinted and with
   # no profiles of its own, and the schedule in strata-core's config.
