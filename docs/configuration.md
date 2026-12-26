@@ -24,11 +24,11 @@ programs.strata = {
 | `layout.enable` | `true` with Hyprland's Lua config | strata's layout, placing windows [by kind](usage.md#layout): the agent window on the left, its designs, terminals and other windows in a column beside it. A Lua layout, so it needs the Lua config. Off, `general.layout` is your Hyprland config's, and the window keys focus and move by direction |
 | `layout.ratio` | `0.6` | The agent window's share of the width once anything is beside it (0.2 to 0.8); `Mod+-` / `Mod+=` change it per project until Hyprland restarts |
 | `layout.sideVisible` | `0` | How many windows the side column shows at once: `0` stacks them all; `1`, for a small screen, shows one at full height, the rest a key away |
-| `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor scale |
+| `ui.scale` | `1.0` | Scale of strata's own UI, on top of the monitor's scale, which is [yours to set](#monitors-and-input) |
 | `ui.reducedMotion` | `false` | Nothing in strata moves (no slides, scaling or growth; the agent pulse and spinner stand still), though it still fades. Apps are told too, through the Settings portal's `reduced-motion` |
 | `systemd.autostart` | `true` | Start `strata.target` with the graphical session; off to start it by hand |
 | `systemd.xdgAutostart` | `false` | Run XDG autostart entries (`~/.config/autostart`, `/etc/xdg/autostart`) at login, by starting `xdg-desktop-autostart.target` with `strata.target`. Off, an app's request to [start at login](usage.md#apps-in-the-background) has no effect |
-| `hyprland.enable` | Hyprland's `enable` | Write strata's gaps, borders, layout, colours and binds into home-manager's Hyprland config |
+| `hyprland.enable` | Hyprland's `enable` | Write strata's gaps, borders, layout, colours and binds into home-manager's Hyprland config; not [monitors or input](#monitors-and-input) |
 | `screenshots.dir` | `~/Pictures/Screenshots` | Where a [screenshot](usage.md#screenshots)'s Save puts it; made if missing, never overwriting a file |
 | `recordings.dir` | `~/Videos/Recordings` | Where a [screen recording](usage.md#screen-recordings)'s Save puts it; made if missing, never overwriting a file |
 | `recordings.audio` | `"none"` | The sound a [screen recording](usage.md#screen-recordings) offers first: `"none"`, `"mic"`, `"system"` or `"both"` (one track); `strata record` uses it unless given `--audio` |
@@ -94,6 +94,56 @@ What a palette change reaches without restarting apps:
 So after going from a dark palette to a light one, a GTK app that was open is light with the old colours until it is restarted.
 
 Not covered: KDE apps (Dolphin, Okular) take some colours from `kdeglobals`, which qt6ct does not set, so parts of them keep Breeze's. Chromium and Electron apps follow only the portal's light or dark and accent.
+
+## Monitors and input
+
+strata sets no monitor or input settings: a monitor's mode, position and scale, the keyboard layout and its options, the touchpad, how focus follows the mouse. They stay in your Hyprland config, in `wayland.windowManager.hyprland.settings`, as Hyprland's docs describe them ([monitors](https://wiki.hypr.land/configuring/core/monitors/), [input](https://wiki.hypr.land/configuring/core/config-options/), [devices](https://wiki.hypr.land/configuring/core/devices/)). strata only reads what you set: each monitor keeps its own projects, known by its make, model and serial ([Two monitors](usage.md#two-monitors)).
+
+Name a monitor by `desc:` and its description, the `description:` line of `hyprctl monitors`, so it keeps its settings whichever port or dock it is plugged into. End with a rule for any other monitor. A keyboard of its own goes in a `device` entry, by its name from `hyprctl devices`.
+
+With the Lua config (`configType = "lua"`, which strata's layout needs):
+
+```nix
+wayland.windowManager.hyprland.settings = {
+  monitor = [
+    { output = "desc:Dell Inc. DELL U2723QE 8XK2"; mode = "3840x2160@60"; position = "0x0"; scale = 1.5; }
+    { output = "eDP-1"; mode = "preferred"; position = "auto-right"; scale = 1.25; }
+    { output = ""; mode = "preferred"; position = "auto"; scale = "auto"; }  # any other
+  ];
+  config.input = {
+    kb_layout = "us,de";
+    kb_options = "caps:escape";
+    follow_mouse = 1;
+    touchpad.natural_scroll = true;
+  };
+  device = [
+    { name = "zsa-technology-labs-moonlander-mark-i"; kb_layout = "us"; kb_variant = "intl"; }
+  ];
+};
+```
+
+With the hyprlang format, a monitor is one string and `input` is at the top level:
+
+```nix
+wayland.windowManager.hyprland.settings = {
+  monitor = [
+    "desc:Dell Inc. DELL U2723QE 8XK2, 3840x2160@60, 0x0, 1.5"
+    "eDP-1, preferred, auto-right, 1.25"
+    ", preferred, auto, auto"  # any other
+  ];
+  input = {
+    kb_layout = "us,de";
+    kb_options = "caps:escape";
+    follow_mouse = 1;
+    touchpad.natural_scroll = true;
+  };
+  device = [
+    { name = "zsa-technology-labs-moonlander-mark-i"; kb_layout = "us"; kb_variant = "intl"; }
+  ];
+};
+```
+
+[`ui.scale`](#general) scales strata's own surfaces on top of a monitor's scale; it does not replace it.
 
 ## Keys
 

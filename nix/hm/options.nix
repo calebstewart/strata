@@ -349,7 +349,9 @@ in
       example = 1.25;
       description = ''
         Scale for strata's own UI (overlay, palette, toasts), on top of the
-        monitor scale. Monitor scaling stays in the Hyprland monitor config.
+        monitor's scale. strata sets no monitor settings: a monitor's scale,
+        mode and position stay in `wayland.windowManager.hyprland.settings`
+        (docs/configuration.md, "Monitors and input").
       '';
     };
 
@@ -646,7 +648,10 @@ in
       description = ''
         Write strata's compositor settings (gaps, borders, layout, border
         colours) into home-manager's Hyprland config. Works with both
-        `configType = "lua"` and the hyprlang format.
+        `configType = "lua"` and the hyprlang format. Monitor and input
+        settings are not strata's: set them in
+        `wayland.windowManager.hyprland.settings` (docs/configuration.md,
+        "Monitors and input").
       '';
     };
 
