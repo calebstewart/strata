@@ -116,7 +116,28 @@ let
   # workspace, so with two monitors it closes the space under focus only.
   escapeLua = ''
     function()
-      ${lib.optionalString cfg.scratch.enable ''
+      ${lib.optionalString (cfg.scratch.enable && cfg.scratch.backend == "panel") ''
+        -- The scratch terminal as a panel (hm/scratch.nix) is a layer
+        -- surface, not a window: while it is up and holds the keyboard
+        -- (not while it fades out), Esc belongs to the terminal, even over
+        -- a space. The shell destroys the surface when it hides, so being
+        -- listed is being up; `mapped` and `keyboard_interactivity` only
+        -- narrow that, and a Hyprland without them still passes Esc on.
+        -- Under pcall: one whose get_layers is missing or different keeps
+        -- the old behaviour rather than an Esc that errors everywhere.
+        local ok, up = pcall(function()
+          for _, layer in ipairs(hl.get_layers({ namespace = "strata-scratch" })) do
+            if layer.namespace == "strata-scratch" and layer.mapped ~= false and layer.keyboard_interactivity ~= 0 then
+              return true
+            end
+          end
+          return false
+        end)
+        if ok and up then
+          return { pass_event = true }
+        end
+      ''}
+      ${lib.optionalString (cfg.scratch.enable && cfg.scratch.backend != "panel") ''
         -- In the scratch terminal (hm/scratch.nix), even over a space,
         -- Esc belongs to the terminal (vim, fzf, a shell's vi mode). Guarded:
         -- a Hyprland without get_active_window keeps the old behaviour

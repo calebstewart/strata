@@ -33,6 +33,7 @@ pub mod idle;
 mod monitors;
 pub mod rpc;
 pub mod scratch;
+pub mod scratch_panel;
 pub mod store;
 pub mod terminal;
 pub mod time;
@@ -129,6 +130,8 @@ struct Inner {
     removals: HashMap<i64, Instant>,
     /// Scratch terminals started and not yet mapped.
     scratch_launches: Vec<scratch::ScratchLaunch>,
+    /// The scratch the shell's panel shows (`scratch.backend = "panel"`).
+    panel_scratch: Option<scratch_panel::PanelScratch>,
     /// `windows` has been listed since Hyprland (re)connected: a window not
     /// in it is one that just mapped.
     listed: bool,
@@ -1225,6 +1228,7 @@ impl ProjectService {
         let mut inner = self.inner.lock().await;
         self.refresh(&mut inner).await?;
 
+        self.hide_panel_of(&mut inner, &project.workspace);
         let park = project.park_workspace();
         let visible: Vec<(String, bool)> = inner
             .windows
@@ -1412,7 +1416,15 @@ impl ProjectService {
                 info.name, info.windows
             )));
         }
-        if self.has_scratch(&inner, &project.workspace) {
+        // With the panel, the scratch is its tmux session. A scratch window
+        // left from before the backend changed cannot be shown any more,
+        // so it does not hold the project.
+        let has_scratch = if self.panel() {
+            self.panel_has_scratch(&project.workspace).await?
+        } else {
+            self.has_scratch(&inner, &project.workspace)
+        };
+        if has_scratch {
             return Err(RpcError::invalid_params(format!(
                 "{} still has its scratch terminal: open it and exit the scratch first",
                 info.name

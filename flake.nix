@@ -37,6 +37,8 @@
         strata-lock = pkgs.callPackage ./nix/lock.nix { };
         strata-sidecar = pkgs.callPackage ./nix/sidecar.nix { };
         strata-design = pkgs.callPackage ./nix/design.nix { };
+        # The scratch panel's terminal item (programs.strata.scratch.backend).
+        strata-qmltermwidget = pkgs.callPackage ./nix/qmltermwidget.nix { };
       };
 
       formatter =
@@ -139,6 +141,14 @@
           # derivation, in a cheaper profile, so it builds beside the
           # package, which runs none.
           strata-tests = pkgs.callPackage ./nix/package.nix { testsOnly = true; };
+
+          # The scratch panel's terminal item (scratch.backend = "panel"),
+          # offscreen: it loads, runs a program and takes the theme.
+          scratch-terminal = import ./nix/tests/scratch-terminal.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+            qmltermwidget = (mkPackages pkgs).strata-qmltermwidget;
+          };
 
           # A full home configuration with strata enabled, in each of
           # home-manager's Hyprland config formats.

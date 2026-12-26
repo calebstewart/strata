@@ -191,6 +191,12 @@ rec {
         tracking = 0.12;
         uppercase = true;
       };
+      # The scratch panel's terminal (shell/scratch/ScratchPanel.qml).
+      terminal = {
+        font = "mono";
+        size = 13;
+        weight = 400;
+      };
     };
 
     space = {
@@ -329,6 +335,7 @@ rec {
         "label"
         "hint"
         "eyebrow"
+        "terminal"
       ];
       bodySize = "Math.round(${num t.type.body.size} * scale)";
       scaled =
@@ -662,6 +669,59 @@ rec {
         white = palette.base07;
       };
     };
+
+  # The same colours as a Konsole colour scheme file, which QMLTermWidget
+  # reads (the scratch panel, shell/scratch/ScratchPanel.qml): Color0-7 and
+  # their Intense row are mkAlacritty's normal and bright rows. The panel
+  # paints no background of its own (the glass shows through), so
+  # Background only colours what a program draws in the default background
+  # reversed.
+  mkTermColorScheme =
+    palette:
+    let
+      a = mkAlacritty palette;
+      # "#rrggbb" to Konsole's "r,g,b".
+      rgb =
+        colour:
+        lib.concatMapStringsSep ","
+          (i: toString (lib.fromHexString (builtins.substring (1 + 2 * i) 2 colour)))
+          [
+            0
+            1
+            2
+          ];
+      entry = name: colour: ''
+        [${name}]
+        Color=${rgb colour}
+      '';
+      order = [
+        "black"
+        "red"
+        "green"
+        "yellow"
+        "blue"
+        "magenta"
+        "cyan"
+        "white"
+      ];
+    in
+    lib.concatStrings (
+      [
+        (entry "Foreground" a.primary.foreground)
+        (entry "ForegroundIntense" a.bright.white)
+        (entry "Background" a.primary.background)
+        (entry "BackgroundIntense" a.bright.black)
+      ]
+      ++ lib.imap0 (i: name: entry "Color${toString i}" a.normal.${name}) order
+      ++ lib.imap0 (i: name: entry "Color${toString i}Intense" a.bright.${name}) order
+      ++ [
+        ''
+          [General]
+          Description=Strata
+          Opacity=1
+        ''
+      ]
+    );
 
   # The text colour for something drawn on `hex` (a button in the accent, a
   # destructive action): the background or the foreground, whichever is

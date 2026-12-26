@@ -830,6 +830,14 @@ With more than one monitor, each shows its own project (#240). A project remembe
 {"shown": true, "address": "0x...", "project": 1, "workspace": "strata", "box": {"x": 288, "y": 97, "width": 1344, "height": 594}}
 ```
 
+With `scratch.backend` `"panel"` the scratch is a panel the shell draws, not a window, and the part says which tmux session it shows:
+
+```json
+{"shown": true, "panel": true, "session": "p-strata", "project": 1, "workspace": "strata"}
+```
+
+`session` is a session of strata's tmux server (`scratch.tmux`): `shared` for the shared scratch, else `p-` and the project's workspace with every byte but letters, digits and `-` written `_xx` in hex. strata-core makes the session, in a scope of its own, before it publishes this. There is no `address` and no `box`. A client drawing it calls `scratch.hide` when the session ends.
+
 `project` is `null` for the shared one. `box` is the window's position and size in Hyprland's layout coordinates; the shell cuts it out of its click-outside layer. Hyprland sends no event when a floating window is dragged or resized, so while a scratch is shown strata-core re-reads the windows every second.
 
 **`awake`**: keep awake (`awake.set`).

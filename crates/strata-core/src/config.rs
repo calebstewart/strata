@@ -615,6 +615,24 @@ pub struct ScratchConfig {
     /// `-T`, `--working-directory`): the home-manager module passes the
     /// glass opacity and padding as Alacritty `-o` overrides.
     pub args: Vec<String>,
+    /// What a scratch is: a terminal window, or a panel the shell draws
+    /// (project::scratch_panel). `class` and `args` are the window's.
+    pub backend: ScratchBackend,
+    /// The panel backend's tmux, with the arguments that name strata's own
+    /// server and its config (`tmux -L strata-scratch -f …`): its sessions
+    /// hold the scratches' shells.
+    pub tmux: Vec<String>,
+}
+
+/// `scratch.backend`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScratchBackend {
+    /// A terminal window of `scratch.class`, floated by Hyprland's rules.
+    #[default]
+    Alacritty,
+    /// A layer-shell panel of the shell's, its shells in tmux sessions.
+    Panel,
 }
 
 impl Default for ScratchConfig {
@@ -622,6 +640,8 @@ impl Default for ScratchConfig {
         Self {
             class: "strata-scratch".into(),
             args: Vec::new(),
+            backend: ScratchBackend::default(),
+            tmux: vec!["tmux".into(), "-L".into(), "strata-scratch".into()],
         }
     }
 }
@@ -944,5 +964,19 @@ mod tests {
     #[test]
     fn typos_are_rejected() {
         assert!(serde_json::from_str::<Config>(r#"{"layuot": "zones"}"#).is_err());
+    }
+
+    #[test]
+    fn the_scratch_is_a_window_unless_told_to_be_a_panel() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.scratch.backend, ScratchBackend::Alacritty);
+        assert_eq!(config.scratch.tmux, ["tmux", "-L", "strata-scratch"]);
+        let config: Config = serde_json::from_str(
+            r#"{"scratch": {"backend": "panel", "tmux": ["/bin/tmux", "-L", "s", "-f", "/conf"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.scratch.backend, ScratchBackend::Panel);
+        assert_eq!(config.scratch.tmux, ["/bin/tmux", "-L", "s", "-f", "/conf"]);
+        assert_eq!(config.scratch.class, "strata-scratch");
     }
 }
