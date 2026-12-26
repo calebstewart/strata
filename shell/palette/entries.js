@@ -208,6 +208,9 @@ function elapsedText(ms) {
     return h > 0 ? h + ":" + two(m) + ":" + two(s) : m + ":" + two(s);
 }
 
+// What a running recording hears, for its hint (none says nothing).
+const soundWords = { mic: "mic", system: "system sound", both: "mic and system sound" };
+
 // Screen recording (#434), from strata-core's `recording` part (null
 // without it): "Record the screen…" (the sound to record comes first, then
 // the share picker asks what), "Cancel the recording" while that picker is
@@ -240,9 +243,6 @@ function recording(part, now) {
     }
     return [entry];
 }
-
-// What a running recording hears, for its hint (none says nothing).
-const soundWords = { mic: "mic", system: "system sound", both: "mic and system sound" };
 
 // The sound step of "Record the screen…" (#494): the four, in this order,
 // whatever `recordings.audio` is (the `recording` part's `audio` while
