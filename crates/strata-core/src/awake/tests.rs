@@ -6,31 +6,36 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{Awake, Inhibitor, PART};
+use super::{Awake, Inhibitor, Kind, PART};
 use crate::logind::{Held, Hold};
 use crate::state::StateHub;
 
-/// Counts the inhibitors held; refuses while `refuse` is set, and takes
-/// `delay` seconds to answer (a slow system bus).
+/// Counts the inhibitors held, and the `sleep` ones among them; refuses
+/// while `refuse` is set, and takes `delay` seconds to answer (a slow
+/// system bus).
 #[derive(Clone, Default)]
 struct Fake {
     held: Arc<AtomicUsize>,
+    sleep: Arc<AtomicUsize>,
     refuse: Arc<AtomicBool>,
     delay: Arc<AtomicU64>,
 }
 
-struct Guard(Arc<AtomicUsize>);
+struct Guard(Arc<AtomicUsize>, Option<Arc<AtomicUsize>>);
 
 impl Hold for Guard {}
 
 impl Drop for Guard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+        if let Some(sleep) = &self.1 {
+            sleep.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
 impl Inhibitor for Fake {
-    fn take(&self) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>> {
+    fn take(&self, kind: Kind) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>> {
         Box::pin(async move {
             let delay = self.delay.load(Ordering::SeqCst);
             if delay > 0 {
@@ -40,7 +45,11 @@ impl Inhibitor for Fake {
                 return Err("access denied".into());
             }
             self.held.fetch_add(1, Ordering::SeqCst);
-            Ok(Box::new(Guard(self.held.clone())) as Held)
+            let sleep = (kind == Kind::Sleep).then(|| {
+                self.sleep.fetch_add(1, Ordering::SeqCst);
+                self.sleep.clone()
+            });
+            Ok(Box::new(Guard(self.held.clone(), sleep)) as Held)
         })
     }
 }
@@ -98,6 +107,11 @@ fn held(fake: &Fake) -> usize {
     fake.held.load(Ordering::SeqCst)
 }
 
+/// The `sleep` inhibitors held (keep awake's while locked).
+fn sleeping(fake: &Fake) -> usize {
+    fake.sleep.load(Ordering::SeqCst)
+}
+
 #[tokio::test]
 async fn starts_off() {
     let (_awake, fake, hub) = setup();
@@ -127,30 +141,53 @@ async fn on_holds_the_inhibitor_until_off() {
 }
 
 #[tokio::test]
-async fn locking_lets_go_and_unlocking_takes_it_back() {
+async fn locking_swaps_idle_for_sleep_and_unlocking_swaps_back() {
     let (awake, fake, hub) = setup();
     awake.set(true, None).await.unwrap();
+    assert_eq!(part(&hub)["inhibitor"], "idle");
     awake.set_locked(true).await;
-    assert_eq!(held(&fake), 0);
+    // The screens may go off behind the lock; the machine stays up.
+    assert_eq!(held(&fake), 1);
+    assert_eq!(sleeping(&fake), 1);
     // Locking never turns it off.
     assert_eq!(part(&hub)["on"], true);
     assert_eq!(part(&hub)["locked"], true);
-    assert_eq!(part(&hub)["inhibiting"], false);
+    assert_eq!(part(&hub)["inhibiting"], true);
+    assert_eq!(part(&hub)["inhibitor"], "sleep");
 
     awake.set_locked(false).await;
     assert_eq!(held(&fake), 1);
-    assert_eq!(part(&hub)["inhibiting"], true);
+    assert_eq!(sleeping(&fake), 0);
+    assert_eq!(part(&hub)["inhibitor"], "idle");
+
+    awake.set(false, None).await.unwrap();
+    assert_eq!(held(&fake), 0);
+    assert_eq!(part(&hub)["inhibitor"], Value::Null);
 }
 
 #[tokio::test]
-async fn on_while_locked_waits_for_the_unlock() {
+async fn a_refused_swap_keeps_the_one_it_has() {
+    let (awake, fake, hub) = setup();
+    awake.set(true, None).await.unwrap();
+    fake.refuse.store(true, Ordering::SeqCst);
+    awake.set_locked(true).await;
+    // No sleep inhibitor: the idle one stays, so the machine stays up.
+    assert_eq!(held(&fake), 1);
+    assert_eq!(sleeping(&fake), 0);
+    assert_eq!(part(&hub)["inhibitor"], "idle");
+    assert_eq!(part(&hub)["error"], "access denied");
+}
+
+#[tokio::test]
+async fn on_while_locked_holds_sleep_until_the_unlock() {
     let (awake, fake, hub) = setup();
     awake.set_locked(true).await;
     awake.set(true, Some(30)).await.unwrap();
-    assert_eq!(held(&fake), 0);
+    assert_eq!(sleeping(&fake), 1);
     assert_eq!(part(&hub)["on"], true);
     awake.set_locked(false).await;
     assert_eq!(held(&fake), 1);
+    assert_eq!(sleeping(&fake), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -225,7 +262,7 @@ async fn get_never_waits_on_logind() {
         async move { awake.set_locked(false).await }
     });
     tokio::task::yield_now().await;
-    // Meanwhile hypridle asks: it is on, right away.
+    // Meanwhile the tile asks: it is on, right away.
     assert_eq!(t.awake.get()["on"], true);
     unlock.await.unwrap();
     assert_eq!(t.awake.get()["inhibiting"], true);
@@ -255,13 +292,15 @@ async fn a_refusal_on_unlock_is_retried() {
     t.fake.refuse.store(true, Ordering::SeqCst);
     t.awake.set_locked(false).await;
     assert_eq!(part(&t.hub)["error"], "access denied");
-    // Still refused at 5 s, then logind is back: taken by the 15 s retry.
+    // Still refused at 5 s (the sleep one kept meanwhile), then logind is
+    // back: taken by the 15 s retry.
     t.pass(6).await;
-    assert_eq!(held(&t.fake), 0);
+    assert_eq!(sleeping(&t.fake), 1);
     t.fake.refuse.store(false, Ordering::SeqCst);
     t.pass(10).await;
     assert_eq!(held(&t.fake), 1);
-    assert_eq!(part(&t.hub)["inhibiting"], true);
+    assert_eq!(sleeping(&t.fake), 0);
+    assert_eq!(part(&t.hub)["inhibitor"], "idle");
     assert_eq!(part(&t.hub)["error"], Value::Null);
 }
 
@@ -282,6 +321,7 @@ async fn a_new_duration_while_refused_keeps_it_on() {
     t.fake.refuse.store(false, Ordering::SeqCst);
     t.pass(60).await;
     assert_eq!(held(&t.fake), 1);
+    assert_eq!(sleeping(&t.fake), 0);
     assert_eq!(part(&t.hub)["error"], Value::Null);
     // And the new timer runs.
     t.pass(120 * 60).await;
@@ -298,8 +338,9 @@ async fn the_retry_stops_when_no_longer_wanted() {
     t.awake.set_locked(true).await;
     t.fake.refuse.store(false, Ordering::SeqCst);
     t.pass(120).await;
-    // Locked again: nothing taken behind the lock.
-    assert_eq!(held(&t.fake), 0);
+    // Locked again: the sleep one it kept is what it wants.
+    assert_eq!(held(&t.fake), 1);
+    assert_eq!(sleeping(&t.fake), 1);
     assert_eq!(part(&t.hub)["error"], Value::Null);
 }
 
@@ -321,7 +362,7 @@ async fn a_refusal_on_unlock_stays_on_and_says_why() {
     fake.refuse.store(true, Ordering::SeqCst);
     awake.set_locked(false).await;
     assert_eq!(part(&hub)["on"], true);
-    assert_eq!(part(&hub)["inhibiting"], false);
+    assert_eq!(part(&hub)["inhibitor"], "sleep");
     assert_eq!(part(&hub)["error"], "access denied");
 
     // Turning it off clears the error.
@@ -501,7 +542,7 @@ fn kept(name: &str, saved: Option<Value>) -> Kept {
 /// An inhibitor systemd kept: counted by the fake, as if just taken.
 fn kept_fd(fake: &Fake) -> Held {
     fake.held.fetch_add(1, Ordering::SeqCst);
-    Box::new(Guard(fake.held.clone()))
+    Box::new(Guard(fake.held.clone(), None))
 }
 
 #[tokio::test]
@@ -516,6 +557,10 @@ async fn the_inhibitor_goes_to_the_store_and_the_switch_to_the_file() {
     assert_eq!(saved["until"], START + 30 * 60_000);
 
     k.awake.set_locked(true).await;
+    assert_eq!(
+        *k.store.stored.lock().unwrap(),
+        vec!["awake".to_owned(), "awake-sleep".to_owned()]
+    );
     assert_eq!(*k.store.removed.lock().unwrap(), vec!["awake".to_owned()]);
     k.awake.set(false, None).await.unwrap();
     let saved: Value =
@@ -530,7 +575,7 @@ async fn after_a_restart_it_is_on_again_with_the_kept_inhibitor() {
         Some(serde_json::json!({ "on": true, "until": null, "minutes": null })),
     );
     let fd = kept_fd(&k.fake);
-    k.awake.recover(Some(fd)).await;
+    k.awake.recover(vec![(Kind::Idle, fd)]).await;
     assert_eq!(part(&k.hub)["on"], true);
     assert_eq!(part(&k.hub)["inhibiting"], true);
     // The kept one, not a new one.
@@ -547,7 +592,7 @@ async fn after_a_restart_a_timer_goes_on_with_the_time_left() {
         Some(serde_json::json!({ "on": true, "until": START + 10 * 60_000, "minutes": 30 })),
     );
     // No inhibitor was kept (strata-core ran by hand): taken again.
-    k.awake.recover(None).await;
+    k.awake.recover(vec![]).await;
     assert_eq!(part(&k.hub)["on"], true);
     assert_eq!(part(&k.hub)["minutes"], 30);
     assert_eq!(held(&k.fake), 1);
@@ -571,7 +616,7 @@ async fn after_a_restart_a_timer_that_ran_out_meanwhile_is_off() {
         Some(serde_json::json!({ "on": true, "until": START - 1, "minutes": 30 })),
     );
     let fd = kept_fd(&k.fake);
-    k.awake.recover(Some(fd)).await;
+    k.awake.recover(vec![(Kind::Idle, fd)]).await;
     assert_eq!(part(&k.hub)["on"], false);
     assert_eq!(held(&k.fake), 0);
     assert_eq!(*k.store.removed.lock().unwrap(), vec!["awake".to_owned()]);
@@ -581,8 +626,114 @@ async fn after_a_restart_a_timer_that_ran_out_meanwhile_is_off() {
 async fn after_a_restart_with_nothing_saved_it_stays_off() {
     let k = kept("nothing", None);
     let fd = kept_fd(&k.fake);
-    k.awake.recover(Some(fd)).await;
+    k.awake.recover(vec![(Kind::Idle, fd)]).await;
     assert_eq!(part(&k.hub)["on"], false);
     assert_eq!(held(&k.fake), 0);
     assert_eq!(*k.store.removed.lock().unwrap(), vec!["awake".to_owned()]);
+}
+
+#[tokio::test]
+async fn after_a_restart_locked_the_sleep_one_is_kept_and_swapped_on_unlock() {
+    let k = kept(
+        "locked",
+        Some(serde_json::json!({ "on": true, "until": null, "minutes": null })),
+    );
+    // Locked before the restart: systemd kept the sleep one. The new
+    // daemon does not know it is locked yet, so it swaps to idle at once.
+    let fd = kept_fd(&k.fake);
+    k.awake.recover(vec![(Kind::Sleep, fd)]).await;
+    assert_eq!(part(&k.hub)["inhibitor"], "idle");
+    assert_eq!(held(&k.fake), 1);
+    assert_eq!(*k.store.stored.lock().unwrap(), vec!["awake".to_owned()]);
+    assert_eq!(
+        *k.store.removed.lock().unwrap(),
+        vec!["awake-sleep".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn after_a_restart_both_kept_keeps_the_one_wanted() {
+    let k = kept(
+        "both",
+        Some(serde_json::json!({ "on": true, "until": null, "minutes": null })),
+    );
+    let sleep = kept_fd(&k.fake);
+    let idle = kept_fd(&k.fake);
+    k.awake
+        .recover(vec![(Kind::Sleep, sleep), (Kind::Idle, idle)])
+        .await;
+    assert_eq!(held(&k.fake), 1);
+    assert!(k.store.stored.lock().unwrap().is_empty());
+    assert_eq!(
+        *k.store.removed.lock().unwrap(),
+        vec!["awake-sleep".to_owned()]
+    );
+}
+
+// ---- logind's holders and strata-idled's state ----
+
+fn group(pid: u32, who: &str, why: &str, what: &[&str], screensaver: bool) -> super::logind::Group {
+    super::logind::Group {
+        pid,
+        who: who.into(),
+        why: why.into(),
+        what: what.iter().map(|w| (*w).to_owned()).collect(),
+        screensaver,
+    }
+}
+
+#[tokio::test]
+async fn logind_holders_follow_the_portal_and_come_before_windows() {
+    let s = setup_all();
+    s.awake.set_windows(vec![VIDEO.into(), OTHER.into()]);
+    s.awake.set_logind(vec![
+        group(13, "restic", "backing up home", &["sleep"], false),
+        // A ScreenSaver caller that is the window's app: shows once, as
+        // the caller with its reason.
+        group(20, VIDEO, "Playing video", &["idle"], true),
+    ]);
+    let holders = part(&s.hub)["holders"].clone();
+    let sources: Vec<&str> = holders
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(sources, ["logind", "screensaver", "window"]);
+    assert_eq!(holders[1]["appId"], VIDEO);
+    assert_eq!(holders[1]["reason"], "Playing video");
+    assert_eq!(holders[2]["appId"], OTHER);
+
+    // The same app through the portal: the portal's shows, not the caller.
+    s.awake.set_holders(serde_json::json!([
+        {"id": "h1", "source": "portal", "app": "Video", "appId": VIDEO,
+         "reason": "playing", "what": ["idle"], "held": true}
+    ]));
+    let holders = part(&s.hub)["holders"].clone();
+    let sources: Vec<&str> = holders
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(sources, ["portal", "logind", "window"]);
+
+    // Gone from logind: gone from the part.
+    s.awake.set_logind(vec![]);
+    assert_eq!(part(&s.hub)["holders"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_part_carries_strata_idleds_state() {
+    let (awake, _fake, hub) = setup();
+    assert_eq!(part(&hub)["idle"], Value::Null);
+    let idle = serde_json::json!({"lockAfter": 180, "step": ""});
+    awake.set_idle(idle.clone());
+    assert_eq!(part(&hub)["idle"], idle);
+    // A switch keeps it.
+    awake.set(true, None).await.unwrap();
+    assert_eq!(part(&hub)["idle"], idle);
+    assert_eq!(awake.get()["idle"], idle);
+    awake.set_idle(Value::Null);
+    assert_eq!(part(&hub)["idle"], Value::Null);
 }

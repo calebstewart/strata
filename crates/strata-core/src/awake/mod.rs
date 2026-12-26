@@ -2,15 +2,17 @@
 //! off, suspend) until it is turned off or its time runs out.
 //!
 //! While it is on and the session is unlocked, the daemon holds a logind
-//! `idle` block inhibitor, which hypridle honours. While the session is
-//! locked it holds none, so hypridle turns the screens off as usual; the
-//! suspend listener's `condition_cmd` (`strata awake check`, nix/hm/idle.nix)
-//! keeps the machine up instead, and retries, so a keep awake that runs out
-//! behind the lock suspends within a minute. Locking never turns keep awake
-//! off.
+//! `idle` block inhibitor, which strata-idled honours for every step of the
+//! idle chain. While the session is locked it holds a `sleep` block instead,
+//! so the screens go off behind the lock as usual but the machine stays up;
+//! strata-idled suspends as soon as that goes (a keep awake that runs out
+//! behind the lock). The swap takes the new inhibitor before letting the old
+//! one go, so nothing is held off for a moment. Locking never turns keep
+//! awake off.
 //!
 //! It survives a restart of strata-core (an update, a crash): the inhibitor
-//! is also handed to systemd's fd store as `awake` (`fdstore`), and the
+//! is also handed to systemd's fd store as `awake` (or `awake-sleep`, the
+//! locked one; `fdstore`), and the
 //! switch (`on`, `until`, `minutes`) is kept in `$XDG_RUNTIME_DIR/strata/
 //! awake.json`. A restarted daemon picks both up ([`Awake::recover`]):
 //! logind never sees the inhibitor go, a timer goes on with the time left,
@@ -21,20 +23,28 @@
 //! lid close).
 //!
 //! The part also lists what else holds the machine up (`holders`), so the
-//! tile can name it: apps' inhibitors through the portal (`portal::inhibit`)
-//! and windows holding idle off through Wayland's idle-inhibit, or a window
-//! rule, which Hyprland reports as `inhibitingIdle` (#433). A window's is
-//! one holder per app (its class), left out when the same app already holds
-//! through the portal, so it shows once and with its reason.
+//! tile can name it: apps' inhibitors through the portal (`portal::inhibit`),
+//! the rest of logind's block inhibitors (`ListInhibitors`, [`logind`]):
+//! `org.freedesktop.ScreenSaver` callers, which strata-idled holds for them,
+//! and anything under `systemd-inhibit`; and windows holding idle off
+//! through Wayland's idle-inhibit, or a window rule, which Hyprland reports
+//! as `inhibitingIdle` (#433). A window's is one holder per app (its class).
+//! A logind or window holder is left out when an app holding before it in
+//! that order is the same app, so each shows once, with its reason.
 //!
-//! `awake.get` (and so `strata awake check`, which hypridle runs before
-//! suspending) reads a copy of the state that never waits on logind. If
-//! logind refuses the inhibitor on an unlock, keep awake stays on and the
-//! daemon tries again, backing off from 5 s to a minute.
+//! The part also carries strata-idled's state (`idle`, [`bus`]): each
+//! step's timeout as it is counting, and whether suspend is waiting.
+//!
+//! `awake.get` reads a copy of the state that never waits on logind. If
+//! logind refuses the inhibitor (on an unlock or a lock), keep awake stays
+//! on, keeps the one it has, and the daemon tries again, backing off from
+//! 5 s to a minute.
 //!
 //! Publishes the `awake` part; `awake.set` turns it on or off
 //! (docs/protocol.md).
 
+pub mod bus;
+pub mod logind;
 pub mod rpc;
 
 #[cfg(test)]
@@ -66,16 +76,40 @@ pub const MAX_MINUTES: u32 = 7 * 24 * 60;
 /// How often a running timer looks at the wall clock, at most.
 const TICK_MS: i64 = 60_000;
 
-/// The inhibitor's name in systemd's fd store.
-const FD_NAME: &str = "awake";
+/// Which inhibitor keep awake holds: `idle` while unlocked, `sleep` while
+/// locked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Idle,
+    Sleep,
+}
+
+impl Kind {
+    /// logind's name for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Sleep => "sleep",
+        }
+    }
+
+    /// Its name in systemd's fd store.
+    pub fn fd_name(self) -> &'static str {
+        match self {
+            Self::Idle => "awake",
+            Self::Sleep => "awake-sleep",
+        }
+    }
+}
 
 /// The first and the longest wait before taking a refused inhibitor again.
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 
-/// Takes the idle inhibitor (logind's in the daemon, a fake in tests).
+/// Takes keep awake's inhibitor of a kind (logind's in the daemon, a fake
+/// in tests).
 pub trait Inhibitor: Send + Sync {
-    fn take(&self) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>>;
+    fn take(&self, kind: Kind) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>>;
 }
 
 /// The wall clock in unix ms (a fake in tests).
@@ -91,8 +125,9 @@ pub struct Awake {
     shown: std::sync::Mutex<Value>,
     /// Bumped on every switch, so a timer from an earlier one stops.
     generation: AtomicU64,
-    /// The apps holding the machine up (`portal::inhibit`), as JSON, and
-    /// the windows holding idle off.
+    /// The apps holding the machine up (`portal::inhibit`), as JSON,
+    /// logind's other holders, the windows holding idle off, and
+    /// strata-idled's state.
     holders: std::sync::Mutex<Holders>,
     /// The name shown for a window's class (its desktop entry's).
     names: Names,
@@ -107,8 +142,13 @@ pub type Names = Arc<dyn Fn(&str) -> String + Send + Sync>;
 #[derive(Default)]
 struct Holders {
     portal: Value,
+    /// logind's block inhibitors held by others, oldest first.
+    logind: Vec<logind::Holder>,
     /// One per class, oldest first.
     windows: Vec<WindowHolder>,
+    /// strata-idled's state (`bus::idle_json`), null while it is not on the
+    /// bus.
+    idle: Value,
 }
 
 struct WindowHolder {
@@ -119,27 +159,21 @@ struct WindowHolder {
 }
 
 impl Holders {
-    /// The portal's holders, then each window's app that none of them
-    /// already names while it holds the lock or suspend off: by app id (a
-    /// Flatpak's is its class too) or by name, since a host app's id can be
-    /// its desktop entry's (`org.mozilla.firefox`) and its class a short one
-    /// (`firefox`).
+    /// The portal's holders, then logind's, then each window's app, each
+    /// left out when one before it already names the same app while it
+    /// holds the lock or suspend off: by app id (a Flatpak's is its class
+    /// too) or by name, since a host app's id can be its desktop entry's
+    /// (`org.mozilla.firefox`) and its class a short one (`firefox`).
     fn to_json(&self) -> Value {
-        let portal = self.portal.as_array().cloned().unwrap_or_default();
-        let same = |v: &Value, s: &str| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case(s));
-        let named = |w: &WindowHolder| {
-            portal.iter().any(|h| {
-                h["held"] == true
-                    && h["what"]
-                        .as_array()
-                        .is_some_and(|k| k.iter().any(|k| k == "idle" || k == "sleep"))
-                    && (same(&h["appId"], &w.class)
-                        || (w.app != crate::portal::inhibit::names::UNKNOWN
-                            && same(&h["app"], &w.app)))
-            })
-        };
-        let windows = self.windows.iter().filter(|w| !named(w)).map(|w| {
-            json!({
+        let mut shown: Vec<Value> = self.portal.as_array().cloned().unwrap_or_default();
+        for holder in &self.logind {
+            let value = holder.to_json();
+            if !names_same_app(&shown, &value) {
+                shown.push(value);
+            }
+        }
+        for w in &self.windows {
+            let value = json!({
                 "id": format!("w:{}", w.class),
                 "source": "window",
                 "app": w.app,
@@ -148,10 +182,34 @@ impl Holders {
                 "what": ["idle"],
                 "since": w.since,
                 "held": true,
-            })
-        });
-        Value::Array(portal.iter().cloned().chain(windows).collect())
+            });
+            if !names_same_app(&shown, &value) {
+                shown.push(value);
+            }
+        }
+        Value::Array(shown)
     }
+}
+
+/// Whether one of `shown`, holding the lock or suspend off now, is the same
+/// app as `holder`: the same app id, or the same name (unless that is
+/// "An app", which says nothing).
+fn names_same_app(shown: &[Value], holder: &Value) -> bool {
+    let same = |a: &Value, b: &Value| match (a.as_str(), b.as_str()) {
+        (Some(a), Some(b)) => !a.is_empty() && a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    let known_name = holder["app"]
+        .as_str()
+        .is_some_and(|a| a != crate::portal::inhibit::names::UNKNOWN);
+    shown.iter().any(|h| {
+        h["held"] == true
+            && h["what"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "idle" || k == "sleep"))
+            && (same(&h["appId"], &holder["appId"])
+                || (known_name && same(&h["app"], &holder["app"])))
+    })
 }
 
 /// The switch as kept across a restart.
@@ -170,7 +228,8 @@ struct Inner {
     /// How long it was turned on for, or none until turned off.
     minutes: Option<u32>,
     locked: bool,
-    held: Option<Held>,
+    /// The inhibitor held now, and its kind.
+    held: Option<(Kind, Held)>,
     /// Why logind last refused the inhibitor; cleared once it is taken or
     /// no longer wanted.
     error: Option<String>,
@@ -186,13 +245,24 @@ impl Inner {
             "minutes": self.minutes,
             "locked": self.locked,
             "inhibiting": self.held.is_some(),
+            "inhibitor": self.held.as_ref().map(|(kind, _)| kind.as_str()),
             "error": self.error,
         })
     }
 
-    /// The inhibitor should be held, and is not.
+    /// The kind that should be held now, if any.
+    fn wanted(&self) -> Option<Kind> {
+        match (self.on, self.locked) {
+            (false, _) => None,
+            (true, false) => Some(Kind::Idle),
+            (true, true) => Some(Kind::Sleep),
+        }
+    }
+
+    /// An inhibitor should be held, and the one held (if any) is not it.
     fn missing(&self) -> bool {
-        self.on && !self.locked && self.held.is_none()
+        self.wanted()
+            .is_some_and(|want| self.held.as_ref().map(|(k, _)| *k) != Some(want))
     }
 }
 
@@ -232,6 +302,7 @@ impl Awake {
     ) -> Arc<Self> {
         let mut initial = Inner::default().to_json();
         initial["holders"] = json!([]);
+        initial["idle"] = Value::Null;
         let names: Names = Arc::new(crate::portal::inhibit::names::from_desktop_entries);
         hub.set(PART, initial.clone());
         Arc::new(Self {
@@ -243,7 +314,8 @@ impl Awake {
             generation: AtomicU64::new(0),
             holders: std::sync::Mutex::new(Holders {
                 portal: json!([]),
-                windows: Vec::new(),
+                idle: Value::Null,
+                ..Holders::default()
             }),
             names,
             store,
@@ -301,34 +373,71 @@ impl Awake {
         self.show_holders(&all);
     }
 
+    /// logind's block inhibitors held by others now (`logind::group`),
+    /// named off the lock: a ScreenSaver caller's app id by its desktop
+    /// entry. Each keeps when it was first seen while it stays.
+    pub fn set_logind(&self, groups: Vec<logind::Group>) {
+        let known: Vec<logind::Holder> = self
+            .holders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .logind
+            .clone();
+        let now = (self.clock)();
+        let holders = logind::holders(groups, &known, now, &*self.names);
+        let mut all = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        if all.logind == holders {
+            return;
+        }
+        all.logind = holders;
+        self.show_holders(&all);
+    }
+
+    /// strata-idled's state as the part shows it (`bus::idle_json`), or
+    /// null while it is not on the bus.
+    pub fn set_idle(&self, idle: Value) {
+        let mut all = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        if all.idle == idle {
+            return;
+        }
+        all.idle = idle;
+        self.show_holders(&all);
+    }
+
     fn show_holders(&self, holders: &Holders) {
         let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
         shown["holders"] = holders.to_json();
+        shown["idle"] = holders.idle.clone();
         self.hub.set(PART, shown.clone());
     }
 
     /// Picks keep awake up after a restart: the switch from `keep`, the
-    /// inhibitor systemd kept (`held`, if any). On until turned off or with
-    /// time left, it is on again (taking the inhibitor if none was kept);
-    /// timed out meanwhile, or off, the kept inhibitor goes.
-    pub async fn recover(self: &Arc<Self>, held: Option<Held>) {
+    /// inhibitors systemd kept (`kept`: `awake`'s and `awake-sleep`'s, if
+    /// any). On until turned off or with time left, it is on again, keeping
+    /// a kept inhibitor (the kind it wants now, else the other until the
+    /// swap) and taking one if none was kept; timed out meanwhile, or off,
+    /// the kept ones go.
+    pub async fn recover(self: &Arc<Self>, kept: Vec<(Kind, Held)>) {
         let saved: Option<Saved> = self
             .keep
             .as_deref()
             .and_then(crate::portal::inhibit::recover::load);
         let now = (self.clock)();
         let mut inner = self.inner.lock().await;
+        let any_kept = !kept.is_empty();
         match saved {
             Some(saved) if saved.on && saved.until.is_none_or(|u| u > now) => {
                 inner.on = true;
                 inner.until = saved.until;
                 inner.minutes = saved.minutes;
-                let kept = held.is_some();
-                if !inner.locked {
-                    inner.held = held;
-                }
-                if inner.held.is_none() && kept {
-                    self.store.remove(FD_NAME);
+                let want = inner.wanted();
+                let mut kept = kept;
+                // The kind wanted now first, then the other.
+                kept.sort_by_key(|(kind, _)| Some(*kind) != want);
+                let mut kept = kept.into_iter();
+                inner.held = kept.next();
+                for (kind, _) in kept {
+                    self.store.remove(kind.fd_name());
                 }
                 self.reconcile(&mut inner).await;
                 let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -341,7 +450,7 @@ impl Awake {
                         None => "until turned off".to_owned(),
                         Some(u) => format!("{} min left", (u - now).div_euclid(60_000).max(0) + 1),
                     },
-                    if kept {
+                    if any_kept {
                         ""
                     } else {
                         "; the inhibitor was taken again"
@@ -351,13 +460,13 @@ impl Awake {
             }
             Some(saved) if saved.on => {
                 tracing::info!("keep awake: ran out while strata-core was down; off");
-                if held.is_some() {
-                    self.store.remove(FD_NAME);
+                for (kind, _) in kept {
+                    self.store.remove(kind.fd_name());
                 }
             }
             _ => {
-                if held.is_some() {
-                    self.store.remove(FD_NAME);
+                for (kind, _) in kept {
+                    self.store.remove(kind.fd_name());
                 }
             }
         }
@@ -416,7 +525,8 @@ impl Awake {
             inner.minutes = None;
             self.publish(&inner);
             return Err(RpcError::internal(format!(
-                "logind refused the idle inhibitor: {err}"
+                "logind refused the {} inhibitor: {err}",
+                inner.wanted().unwrap_or(Kind::Idle).as_str()
             )));
         }
         tracing::info!(
@@ -435,7 +545,8 @@ impl Awake {
         Ok(self.value(&inner))
     }
 
-    /// The session's lock state: while locked, the inhibitor is let go.
+    /// The session's lock state: while locked, the `idle` inhibitor gives
+    /// way to a `sleep` one, and back on unlock.
     pub async fn set_locked(self: &Arc<Self>, locked: bool) {
         let mut inner = self.inner.lock().await;
         if inner.locked == locked {
@@ -474,7 +585,7 @@ impl Awake {
         self.publish(&inner);
     }
 
-    /// After a refusal while it is on and unlocked, tries again in the
+    /// After a refusal while it is on, tries again in the
     /// background (5 s, then doubling to a minute) until it holds the
     /// inhibitor or no longer wants it.
     fn retry_if_refused(self: &Arc<Self>, inner: &mut Inner) {
@@ -494,8 +605,8 @@ impl Awake {
                 }
                 this.reconcile(&mut inner).await;
                 this.publish(&inner);
-                if inner.held.is_some() {
-                    tracing::info!("keep awake: took the idle inhibitor after a refusal");
+                if !inner.missing() {
+                    tracing::info!("keep awake: took its inhibitor after a refusal");
                     inner.retrying = false;
                     return;
                 }
@@ -504,28 +615,35 @@ impl Awake {
         });
     }
 
-    /// Holds the inhibitor exactly while it is on and unlocked, with a copy
-    /// in systemd's store.
+    /// Holds the wanted inhibitor exactly while it is on (`idle` unlocked,
+    /// `sleep` locked), with a copy in systemd's store. A swap takes the
+    /// new one before letting the old one go; if logind refuses the new
+    /// one, the old one stays.
     async fn reconcile(&self, inner: &mut Inner) {
-        let want = inner.on && !inner.locked;
-        if !want {
-            if inner.held.take().is_some() {
-                self.store.remove(FD_NAME);
+        let Some(want) = inner.wanted() else {
+            if let Some((kind, _)) = inner.held.take() {
+                self.store.remove(kind.fd_name());
             }
             inner.error = None;
             return;
-        }
-        if inner.held.is_some() {
+        };
+        if inner.held.as_ref().is_some_and(|(kind, _)| *kind == want) {
+            inner.error = None;
             return;
         }
-        match self.inhibitor.take().await {
+        match self.inhibitor.take(want).await {
             Ok(held) => {
-                self.store.store(FD_NAME, &held);
-                inner.held = Some(held);
+                self.store.store(want.fd_name(), &held);
+                if let Some((old, _)) = inner.held.replace((want, held)) {
+                    self.store.remove(old.fd_name());
+                }
                 inner.error = None;
             }
             Err(err) => {
-                tracing::warn!("keep awake: cannot take the idle inhibitor: {err}");
+                tracing::warn!(
+                    "keep awake: cannot take the {} inhibitor: {err}",
+                    want.as_str()
+                );
                 inner.error = Some(err);
             }
         }
@@ -534,11 +652,9 @@ impl Awake {
     /// The part: the switch and the holders.
     fn value(&self, inner: &Inner) -> Value {
         let mut value = inner.to_json();
-        value["holders"] = self
-            .holders
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .to_json();
+        let holders = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        value["holders"] = holders.to_json();
+        value["idle"] = holders.idle.clone();
         value
     }
 

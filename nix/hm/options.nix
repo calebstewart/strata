@@ -697,7 +697,7 @@ in
         description = ''
           Run strata's lock screen: its own Quickshell instance
           (`strata-lock.service`) plus `strata-lockd.service`, which locks it
-          on logind's `Lock` signal (`loginctl lock-session`, hypridle) and
+          on logind's `Lock` signal (`loginctl lock-session`, the idle chain) and
           before suspend. Also sets Hyprland's
           `misc:allow_session_lock_restore`, so a crashed lock screen can take
           the lock back. Turn this off if another locker answers logind.

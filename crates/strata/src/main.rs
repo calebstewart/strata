@@ -788,11 +788,6 @@ enum AwakeCommand {
     Off,
     /// Keep awake for a while: `90` or `90m` (minutes), `2h`.
     For { duration: String },
-    /// For hypridle's suspend `condition_cmd`: exits 1 while keep awake is
-    /// on or an app holds off suspend (through the portal), and 0 otherwise,
-    /// also when strata-core does not answer within a second, so a stuck
-    /// daemon never keeps the machine up. Prints nothing.
-    Check,
 }
 
 #[derive(Subcommand)]
@@ -870,17 +865,6 @@ fn main() -> ExitCode {
                 eprintln!("strata tile: {err}");
                 ExitCode::FAILURE
             }
-        };
-    }
-    // So must the idle check: any error means "not awake".
-    if let Command::Awake {
-        command: Some(AwakeCommand::Check),
-    } = &cli.command
-    {
-        return if awake_on() {
-            ExitCode::FAILURE
-        } else {
-            ExitCode::SUCCESS
         };
     }
     match run(cli) {
@@ -1891,7 +1875,7 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Awake { command } => {
             let reply = match command {
-                None | Some(AwakeCommand::Check) => call(&mut client, "awake.get", Value::Null)?,
+                None => call(&mut client, "awake.get", Value::Null)?,
                 Some(AwakeCommand::On) => call(&mut client, "awake.set", json!({ "on": true }))?,
                 Some(AwakeCommand::Off) => call(&mut client, "awake.set", json!({ "on": false }))?,
                 Some(AwakeCommand::For { duration }) => {
@@ -1934,49 +1918,6 @@ fn run(cli: Cli) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Whether keep awake is on or an app holds off suspend, asking with a
-/// one-second timeout; false on any error.
-fn awake_on() -> bool {
-    let Ok(mut client) = Client::connect_default() else {
-        return false;
-    };
-    if client
-        .set_timeout(Some(std::time::Duration::from_secs(1)))
-        .is_err()
-    {
-        return false;
-    }
-    client
-        .call("awake.get", Value::Null)
-        .is_ok_and(|reply| stays_up(&reply))
-}
-
-/// Keep awake is on, or an app holds a `sleep` inhibitor (`holders`): the
-/// suspend step waits. hypridle tries to suspend once per idle stretch,
-/// but asks this every minute, so the machine suspends soon after the app
-/// lets go.
-fn stays_up(part: &Value) -> bool {
-    part["on"] == json!(true) || !sleep_holders(part).is_empty()
-}
-
-/// The apps holding a `sleep` inhibitor right now.
-fn sleep_holders(part: &Value) -> Vec<&Value> {
-    part["holders"]
-        .as_array()
-        .map(|holders| {
-            holders
-                .iter()
-                .filter(|h| {
-                    h["held"] == json!(true)
-                        && h["what"]
-                            .as_array()
-                            .is_some_and(|w| w.iter().any(|k| k == "sleep"))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// The longest a timed focus mode may run: a week (strata-core's limit).
@@ -3048,18 +2989,6 @@ mod tests {
         assert!(parse_minutes("").is_err());
         assert!(parse_minutes("2x").is_err());
         assert!(parse_minutes("1h30").is_err());
-    }
-
-    #[test]
-    fn an_apps_sleep_inhibitor_holds_off_suspend() {
-        assert!(!stays_up(&json!({"on": false})));
-        assert!(stays_up(&json!({"on": true})));
-        let held = |what: Value, held: bool| json!({"on": false, "holders": [{"what": what, "held": held}]});
-        assert!(stays_up(&held(json!(["sleep"]), true)));
-        assert!(stays_up(&held(json!(["idle", "sleep"]), true)));
-        // Idle only lets the suspend step through; so does a holder not held.
-        assert!(!stays_up(&held(json!(["idle"]), true)));
-        assert!(!stays_up(&held(json!(["sleep"]), false)));
     }
 
     #[test]

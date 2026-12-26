@@ -314,8 +314,7 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 | `lock.agenda.show` | `"busy"` | How much the lock screen's agenda shows. `"busy"`: times and the calendar's name, never titles, and no all-day events. `"titles"`: times and titles, with at most one all-day event. strata-core sends the lock only that much |
 | `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Sets Hyprland's `misc:session_lock_xray`: the desktop can show wherever there is no lock surface, e.g. after a lock screen crash |
 | `lock.command` | (read-only) | Locks now. [`session.startLocked`](#session) passes it as Hyprland's `--locked-cmd` to start locked |
-| `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself (see [keep awake](usage.md#lock-and-idle) for the suspend condition) |
-| `idle.lockAfter` | `180` | Seconds before locking, or `null` |
+| `idle.lockAfter` | `180` | Seconds idle before locking, or `null`. strata runs the idle chain itself (`strata-idled`); `services.hypridle` must stay off, and `idle.enable` is gone |
 | `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
 | `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |
 | `idle.suspendCommand` | `"systemctl suspend"` | Also used by the palette's Suspend |

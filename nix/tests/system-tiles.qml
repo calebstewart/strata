@@ -369,8 +369,13 @@ Rectangle {
     }
 
     // The `awake` part, on or off.
+    // strata-idled's state, as strata-core folds it into the awake part.
+    function idlePart(fields) {
+        return Object.assign({ lockAfter: 180, screenOffAfter: 300, suspendAfter: 600, step: "", suspendWaiting: false, blocked: [] }, fields);
+    }
+
     function awakePart(fields) {
-        return Object.assign({ on: false, until: null, minutes: null, locked: false, inhibiting: false, error: null }, fields);
+        return Object.assign({ on: false, until: null, minutes: null, locked: false, inhibiting: false, error: null, idle: idlePart({}) }, fields);
     }
 
     TestCase {
@@ -432,7 +437,6 @@ Rectangle {
             block.limits = null;
             block.awake = null;
             block.timers = null;
-            block.idle = { managed: true, lockAfter: 180, screenOffAfter: 300, suspendAfter: 600 };
             daemon.calls = [];
         }
 
@@ -1689,14 +1693,25 @@ Rectangle {
             compare(t.detail, "locks after 3 min idle");
             verify(!t.connected);
             verify(t.chevron);
-            block.idle = { managed: true, lockAfter: -1, screenOffAfter: 300, suspendAfter: 3600 };
+            compare(t.detailColor, Theme.text3);
+            block.awake = awakePart({ idle: idlePart({ lockAfter: null, suspendAfter: 3600 }) });
             compare(t.detail, "screens off after 5 min idle");
-            block.idle = { managed: true, lockAfter: -1, screenOffAfter: -1, suspendAfter: 3600 };
+            block.awake = awakePart({ idle: idlePart({ lockAfter: null, screenOffAfter: null, suspendAfter: 3600 }) });
             compare(t.detail, "suspends after 1 h idle");
-            block.idle = { managed: true, lockAfter: -1, screenOffAfter: -1, suspendAfter: -1 };
+            block.awake = awakePart({ idle: idlePart({ lockAfter: null, screenOffAfter: null, suspendAfter: null }) });
             compare(t.detail, "nothing happens on idle");
-            block.idle = { managed: false, lockAfter: 180, screenOffAfter: 300, suspendAfter: 600 };
-            compare(t.detail, "idle as configured");
+            block.awake = awakePart({ idle: idlePart({ step: "screens-off", suspendWaiting: true, blocked: ["sleep"] }) });
+            compare(t.detail, "suspend waiting");
+        }
+
+        // strata-idled off the bus: nothing locks or suspends on idle, and
+        // the tile says so in the error colour.
+        function test_keep_awake_off_says_when_idle_is_not_running() {
+            block.awake = awakePart({ idle: null });
+            const t = awakeTile();
+            compare(t.value, "Off");
+            compare(t.detail, "idle is not running");
+            compare(t.detailColor, Theme.error);
         }
 
         function test_keep_awake_on_is_tinted() {
@@ -1850,6 +1865,18 @@ Rectangle {
             mouseClick(row("Files: Copying 3 files"));
             mouseClick(row("Held by"));
             compare(daemon.calls, []);
+        }
+
+        // A ScreenSaver caller and a script under systemd-inhibit (#491),
+        // which strata-core reads from logind: held like a portal app's.
+        function test_logind_holders_are_named() {
+            block.awake = awakePart({ holders: [holder({ id: "l:1", source: "screensaver", app: "Chromium", appId: "chromium", reason: "Playing video", what: ["idle"] })] });
+            const t = awakeTile();
+            compare(t.value, "Held");
+            compare(t.detail, "by Chromium: Playing video");
+            verify(t.held);
+            block.awake = awakePart({ holders: [holder({ id: "l:2", source: "logind", app: "restic", appId: null, reason: "backing up home", what: ["sleep"] })] });
+            compare(t.detail, "by restic: backing up home");
         }
 
         // A window holding idle off (#433): held like an app's, with its own

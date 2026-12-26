@@ -1,0 +1,29 @@
+[package]
+name = "strata-idle"
+description = "The idle chain (lock, screens off, suspend) and org.freedesktop.ScreenSaver"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+# Its own crate, not part of strata-core: strata-core restarts on every
+# update and can crash, and while it is down nothing would lock or suspend
+# on idle. Not in strata-lockd either: that is the security-critical daemon,
+# and a D-Bus server any app may call does not belong there.
+[[bin]]
+name = "strata-idled"
+path = "src/main.rs"
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+strata-ipc.workspace = true
+tokio = { version = "1", features = ["macros", "net", "process", "rt", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

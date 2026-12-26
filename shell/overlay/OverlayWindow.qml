@@ -240,12 +240,6 @@ PanelWindow {
                     canPair: StrataState.connected && StrataState.parts.bluetooth?.agent === "registered"
                     onPairWanted: BluetoothPairing.show()
                     now: root.host.now
-                    idle: ({
-                            managed: ShellConfig.idleManaged,
-                            lockAfter: ShellConfig.idleLockAfter,
-                            screenOffAfter: ShellConfig.idleScreenOffAfter,
-                            suspendAfter: ShellConfig.idleSuspendAfter
-                        })
                 }
 
                 Item {

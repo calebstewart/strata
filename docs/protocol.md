@@ -364,7 +364,7 @@ Log out, Reboot and Power off in the palette ask apps first, through the portal'
 - **`awake.set`**: params `{"on": true, "minutes": 120}`; `minutes` (1 to 10080) is optional and only goes with `on: true`. Turns keep awake on, for `minutes` from now or until turned off, or off. Turning it on again restarts the clock. Returns the [`awake` part](#parts). If logind refuses the inhibitor when turning it on from off, it stays off and the call fails with `-32603`; while it is already on (a refusal after an unlock, being retried), a new duration applies and the retry goes on.
 - **`awake.get`**: no params. Returns the `awake` part.
 
-While keep awake is on and the session is unlocked, strata-core holds a logind `idle` block inhibitor (`systemd-inhibit --list` shows `strata`, "Keep awake"), which hypridle honours. While the session is locked (logind's `LockedHint`) it holds none: hypridle turns the screens off as usual, and its suspend listener's `condition_cmd` (`strata awake check`, which exits 1 while keep awake is on or an app holds a `sleep` inhibitor) keeps the machine up. Locking never turns keep awake off. A timed keep awake runs out by the wall clock, checked at least once a minute, so a suspend (a lid close) does not stretch it. `awake.get` answers from the last published state and never waits on logind. It survives a restart of strata-core: the inhibitor through systemd's fd store, the switch through `$XDG_RUNTIME_DIR/strata/awake.json`; a timer that ran out meanwhile comes back off. Logging out or stopping strata-core ends it.
+While keep awake is on and the session is unlocked, strata-core holds a logind `idle` block inhibitor (`systemd-inhibit --list` shows `strata`, "Keep awake"), which strata-idled honours for every step of the idle chain. While the session is locked (logind's `LockedHint`) it holds a `sleep` block instead: the screens go off behind the lock as usual, and the machine stays up. The swap takes the new inhibitor before letting the old one go; if logind refuses the new one, the old one stays and it tries again. Locking never turns keep awake off. A timed keep awake runs out by the wall clock, checked at least once a minute, so a suspend (a lid close) does not stretch it. `awake.get` answers from the last published state and never waits on logind. It survives a restart of strata-core: the inhibitor through systemd's fd store, the switch through `$XDG_RUNTIME_DIR/strata/awake.json`; a timer that ran out meanwhile comes back off. Logging out or stopping strata-core ends it.
 
 ### Timers
 
@@ -900,16 +900,29 @@ With `scratch.backend` `"panel"` the scratch is a panel the shell draws, not a w
 **`awake`**: keep awake (`awake.set`).
 
 ```json
-{"on": true, "until": 1797000000000, "minutes": 120, "locked": false, "inhibiting": true, "error": null,
+{"on": true, "until": 1797000000000, "minutes": 120, "locked": false, "inhibiting": true,
+ "inhibitor": "idle", "error": null,
  "holders": [{"id": "h4", "source": "portal", "app": "Files", "appId": "org.gnome.Nautilus",
               "reason": "Copying 3 files", "what": ["sleep"], "since": 1796999700000, "held": true},
+             {"id": "l:4211:chromium:9b1c…", "source": "screensaver", "app": "Chromium",
+              "appId": "chromium", "reason": "Playing video", "what": ["idle"],
+              "since": 1796999800000, "held": true},
+             {"id": "l:5120:restic:4e07…", "source": "logind", "app": "restic", "appId": null,
+              "reason": "backing up home", "what": ["sleep", "shutdown"],
+              "since": 1796999850000, "held": true},
              {"id": "w:firefox", "source": "window", "app": "Firefox", "appId": "firefox",
-              "reason": null, "what": ["idle"], "since": 1796999900000, "held": true}]}
+              "reason": null, "what": ["idle"], "since": 1796999900000, "held": true}],
+ "idle": {"lockAfter": 180, "screenOffAfter": 300, "suspendAfter": 600, "step": "",
+          "suspendWaiting": false, "blocked": ["idle", "sleep"]}}
 ```
 
-`until` is when a timed keep awake runs out (unix ms), and `minutes` how long it was turned on for; both `null` until turned off (and while off). `inhibiting`: the idle inhibitor is held (on and unlocked). `error` is why logind last refused the inhibitor (on `awake.set`, which then leaves it off, or on an unlock, which leaves it on and tries again after 5 s, backing off to once a minute), until it is taken or no longer wanted; else `null`.
+`until` is when a timed keep awake runs out (unix ms), and `minutes` how long it was turned on for; both `null` until turned off (and while off). `inhibiting`: keep awake holds an inhibitor, and `inhibitor` which: `"idle"` (unlocked), `"sleep"` (locked), or `null`. `error` is why logind last refused the inhibitor (on `awake.set`, which then leaves it off, or on a lock or an unlock, which leaves it on with the one it had and tries again after 5 s, backing off to once a minute), until it is taken or no longer wanted; else `null`.
 
-`holders`: the apps holding logind inhibitors through the portal's Inhibit (`"source": "portal"`), oldest first, then the windows holding idle off (`"source": "window"`, #433). `what` is what each stops (`idle`, `sleep`, `shutdown`), `since` when it asked (unix ms), `app` its desktop entry's name (its id without one; "An app" with no id) and `held` whether its inhibitors are held now: an idle-only holder lets go while locked. `app`, `appId` and `reason` come from the app: show them as plain text. A window holder is one per app, Hyprland's window class, among the windows whose `inhibitingIdle` is true: `id` is `w:<class>`, `appId` the class, `app` its desktop entry's name, `reason` `null`, `what` `["idle"]`, `since` when strata-core first saw it and `held` `true`. It is left out while a portal holder with the same app id or name (any case) holds the lock or suspend off. They are read with Hyprland's windows (window events, and every 15 s).
+`holders`: the apps holding logind inhibitors through the portal's Inhibit (`"source": "portal"`), oldest first, then logind's other block inhibitors of `idle`, `sleep` or `shutdown` (`ListInhibitors`, strata-core's own left out), then the windows holding idle off (`"source": "window"`, #433). `what` is what each stops (`idle`, `sleep`, `shutdown`), `since` when it asked (unix ms), `app` its desktop entry's name (its id without one; "An app" with no id) and `held` whether its inhibitors are held now: an idle-only holder lets go while locked. `app`, `appId` and `reason` come from the app: show them as plain text. A window holder is one per app, Hyprland's window class, among the windows whose `inhibitingIdle` is true: `id` is `w:<class>`, `appId` the class, `app` its desktop entry's name, `reason` `null`, `what` `["idle"]`, `since` when strata-core first saw it and `held` `true`. They are read with Hyprland's windows (window events, and every 15 s).
+
+A logind holder is one per (pid, who, why), with its kinds merged into `what`: `"source": "screensaver"` for an `org.freedesktop.ScreenSaver` caller, which strata-idled holds for it (`appId` the caller's app id, or the name it gave; `app` its desktop entry's name), and `"source": "logind"` for anything else, such as a script under `systemd-inhibit` (`app` its `who`, or "An app"; `appId` `null`). `id` is `l:<pid>:<who>:<hash of why>`, `reason` its `why` (`null` if empty), `since` when strata-core first saw it, `held` `true`. They are read again each time logind's `NCurrentInhibitors` changes, and when strata-idled comes or goes. A logind or window holder is left out while one before it in that order, holding the lock or suspend off, has the same app id or name (any case), so each app shows once.
+
+`idle`: what strata-idled counts (`art.calebstew.Strata.Idle` on the session bus), or `null` while it is not running. `lockAfter`, `screenOffAfter` and `suspendAfter` are each step's seconds idle, `null` for a step that is off. `step` is the step it last ran in this idle stretch (`"lock"`, `"screens-off"`, `"suspend"`), `""` while someone is there. `suspendWaiting`: suspend's time came and a block holds it off; it suspends as soon as that goes. `blocked` is what logind blocks now, of `idle` and `sleep`.
 
 **`power`**: the power profile, the battery's charge limit and power saver at low battery (#244, #412; `power.*`).
 

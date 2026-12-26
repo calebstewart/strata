@@ -19,14 +19,6 @@ let
       uiFonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
       uiReducedMotion = cfg.ui.reducedMotion;
       suspendCommand = cfg.idle.suspendCommand;
-      idle = {
-        inherit (cfg.idle)
-          enable
-          lockAfter
-          screenOffAfter
-          suspendAfter
-          ;
-      };
       # Night light's tile only with night light (nightlight.nix).
       overlayTiles =
         if cfg.nightLight.enable then cfg.overlay.tiles else lib.remove "night-light" cfg.overlay.tiles;

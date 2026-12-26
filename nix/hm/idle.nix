@@ -1,24 +1,29 @@
-# The idle chain: lock, then screen off, then suspend, through hypridle.
+# The idle chain: lock, then screens off, then suspend, through strata's own
+# strata-idled (#491), which also owns org.freedesktop.ScreenSaver.
 #
 # strata owns the lock (lock.nix), so it owns when idling locks too. Locking
-# goes through logind (`loginctl lock-session`), which strata-lockd answers;
-# strata-lockd also locks before suspend, so hypridle needs no sleep hook.
-# Idle inhibitors are honoured, so a playing video keeps the screen awake.
+# goes through logind (LockSession), which strata-lockd answers;
+# strata-lockd also locks before suspend, so idled needs no sleep hook.
+# Wayland idle inhibitors are honoured (Hyprland holds the notifications
+# back), and so are logind's: an `idle` block holds every step, a `sleep`
+# block holds suspend, and a held suspend runs once it is let go.
 #
-# Keep awake (strata-core's `awake`) holds a logind idle inhibitor while the
-# session is unlocked. While it is locked it holds none, so the screens go off
-# as usual, and the suspend listener's condition (`strata awake check`, which
-# exits 1 while keep awake is on and 0 on any error) keeps the machine up. Its
-# retry suspends within a minute of keep awake running out behind the lock.
+# Keep awake (strata-core's `awake`) is a logind inhibitor like any other:
+# `idle` while the session is unlocked, `sleep` while it is locked, so the
+# screens go off behind the lock and the machine stays up. idled never asks
+# strata-core anything, so the chain runs with strata-core down.
+#
+# Idle is one of strata's internals, not a piece to swap out: there is no
+# switch for it. A `null` timeout skips its step.
 {
   lib,
   config,
+  pkgs,
   ...
 }:
 let
   cfg = config.programs.strata;
   idle = cfg.idle;
-  strata = lib.getExe' cfg.package "strata";
   hyprland = config.wayland.windowManager.hyprland;
   isLua = (hyprland.configType or "hyprlang") == "lua";
 
@@ -31,9 +36,31 @@ let
   dpms =
     action:
     if isLua then
-      "${hyprctl} dispatch 'hl.dsp.dpms({ action = \"${action}\" })'"
+      [
+        hyprctl
+        "dispatch"
+        "hl.dsp.dpms({ action = \"${action}\" })"
+      ]
     else
-      "${hyprctl} dispatch dpms ${action}";
+      [
+        hyprctl
+        "dispatch"
+        "dpms"
+        action
+      ];
+
+  idleConfig = pkgs.writeText "strata-idle.json" (
+    builtins.toJSON {
+      inherit (idle)
+        lockAfter
+        screenOffAfter
+        suspendAfter
+        suspendCommand
+        ;
+      screensOff = dpms "off";
+      screensOn = dpms "on";
+    }
+  );
 
   timeout =
     description:
@@ -43,16 +70,16 @@ let
     };
 in
 {
-  options.programs.strata.idle = {
-    enable = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = ''
-        Lock, turn the screens off and suspend after a while idle, through
-        hypridle. Turn this off to configure `services.hypridle` yourself.
-      '';
-    };
+  imports = [
+    (lib.mkRemovedOptionModule [ "programs" "strata" "idle" "enable" ] ''
+      strata runs its own idle chain (strata-idled), which also owns
+      org.freedesktop.ScreenSaver; it cannot be swapped for hypridle. Set
+      programs.strata.idle.lockAfter, screenOffAfter or suspendAfter to null
+      to skip a step.
+    '')
+  ];
 
+  options.programs.strata.idle = {
     lockAfter = timeout "Seconds idle before the session locks, or `null` to never lock on idle." // {
       default = 180;
     };
@@ -71,37 +98,47 @@ in
       type = lib.types.str;
       default = "systemctl suspend";
       example = "systemctl suspend-then-hibernate";
-      description = "Command run after {option}`suspendAfter` seconds idle.";
+      description = "Command run (through `sh -c`) after {option}`suspendAfter` seconds idle.";
     };
   };
 
-  config = lib.mkIf (cfg.enable && idle.enable) {
-    services.hypridle = {
-      enable = true;
-      settings = {
-        general = {
-          ignore_dbus_inhibit = lib.mkDefault false;
-          ignore_systemd_inhibit = lib.mkDefault false;
-          after_sleep_cmd = lib.mkDefault (dpms "on");
-        };
-        listener = lib.mkDefault (
-          lib.optional (idle.lockAfter != null) {
-            timeout = idle.lockAfter;
-            on-timeout = "loginctl lock-session";
-          }
-          ++ lib.optional (idle.screenOffAfter != null) {
-            timeout = idle.screenOffAfter;
-            on-timeout = dpms "off";
-            on-resume = dpms "on";
-          }
-          ++ lib.optional (idle.suspendAfter != null) {
-            timeout = idle.suspendAfter;
-            on-timeout = idle.suspendCommand;
-            condition_cmd = "${strata} awake check";
-            condition_retry = 60;
-          }
-        );
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !(config.services.hypridle.enable or false);
+        message = ''
+          programs.strata runs its own idle chain (strata-idled), which owns
+          org.freedesktop.ScreenSaver. Turn services.hypridle off: two idle
+          daemons would both lock and suspend, and race for that name.
+        '';
+      }
+    ];
+
+    systemd.user.services.strata-idled = {
+      Unit = {
+        Description = "strata idle chain (lock, screens off, suspend) and org.freedesktop.ScreenSaver";
+        Documentation = [ "https://github.com/calebstewart/strata" ];
+        PartOf = [ "strata.target" ];
+        After = [ "graphical-session.target" ];
+        X-Restart-Triggers = [ idleConfig ];
+        # Nothing may stop it for good: while it is down nothing locks or
+        # suspends on idle.
+        StartLimitIntervalSec = 0;
       };
+      Service = {
+        # READY once its bus names are asked for; the fd store keeps the
+        # ScreenSaver callers' inhibitors across a restart (an update).
+        Type = "notify";
+        NotifyAccess = "main";
+        FileDescriptorStoreMax = 64;
+        FileDescriptorStorePreserve = "restart";
+        ExecStart = "${lib.getExe' cfg.package "strata-idled"} --config ${idleConfig}";
+        Restart = "always";
+        RestartSec = 1;
+        OOMPolicy = "continue";
+        ManagedOOMPreference = "avoid";
+      };
+      Install.WantedBy = [ "strata.target" ];
     };
   };
 }

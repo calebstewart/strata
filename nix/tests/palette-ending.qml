@@ -65,4 +65,63 @@ TestCase {
         compare(Ending.hint("reboot", false, []), "Enter again to confirm");
         compare(Ending.hint("", false, []), "Enter again to confirm");
     }
+
+    function from(source, app, what) {
+        return Object.assign(holder(app, "", what, true), { source: source });
+    }
+
+    // Shutting down is held off by logind holders strata-core does not own
+    // too (#491): a script under systemd-inhibit, a ScreenSaver caller.
+    // The portal's own come through query-end and are left out here.
+    function test_logind_holders_hold_off_shutting_down() {
+        const awake = {
+            holders: [
+                from("logind", "restic", ["sleep", "shutdown"]),
+                from("logind", "updatedb", ["idle"]),
+                from("screensaver", "Chromium", ["idle"]),
+                holder("Files", "Copying 3 files", ["shutdown"], true),
+                Object.assign(from("logind", "Old", ["shutdown"]), { held: false })
+            ]
+        };
+        compare(Ending.shutdownHolders(awake).map(h => h.app), ["restic"]);
+        compare(Ending.shutdownHolders(null), []);
+        // A logind sleep holder holds off suspend as a portal one does.
+        compare(Ending.sleepHolders(awake).map(h => h.app), ["restic"]);
+    }
+
+    // The query-end askers first; a logind holder of the same app shows once.
+    function test_askers_merge_by_app() {
+        const askers = [holder("Chromium", "2 downloads", ["shutdown"], true)];
+        const merged = Ending.mergeAskers(askers, [from("logind", "chromium", ["shutdown"]), from("logind", "restic", ["shutdown"])]);
+        compare(merged.map(h => h.app), ["Chromium", "restic"]);
+        compare(merged[0].reason, "2 downloads");
+        compare(Ending.mergeAskers(null, []), []);
+    }
+
+    // Anyway past a holder strata-core cannot let go asks logind to ignore
+    // inhibitors; with only its own, the command is as it was.
+    function test_anyway_ignores_foreign_inhibitors() {
+        const own = [holder("Files", "", ["sleep"], true)];
+        const foreign = [from("logind", "restic", ["sleep"])];
+        compare(Ending.anywayCommand(["systemctl", "reboot"], own), ["systemctl", "reboot"]);
+        compare(Ending.anywayCommand(["systemctl", "reboot"], []), ["systemctl", "reboot"]);
+        compare(Ending.anywayCommand(["systemctl", "reboot"], foreign), ["systemctl", "reboot", "--check-inhibitors=no"]);
+        compare(Ending.anywayCommand(["systemctl", "poweroff"], own.concat(foreign)), ["systemctl", "poweroff", "--check-inhibitors=no"]);
+        compare(Ending.anywayCommand(["sh", "-c", "systemctl suspend"], foreign), ["sh", "-c", "systemctl suspend --check-inhibitors=no"]);
+        compare(Ending.anywayCommand(["sh", "-c", " systemctl suspend-then-hibernate "], foreign), ["sh", "-c", "systemctl suspend-then-hibernate --check-inhibitors=no"]);
+        // Anything else is not ours to rewrite.
+        compare(Ending.anywayCommand(["sh", "-c", "my-suspend && systemctl suspend"], foreign), ["sh", "-c", "my-suspend && systemctl suspend"]);
+        compare(Ending.anywayCommand(["loginctl", "terminate-session", "auto"], foreign), ["loginctl", "terminate-session", "auto"]);
+    }
+
+    // A rewritten "anyway" reports a refusal; an unchanged one runs as is.
+    function test_reporting_refusal() {
+        const foreign = [from("logind", "restic", ["shutdown"])];
+        const plain = ["systemctl", "reboot"];
+        compare(Ending.reportingRefusal(plain, plain, "reboot", []), plain);
+        const wrapped = Ending.reportingRefusal(plain, Ending.anywayCommand(plain, foreign), "reboot", foreign);
+        compare(wrapped.slice(0, 4), ["env", "STRATA_TITLE=Reboot refused", "STRATA_BODY=logind refused: held by restic", "sh"]);
+        compare(wrapped.slice(-3), ["systemctl", "reboot", "--check-inhibitors=no"]);
+        verify(wrapped[5].includes("busctl --user call org.freedesktop.Notifications"));
+    }
 }

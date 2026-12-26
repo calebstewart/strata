@@ -21,7 +21,8 @@
 //! - `attention`: joins them: agents to the notification router, comms
 //!   notifications to the comms space, counts for the lock screen.
 //! - `logind`: the session's lock state and logind inhibitors.
-//! - `awake`: keep awake, an idle inhibitor held on request.
+//! - `awake`: keep awake, an idle inhibitor held on request, and who else
+//!   holds the machine up (logind's inhibitors, strata-idled's state).
 //! - `timers`: timers and alarms set from the palette, rung through the
 //!   attention router.
 //! - `calendar`: the agenda under the overlay's clock, from calendar feeds
@@ -520,14 +521,20 @@ async fn run(config: Config) -> Result<(), String> {
     ));
     let awake = awake::Awake::new(
         hub.clone(),
-        Box::<logind::IdleInhibitor>::default(),
+        Box::<logind::AwakeInhibitor>::default(),
         fd_store(),
         portal::inhibit::recover::path("awake"),
     );
-    let awake_fd = passed
-        .remove("awake")
-        .and_then(|mut fds| fds.pop())
-        .map(|fd| Box::new(fd) as logind::Held);
+    // Keep awake's inhibitor, `idle` or (locked) `sleep`, if systemd kept it.
+    let awake_fds: Vec<(awake::Kind, logind::Held)> = [awake::Kind::Idle, awake::Kind::Sleep]
+        .into_iter()
+        .filter_map(|kind| {
+            passed
+                .remove(kind.fd_name())
+                .and_then(|mut fds| fds.pop())
+                .map(|fd| (kind, Box::new(fd) as logind::Held))
+        })
+        .collect();
     // Apps' inhibitors, held for them through the portal (#290), listed on
     // the awake part.
     let inhibits = portal::inhibit::Inhibits::new(portal::inhibit::Parts {
@@ -784,7 +791,11 @@ async fn run(config: Config) -> Result<(), String> {
 
     // Only once the socket is ours, so a second strata-core about to fail
     // takes no inhibitor.
-    awake.recover(awake_fd).await;
+    awake.recover(awake_fds).await;
+    // What else holds the machine up (logind's other block inhibitors:
+    // ScreenSaver callers, systemd-inhibit), and what strata-idled counts.
+    tokio::spawn(awake::bus::follow_logind(awake.clone()));
+    tokio::spawn(awake::bus::follow_idled(awake.clone()));
 
     // Only once the socket is ours, so a second strata-core about to fail
     // rings nothing. Those due while it was down ring first, once the

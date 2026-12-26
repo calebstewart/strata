@@ -1,8 +1,8 @@
 # The palette's power actions asking apps first (#290; shell/palette/
 # ending.js, which Palette.qml shows on the confirm row) under
 # qmltestrunner, offscreen: no window opens, and no Quickshell runs. It
-# checks which actions ask, which apps hold off suspend and what the row
-# says, for synthetic holders.
+# checks which actions ask, which apps hold off suspend and shutting down,
+# what the row says and what "anyway" runs, for synthetic holders.
 {
   pkgs,
   shell,

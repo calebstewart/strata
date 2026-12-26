@@ -1,10 +1,10 @@
 # The Quickshell configuration: the QML under shell/ plus a generated
 # Theme.qml and ShellConfig.qml (the settings the shell reads: the suspend
-# command, the idle chain's timeouts, the overlay's tiles, sliders and hold
+# command, the overlay's tiles, sliders and hold
 # delay, the tray items kept out of the overlay, and the desktop's widgets).
 #
 # The palette, scale and font families are override arguments
-# (`themePalette`, `uiScale`, `uiFonts`, `uiReducedMotion`, `suspendCommand`, `idle`,
+# (`themePalette`, `uiScale`, `uiFonts`, `uiReducedMotion`, `suspendCommand`,
 # `overlayTiles`, `overlaySliders`, `overlayHoldDelay`, `trayHidden`, `desktopWidgets`, `scratchPanel`; not `palette`, which callPackage
 # would fill with the nixpkgs package of that name), so the home-manager
 # module recolours the shell with `.override { themePalette = ...; }` and
@@ -20,14 +20,6 @@
   # programs.strata.ui.reducedMotion: Theme.reducedMotion.
   uiReducedMotion ? false,
   suspendCommand ? "systemctl suspend",
-  # programs.strata.idle: whether strata runs the idle chain, and its steps
-  # in seconds (null: skipped).
-  idle ? {
-    enable = true;
-    lockAfter = 180;
-    screenOffAfter = 300;
-    suspendAfter = 600;
-  },
   # programs.strata.overlay.tiles and .sliders (#249): which the overlay
   # shows, in order.
   overlayTiles ? [
@@ -75,7 +67,6 @@
 }:
 let
   theme = import ./theme.nix { inherit lib; };
-  seconds = s: if s == null then -1 else s;
 
   src = lib.fileset.toSource {
     root = ../shell;
@@ -113,12 +104,6 @@ runCommand "strata-shell-0.1.0"
       Singleton {
           // programs.strata.idle.suspendCommand, run through sh -c.
           readonly property string suspendCommand: ${builtins.toJSON suspendCommand}
-          // programs.strata.idle: whether strata runs the idle chain, and
-          // seconds idle before each step, -1 for a skipped one.
-          readonly property bool idleManaged: ${lib.boolToString idle.enable}
-          readonly property int idleLockAfter: ${toString (seconds idle.lockAfter)}
-          readonly property int idleScreenOffAfter: ${toString (seconds idle.screenOffAfter)}
-          readonly property int idleSuspendAfter: ${toString (seconds idle.suspendAfter)}
           // programs.strata.overlay.tiles and .sliders: the overlay's
           // toggle tiles and sliders, in order.
           readonly property var overlayTiles: ${builtins.toJSON overlayTiles}
@@ -154,7 +139,6 @@ runCommand "strata-shell-0.1.0"
         uiFonts
         uiReducedMotion
         suspendCommand
-        idle
         overlayTiles
         overlaySliders
         overlayHoldDelay
