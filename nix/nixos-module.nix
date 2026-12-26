@@ -1,7 +1,8 @@
 # strata's NixOS module: the system half of what the home-manager module
 # cannot do as the user: the battery's charge limit (#244), polkit for
-# strata's authentication agent (#359), dconf (#418), and Wayland for
-# nixpkgs' Electron and Chromium apps (#450).
+# strata's authentication agent (#359), dconf (#418), Wayland for nixpkgs'
+# Electron and Chromium apps (#450), and gnome-keyring's secrets component
+# for the lock screen (#444).
 #
 # dconf is on, not as a default: the home-manager module writes dconf keys
 # (the sound theme, for libcanberra apps), and home-manager's activation
@@ -27,6 +28,20 @@
 # Ozone Wayland flags when there is a Wayland display; without it those
 # apps run under XWayland, blurry at a fractional scale. The home-manager
 # module sets ELECTRON_OZONE_PLATFORM_HINT for Electron apps from elsewhere.
+#
+# gnome-keyring: the lock screen hands the typed password to
+# pam_gnome_keyring (home-manager's programs.strata.lock.gnomeKeyring). The
+# daemon PAM starts at login (`gnome-keyring-daemon --login`) owns no bus
+# name, and its secrets component only comes up when something first asks
+# for org.freedesktop.secrets. An unlock that comes before that is refused
+# ("the password for the login keyring was invalid"), which at the lock
+# screen reads as a wrong password: the first unlock after an autologin
+# that starts locked. So a oneshot starts the secrets component before the
+# graphical session. `--start` hands off to the daemon PAM started and
+# exits; with the bus name owned, D-Bus activation never starts a second
+# daemon. It runs the wrapper (cap_ipc_lock), which exists only with
+# services.gnome.gnome-keyring: hence the assertion. A NixOS user unit, so
+# it is in every user's session.
 { lib, config, ... }:
 let
   cfg = config.programs.strata;
@@ -57,6 +72,21 @@ in
       '';
     };
 
+    gnomeKeyring.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        Run gnome-keyring for strata's lock screen: turn it on
+        (`services.gnome.gnome-keyring.enable`, as a default) and start its
+        secrets component before the graphical session
+        (`gnome-keyring-secrets.service`, a user unit). Turn this on with
+        home-manager's `programs.strata.lock.gnomeKeyring.enable`: without
+        the secrets component, the first unlock after an autologin that
+        starts locked is refused as if the password were wrong.
+      '';
+    };
+
     chargeLimit = lib.mkOption {
       type = lib.types.nullOr (lib.types.ints.between 20 100);
       default = null;
@@ -82,6 +112,35 @@ in
     })
     (lib.mkIf cfg.ozoneWayland.enable {
       environment.sessionVariables.NIXOS_OZONE_WL = lib.mkDefault "1";
+    })
+    (lib.mkIf cfg.gnomeKeyring.enable {
+      services.gnome.gnome-keyring.enable = lib.mkDefault true;
+      assertions = [
+        {
+          assertion = config.services.gnome.gnome-keyring.enable;
+          message = ''
+            programs.strata.gnomeKeyring.enable needs
+            services.gnome.gnome-keyring.enable, which provides the
+            gnome-keyring-daemon wrapper it starts. Turn that back on, or
+            programs.strata.gnomeKeyring.enable off.
+          '';
+        }
+      ];
+      systemd.user.services.gnome-keyring-secrets = {
+        description = "gnome-keyring's secrets component, for strata's lock screen";
+        wantedBy = [ "graphical-session-pre.target" ];
+        before = [ "graphical-session.target" ];
+        # Stopped with the session, so the next login in the same user
+        # manager (lingering, or another session still open) runs it again:
+        # PAM starts a new daemon then, without the component.
+        partOf = [ "graphical-session.target" ];
+        after = [ "dbus.socket" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${config.security.wrapperDir}/gnome-keyring-daemon --start --components=secrets";
+        };
+      };
     })
     (lib.mkIf (cfg.chargeLimit != null) {
       services.upower.enable = lib.mkDefault true;

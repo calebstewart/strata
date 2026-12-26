@@ -230,7 +230,7 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 |---|---|---|
 | `lock.enable` | `true` | strata's lock screen. Turn it off if another locker answers logind |
 | `lock.fingerprint.enable` | `false` | fprintd through PAM; the host must run fprintd |
-| `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password |
+| `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password. Needs gnome-keyring on the system, with its secrets component started at login: [see below](#the-login-keyring) |
 | `lock.gnomeKeyring.lockOnSleep` | `true` | Lock the login keyring before every sleep. The first unlock after a resume needs the password, not a fingerprint. Applies only with `lock.gnomeKeyring.enable` |
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
 | `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Sets Hyprland's `misc:session_lock_xray`: the desktop can show wherever there is no lock surface, e.g. after a lock screen crash |
@@ -244,6 +244,22 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 | `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
 | `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
 | `battery.powerSaver` | `20` | Battery percentage at which strata switches to [Power saver](usage.md#status-line-and-overlay) on battery, and back to the profile before it on plugging in or 5 points above. A profile you pick in between is kept. Needs power-profiles-daemon. `0`: off |
+
+### The login keyring
+
+`lock.gnomeKeyring.enable` hands the typed password to `pam_gnome_keyring`, which needs the system's gnome-keyring daemon with its secrets component already running. The daemon PAM starts at login does not start that component by itself. Until something asks for `org.freedesktop.secrets`, an unlock is refused as if the password were wrong. That is the first unlock after an autologin that starts locked. strata's NixOS module starts the component before the graphical session:
+
+```nix
+# configuration.nix, or the system's modules in a flake
+imports = [ strata.nixosModules.default ];
+programs.strata.gnomeKeyring.enable = true;
+```
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `gnomeKeyring.enable` | `false` | Turns on `services.gnome.gnome-keyring.enable` (as a default) and adds `gnome-keyring-secrets.service`, a user unit that runs `gnome-keyring-daemon --start --components=secrets` before `graphical-session.target` |
+
+With home-manager as a NixOS module, strata warns when `lock.gnomeKeyring.enable` is on and the system does not set this option, even if it runs gnome-keyring another way. Standalone home-manager cannot see the system, so nothing warns there: set the NixOS option yourself, or on another distribution start the secrets component the same way before the session.
 
 ## Notifications
 
