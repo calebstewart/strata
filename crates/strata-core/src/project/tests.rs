@@ -1616,6 +1616,49 @@ async fn previous_project_is_per_monitor() {
 }
 
 #[tokio::test]
+async fn previous_leaves_a_space_shown_over_the_project() {
+    let f = Fixture::new().await;
+    let (service, _dirs, paths) = two_monitors(&f).await;
+    let a = service.open_path(&paths[0]).await.unwrap().project;
+    let c = service.open_path(&paths[2]).await.unwrap().project;
+
+    // Comms over c: Mod+Tab hides it and stays on c.
+    f.hypr.state.lock().unwrap().special = "special:comms".into();
+    service.refresh_logged().await;
+    let back = service.previous().await.unwrap().unwrap();
+    assert_eq!(back.project.id, c.id);
+    assert_eq!(back.hidden.as_deref(), Some("special:comms"));
+    assert_eq!(f.hypr.state.lock().unwrap().special, "");
+    assert_eq!(f.hypr.shown("mock-1"), c.workspace);
+
+    // In a project it goes to the previous project, never back to comms.
+    let back = service.previous().await.unwrap().unwrap();
+    assert_eq!(back.project.id, a.id);
+    assert_eq!(back.hidden, None);
+    assert_eq!(f.hypr.state.lock().unwrap().special, "");
+    service.previous().await.unwrap();
+    assert_eq!(f.hypr.shown("mock-1"), c.workspace);
+    assert_eq!(f.hypr.state.lock().unwrap().special, "");
+
+    // Research too.
+    f.hypr.state.lock().unwrap().special = "special:research".into();
+    service.refresh_logged().await;
+    let back = service.previous().await.unwrap().unwrap();
+    assert_eq!(back.project.id, c.id);
+    assert_eq!(f.hypr.state.lock().unwrap().special, "");
+
+    // Mod+Shift+Tab from comms still sends the window to the previous
+    // project, not into comms.
+    f.hypr.add_client("0xw", "signal", 4000, "special:comms", 0);
+    f.hypr.state.lock().unwrap().special = "special:comms".into();
+    f.hypr.state.lock().unwrap().active_window = Some("0xw".into());
+    service.refresh_logged().await;
+    assert!(service.window_to_previous(None).await.unwrap());
+    assert_eq!(f.hypr.workspace_of("0xw").unwrap(), a.workspace);
+    assert_eq!(f.hypr.shown("mock-1"), a.workspace);
+}
+
+#[tokio::test]
 async fn moving_a_project_shows_the_previous_one_where_it_was() {
     let f = Fixture::new().await;
     let (service, _dirs, paths) = two_monitors(&f).await;

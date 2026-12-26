@@ -46,7 +46,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+Q` | `close-window` | Close the window |
 | `Mod+Shift+F` | `fullscreen` | Fullscreen |
 | `Mod+Shift+Space` | `toggle-floating` | Float or tile the window |
-| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before |
+| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before; over comms or research, leaves the space instead |
 | `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to that project, and follow it |
 | `Mod+O` | `move-project-to-monitor` | Move the project to the [other monitor](#two-monitors) |
 | `Mod+Shift+O` | `move-window-to-monitor` | Send the window to the project on the other monitor |
@@ -104,6 +104,14 @@ When something asks polkit for your password (`pkexec`, mounting a disk, restart
 - `Tab` also reaches Authenticate and Cancel; `Space` presses them. `Enter` and `Space` on "Show command" only open or close the command.
 
 Locked, the card waits: it appears after you unlock, empty. One card is up at a time: a portal card already up stays until answered, and one that comes later waits for this one.
+
+### An app not responding
+
+When a window stops answering, Hyprland asks what to do with it, and strata shows the question on the same card: "GIMP isn't responding", with the window's title. **Wait** has the keyboard: `Enter` (half a second after the card appears) or `Esc` waits, and Hyprland asks again if the app is still stuck. `Tab` to **Force quit** to kill it. The card goes by itself when the app recovers or its window closes.
+
+Hyprland's other questions (a permission request with `ecosystem:enforce_permissions`) come on the card too, with Hyprland's own words and buttons. No button has the keyboard until `Tab` gives it one; `Esc` closes the card without answering.
+
+When strata can't show the card (strata-core or the shell is not running, or after a crash, when Hyprland starts in safe mode), Hyprland's own dialog shows instead, so a stuck app can always be killed. To always have Hyprland's own, turn [`dialogs.enable`](configuration.md#hyprlands-dialogs) off.
 
 ### The tray
 
@@ -299,7 +307,7 @@ strata notifications end-sharing
 
 ### Sounds
 
-A notification that toasts plays a sound from your freedesktop sound theme: `message-new-instant` for normal ones and agents, `dialog-warning` for critical ones. If no theme is installed, strata uses sound-theme-freedesktop. The [options](configuration.md#sounds) choose the theme and the sounds.
+A notification that toasts plays a sound from your freedesktop sound theme: `message-new-instant` for normal ones, `message-attention` for an agent that needs you (`message` in themes without it), `dialog-warning` for critical ones. If no theme is installed, strata uses sound-theme-freedesktop. The [options](configuration.md#sounds) choose the theme and the sounds.
 
 Sounds follow the toasts. No toast means no sound: focus mode, an app's rule, low urgency, while sharing your screen, and an update to a notification whose toast is still up (a download's progress) are all silent. The lock screen is the exception: a notification that would have toasted still makes its sound there, since the sound says only that something arrived. With the lid shut and no external display, nothing plays.
 
@@ -312,6 +320,8 @@ Many chat apps play their own sounds, and strata can't tell when they do. So str
 5. Apps on the built-in list make no sound.
 6. Everything else plays the sound for its urgency. A transient notification (an on-screen display, say) plays none unless it's critical.
 
+KDE apps play their notifications' sounds themselves, so strata turns those off ([`disableKdeSounds`](configuration.md#sounds)) and plays its own for them as for any app. A KDE event that only makes a sound, with no notification, is then silent. To keep KDE's sounds, turn the option off and add the KDE apps you use to `selfSounding`.
+
 If an app you use doubles up (Discord in a browser tab, say), set it to silent with `m` or `strata notifications rule`. If the app's own sound is off and you want strata's, take it off the built-in list ([`selfSounding`](configuration.md#sounds)).
 
 The overlay's **Sounds** slider and `Shift` with the volume keys set how loud strata's sounds are, and mute them, while running; strata keeps the setting across restarts and starts from [`sound.volume`](configuration.md#sounds) until you first change it. It covers only the sounds strata plays. An app on the built-in list plays its own, at its own level: for it to follow the slider, turn the app's own sounds off and take it off the list.
@@ -321,6 +331,8 @@ Bursts play once: one sound at a time, at most one every 1.5 seconds. A critical
 The battery warnings have sounds of their own, `battery-low` and `battery-caution`. A theme without them plays the normal or critical sound instead.
 
 **Feedback** sounds answer something you just did: `screen-capture` when a screenshot is taken, and `power-plug` and `power-unplug` when you plug in or unplug (but not when strata starts, or for a cable changed while the machine slept). Focus mode doesn't silence them, since you caused them. The lock, sharing your screen, the lid and the [options](configuration.md#sounds) do, as for notifications. Feedback never interrupts a notification's sound; it's dropped instead of waiting. It keeps a gap of its own, so two screenshots in a row both sound, and it doesn't hold off a notification's sound that follows. Each one can be switched off or given another theme sound under `sound.events`.
+
+**Agent turns** have sounds of their own, with no notification: `complete` when a hosted agent's turn finishes and `dialog-error` when it fails (an error, or the agent exited mid-turn). Only for a turn that ran at least 30 seconds ([`longTurn`](configuration.md#sounds)), and only while you're elsewhere: not in that project's agent window. Behind the lock you're always elsewhere. In focus mode only the focused project's agents sound. A turn you interrupted, one that ends in a question or a permission (that request toasts, with the agent sound), and one a usage limit ended (that toasts) play none. Agents in terminals don't have these sounds.
 
 ## Clipboard history
 
@@ -407,10 +419,13 @@ When an app asks for a file to open or a place to save one (an upload or a downl
 | `Del` | Terminate the selected process (SIGTERM) |
 | `Shift+Del` | Force kill it (SIGKILL) |
 | `Esc` | Cancel a confirmation, clear the filter, close |
+| `1` / `2` | The Live or the About view (`Ctrl+Tab` cycles them; the tabs in the header click too) |
 
 Every kill asks first: `Enter` sends it, `Esc` cancels. A tagged process says what killing it takes down ("This ends your session.") and takes `Shift+Enter` instead. strata never signals another user's process or PID 1, and never asks for more privilege. It checks that the PID still names the process you chose before sending, so a PID the kernel has reused is never hit. The result shows in place: sent, already exited, or not permitted. If a process is still running 3 s after SIGTERM, it says so, and `Shift+Del` force kills it.
 
 The popup reads nothing while it is closed. Opening it starts sampling (`/proc` and `/sys`, in strata-core) once a second, so the charts start empty each time.
+
+**About** (`2`) shows what the machine is, beside strata's mark and the palette's accents: OS, kernel, strata's version and commit, Hyprland's version, your shell, terminal, the UI's fonts and the locale; the machine's model, CPU (cores, threads, top clock), GPUs, memory and swap, and the battery's wear (health against its design capacity, cycles); each display's mode and scale; and each disk's use. A fact the machine does not report is left out. It is read once, the first time you open About after opening the popup, and the live view keeps sampling meanwhile, so going back to it with `1` has no gap. GPU names come from hwdata's `pci.ids`, which the home-manager module points strata-core at; without it a GPU is named by its maker and driver.
 
 ## Projects
 
@@ -487,7 +502,7 @@ Two spaces that belong to no project slide over the current one, on the focused 
 - **Comms** (`Mod+C`) holds Signal and Discord clients side by side. The classes are set by `spaces.comms.classes`. Apps in `spaces.comms.apps` start at login.
 - **Research** (`Mod+R`) is Chromium with its own profile, kept across reboots. If the browser was closed, the key starts it again.
 
-While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`.
+While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`. `Mod+Tab` closes it too, on any config, and never opens one: from a project it goes to the previous project.
 
 ## Scratch terminal
 

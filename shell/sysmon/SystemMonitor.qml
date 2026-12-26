@@ -22,6 +22,11 @@
 //   Enter          confirm; Shift+Enter for a guarded process (strata's own,
 //                  the compositor, the user's service manager)
 //   Esc            cancel the confirmation, clear the filter, close
+//   1 2            the Live and About views; Ctrl+Tab cycles them
+//
+// The About view (AboutView) shows what the machine is, from strata-core's
+// `sysmon.about`, asked the first time it is shown in an opening. The
+// watch keeps sampling meanwhile, so going back to Live has no gap.
 //
 // Only the user's own processes can be killed: strata-core checks that
 // itself. Everything a process says about itself is plain text.
@@ -54,6 +59,17 @@ PanelWindow {
 
     property var sample: null
     property var hist: Sysmon.history(null, null)
+
+    // "live" or "about" (sysmon.js, VIEWS).
+    property string view: "live"
+    // sysmon.about's answer for this opening, null until it comes; why it
+    // failed, if it did.
+    property var about: null
+    property string aboutError: ""
+    property bool aboutAsked: false
+    // Counts openings for sysmon.about's answer, apart from `opening`,
+    // which a resync bumps without the answer going stale.
+    property int aboutOpening: 0
 
     property string sortBy: "cpu"
     property string query: ""
@@ -158,6 +174,11 @@ PanelWindow {
         killing = false;
         notice = "";
         terminated = null;
+        view = "live";
+        about = null;
+        aboutError = "";
+        aboutAsked = false;
+        aboutOpening++;
         focusSeen = false;
         if (StrataState.parts.scratch?.shown)
             StrataState.call("scratch.hide", {});
@@ -168,7 +189,35 @@ PanelWindow {
 
     function close() {
         unwatch();
+        aboutOpening++;
         open = false;
+    }
+
+    // Switches view; not while a kill waits for an answer.
+    function setView(v) {
+        if (confirm || v === view)
+            return;
+        // A click on a tab while the filter is typed in: the keys go back
+        // to the handler, as Enter would, before Live is disabled (which
+        // would leave the focus nowhere).
+        keys.forceActiveFocus();
+        view = v;
+        notice = "";
+        if (v === "about" && !aboutAsked)
+            askAbout();
+    }
+
+    function askAbout() {
+        aboutAsked = true;
+        const mine = aboutOpening;
+        StrataState.call("sysmon.about", {}, (err, result) => {
+            if (!open || mine !== aboutOpening)
+                return;
+            if (err)
+                aboutError = err.message;
+            else
+                about = result ?? {};
+        });
     }
 
     function watch() {
@@ -345,6 +394,18 @@ PanelWindow {
             // Anything else leaves the question up.
             return true;
         }
+        const v = Sysmon.viewForKey(event, view);
+        if (v !== "") {
+            setView(v);
+            return true;
+        }
+        // About has no list: only Esc does anything there.
+        if (view === "about") {
+            if (key !== Qt.Key_Escape)
+                return false;
+            close();
+            return true;
+        }
         if (key === Qt.Key_Escape) {
             if (query !== "") {
                 query = "";
@@ -477,13 +538,23 @@ PanelWindow {
                     }
 
                     Text {
+                        anchors.right: tabs.left
+                        anchors.rightMargin: Theme.spaceM
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !root.sample && root.view === "live"
+                        textFormat: Text.PlainText
+                        text: "Reading…"
+                        color: Theme.text3
+                        font: Theme.hint
+                    }
+
+                    ViewTabs {
+                        id: tabs
+
+                        monitor: root
                         anchors.right: parent.right
                         anchors.rightMargin: box.pad
                         anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: root.sample ? "every 1 s" : "Reading…"
-                        color: Theme.text3
-                        font: Theme.hint
                     }
                 }
 
@@ -493,278 +564,301 @@ PanelWindow {
                     color: Theme.surfaceHigh
                 }
 
+                // The views, at the live view's height in both, so a switch
+                // never resizes the popup. Live is hidden, not unloaded: its
+                // list keeps its place.
                 Item {
                     width: parent.width
-                    height: cards.height + 2 * Theme.spaceM
+                    height: live.implicitHeight
 
-                    Row {
-                        id: cards
+                    Column {
+                        id: live
 
-                        x: box.pad
-                        y: Theme.spaceM
-                        spacing: Theme.spaceM
+                        width: parent.width
+                        opacity: root.view === "live" ? 1 : 0
+                        enabled: root.view === "live"
 
-                        readonly property real full: box.inner - 2 * box.pad
+                        Item {
+                            width: parent.width
+                            height: cards.height + 2 * Theme.spaceM
 
-                        CpuCard {
-                            monitor: root
-                            width: cards.full * 0.575
-                            height: Math.max(implicitHeight, side.implicitHeight)
-                        }
+                            Row {
+                                id: cards
 
-                        Column {
-                            id: side
+                                x: box.pad
+                                y: Theme.spaceM
+                                spacing: Theme.spaceM
 
-                            width: cards.full * 0.425 - cards.spacing
-                            spacing: Theme.spaceM
+                                readonly property real full: box.inner - 2 * box.pad
 
-                            MemoryCard {
-                                monitor: root
-                                width: parent.width
-                            }
+                                CpuCard {
+                                    monitor: root
+                                    width: cards.full * 0.575
+                                    height: Math.max(implicitHeight, side.implicitHeight)
+                                }
 
-                            NetCard {
-                                monitor: root
-                                width: parent.width
-                            }
-                        }
-                    }
-                }
+                                Column {
+                                    id: side
 
-                // Processes: the filter and the sort.
-                Item {
-                    width: parent.width
-                    height: Theme.controlHeight
+                                    width: cards.full * 0.425 - cards.spacing
+                                    spacing: Theme.spaceM
 
-                    Text {
-                        id: procLabel
+                                    MemoryCard {
+                                        monitor: root
+                                        width: parent.width
+                                    }
 
-                        anchors.left: parent.left
-                        anchors.leftMargin: box.pad
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: "Processes"
-                        color: Theme.text3
-                        font: Theme.eyebrow
-                    }
-
-                    Rectangle {
-                        id: field
-
-                        anchors.left: procLabel.right
-                        anchors.leftMargin: Theme.spaceM
-                        anchors.right: sorts.left
-                        anchors.rightMargin: Theme.spaceM
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: Theme.rowHeight - Theme.spaceS
-                        radius: Theme.radiusRow
-                        color: Qt.alpha(Theme.background, 0.6)
-                        border.width: root.filtering ? Theme.hairline : 0
-                        border.color: Theme.accent
-
-                        Text {
-                            anchors.fill: filter
-                            verticalAlignment: Text.AlignVCenter
-                            visible: filter.text === "" && !root.filtering
-                            textFormat: Text.PlainText
-                            text: "/ to filter"
-                            color: Theme.text3
-                            font: Theme.label
-                        }
-
-                        TextInput {
-                            id: filter
-
-                            anchors.fill: parent
-                            anchors.leftMargin: Theme.spaceM
-                            anchors.rightMargin: Theme.spaceM
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: Theme.foreground
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.background
-                            font: Theme.label
-                            clip: true
-                            onTextChanged: root.query = text
-                            onActiveFocusChanged: root.filtering = activeFocus
-                            Keys.onPressed: event => {
-                                const k = event.key;
-                                if (k === Qt.Key_Escape || k === Qt.Key_Return || k === Qt.Key_Enter) {
-                                    keys.forceActiveFocus();
-                                    event.accepted = true;
-                                } else if (k === Qt.Key_Down || k === Qt.Key_Up || k === Qt.Key_PageDown || k === Qt.Key_PageUp) {
-                                    event.accepted = root.handleKey(event);
+                                    NetCard {
+                                        monitor: root
+                                        width: parent.width
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Row {
-                        id: sorts
+                        // Processes: the filter and the sort.
+                        Item {
+                            width: parent.width
+                            height: Theme.controlHeight
 
-                        anchors.right: parent.right
-                        anchors.rightMargin: box.pad
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Theme.spaceXs
+                            Text {
+                                id: procLabel
 
-                        Repeater {
-                            model: [
-                                {
-                                    id: "cpu",
-                                    label: "CPU"
-                                },
-                                {
-                                    id: "memory",
-                                    label: "Memory"
-                                }
-                            ]
-
-                            delegate: Rectangle {
-                                required property var modelData
-                                readonly property bool on: root.sortBy === modelData.id
-
+                                anchors.left: parent.left
+                                anchors.leftMargin: box.pad
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: chipText.implicitWidth + 2 * Theme.spaceS
-                                height: chipText.implicitHeight + Theme.spaceXs
-                                radius: Theme.radiusChip
-                                color: on ? Qt.alpha(Theme.accent, 0.18) : Theme.surfaceHigh
+                                textFormat: Text.PlainText
+                                text: "Processes"
+                                color: Theme.text3
+                                font: Theme.eyebrow
+                            }
+
+                            Rectangle {
+                                id: field
+
+                                anchors.left: procLabel.right
+                                anchors.leftMargin: Theme.spaceM
+                                anchors.right: sorts.left
+                                anchors.rightMargin: Theme.spaceM
+                                anchors.verticalCenter: parent.verticalCenter
+                                height: Theme.rowHeight - Theme.spaceS
+                                radius: Theme.radiusRow
+                                color: Qt.alpha(Theme.background, 0.6)
+                                border.width: root.filtering ? Theme.hairline : 0
+                                border.color: Theme.accent
 
                                 Text {
-                                    id: chipText
-
-                                    anchors.centerIn: parent
+                                    anchors.fill: filter
+                                    verticalAlignment: Text.AlignVCenter
+                                    visible: filter.text === "" && !root.filtering
                                     textFormat: Text.PlainText
-                                    text: parent.modelData.label
-                                    color: parent.on ? Theme.accent : Theme.text2
+                                    text: "/ to filter"
+                                    color: Theme.text3
                                     font: Theme.label
                                 }
 
-                                MouseArea {
+                                TextInput {
+                                    id: filter
+
                                     anchors.fill: parent
-                                    onClicked: root.sortBy = parent.modelData.id
+                                    anchors.leftMargin: Theme.spaceM
+                                    anchors.rightMargin: Theme.spaceM
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    color: Theme.foreground
+                                    selectionColor: Theme.accent
+                                    selectedTextColor: Theme.background
+                                    font: Theme.label
+                                    clip: true
+                                    onTextChanged: root.query = text
+                                    onActiveFocusChanged: root.filtering = activeFocus
+                                    Keys.onPressed: event => {
+                                        const k = event.key;
+                                        if (k === Qt.Key_Escape || k === Qt.Key_Return || k === Qt.Key_Enter) {
+                                            keys.forceActiveFocus();
+                                            event.accepted = true;
+                                        } else if (k === Qt.Key_Down || k === Qt.Key_Up || k === Qt.Key_PageDown || k === Qt.Key_PageUp) {
+                                            event.accepted = root.handleKey(event);
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row {
+                                id: sorts
+
+                                anchors.right: parent.right
+                                anchors.rightMargin: box.pad
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: Theme.spaceXs
+
+                                Repeater {
+                                    model: [
+                                        {
+                                            id: "cpu",
+                                            label: "CPU"
+                                        },
+                                        {
+                                            id: "memory",
+                                            label: "Memory"
+                                        }
+                                    ]
+
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        readonly property bool on: root.sortBy === modelData.id
+
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: chipText.implicitWidth + 2 * Theme.spaceS
+                                        height: chipText.implicitHeight + Theme.spaceXs
+                                        radius: Theme.radiusChip
+                                        color: on ? Qt.alpha(Theme.accent, 0.18) : Theme.surfaceHigh
+
+                                        Text {
+                                            id: chipText
+
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: parent.modelData.label
+                                            color: parent.on ? Theme.accent : Theme.text2
+                                            font: Theme.label
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            onClicked: root.sortBy = parent.modelData.id
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    leftPadding: Theme.spaceXs
+                                    textFormat: Text.PlainText
+                                    text: "Tab"
+                                    color: Theme.text3
+                                    font: Theme.hint
                                 }
                             }
                         }
 
+                        ProcessHeader {
+                            x: box.pad
+                            width: box.inner - 2 * box.pad
+                        }
+
+                        ListView {
+                            id: list
+
+                            readonly property int pageRows: Math.max(1, Math.floor(height / Theme.rowHeight) - 1)
+
+                            x: box.pad
+                            width: box.inner - 2 * box.pad
+                            height: Math.min(12 * (Theme.rowHeight - Theme.spaceS), root.height * 0.36)
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: listed
+
+                            delegate: ProcessRow {
+                                required property string key
+
+                                monitor: root
+                                process: root.byKey[key] ?? null
+                                width: list.width
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                visible: root.rows.length === 0
+                                textFormat: Text.PlainText
+                                text: root.sample ? "No process matches “" + root.query + "”." : ""
+                                color: Theme.text3
+                                font: Theme.body
+                            }
+                        }
+
+                        Item {
+                            width: parent.width
+                            height: Theme.spaceS
+                        }
+
+                        Rectangle {
+                            width: parent.width
+                            height: Theme.hairline
+                            color: root.confirm?.guarded ? Qt.alpha(Theme.error, 0.5) : Theme.surfaceHigh
+                        }
+
+                        KillBar {
+                            monitor: root
+                            x: Theme.spaceS
+                            width: parent.width - 2 * Theme.spaceS
+                            visible: root.confirm !== null
+                        }
+
+                        Item {
+                            visible: root.confirm !== null
+                            width: parent.width
+                            height: Theme.spaceS
+                        }
+
                         Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            leftPadding: Theme.spaceXs
+                            visible: root.confirm === null && root.notice !== ""
+                            width: parent.width
+                            topPadding: Theme.spaceS
+                            leftPadding: box.pad
+                            rightPadding: box.pad
+                            wrapMode: Text.Wrap
                             textFormat: Text.PlainText
-                            text: "Tab"
-                            color: Theme.text3
-                            font: Theme.hint
+                            text: root.notice
+                            color: root.noticeError ? Theme.error : Theme.ok
+                            font: Theme.label
+                        }
+
+                        Item {
+                            visible: root.confirm === null
+                            width: parent.width
+                            height: Theme.rowHeight
+
+                            Row {
+                                anchors.left: parent.left
+                                anchors.leftMargin: box.pad
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: Theme.spaceL
+
+                                KeyHint {
+                                    key: "j k"
+                                    label: "move"
+                                }
+                                KeyHint {
+                                    key: "/"
+                                    label: "filter"
+                                }
+                                KeyHint {
+                                    key: "Tab"
+                                    label: root.sortBy === "cpu" ? "sort by memory" : "sort by CPU"
+                                }
+                                KeyHint {
+                                    key: "Del"
+                                    label: "terminate"
+                                    available: root.selected?.own === true && !root.killing
+                                }
+                                KeyHint {
+                                    key: "Shift+Del"
+                                    label: "force kill"
+                                    available: root.selected?.own === true && !root.killing
+                                }
+                                KeyHint {
+                                    key: "Esc"
+                                    label: root.query !== "" ? "clear filter" : "close"
+                                }
+                            }
                         }
                     }
-                }
 
-                ProcessHeader {
-                    x: box.pad
-                    width: box.inner - 2 * box.pad
-                }
-
-                ListView {
-                    id: list
-
-                    readonly property int pageRows: Math.max(1, Math.floor(height / Theme.rowHeight) - 1)
-
-                    x: box.pad
-                    width: box.inner - 2 * box.pad
-                    height: Math.min(12 * (Theme.rowHeight - Theme.spaceS), root.height * 0.36)
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: listed
-
-                    delegate: ProcessRow {
-                        required property string key
-
+                    AboutView {
+                        anchors.fill: parent
+                        visible: root.view === "about"
                         monitor: root
-                        process: root.byKey[key] ?? null
-                        width: list.width
-                    }
-
-                    Text {
-                        anchors.centerIn: parent
-                        visible: root.rows.length === 0
-                        textFormat: Text.PlainText
-                        text: root.sample ? "No process matches “" + root.query + "”." : ""
-                        color: Theme.text3
-                        font: Theme.body
-                    }
-                }
-
-                Item {
-                    width: parent.width
-                    height: Theme.spaceS
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: Theme.hairline
-                    color: root.confirm?.guarded ? Qt.alpha(Theme.error, 0.5) : Theme.surfaceHigh
-                }
-
-                KillBar {
-                    monitor: root
-                    x: Theme.spaceS
-                    width: parent.width - 2 * Theme.spaceS
-                    visible: root.confirm !== null
-                }
-
-                Item {
-                    visible: root.confirm !== null
-                    width: parent.width
-                    height: Theme.spaceS
-                }
-
-                Text {
-                    visible: root.confirm === null && root.notice !== ""
-                    width: parent.width
-                    topPadding: Theme.spaceS
-                    leftPadding: box.pad
-                    rightPadding: box.pad
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
-                    text: root.notice
-                    color: root.noticeError ? Theme.error : Theme.ok
-                    font: Theme.label
-                }
-
-                Item {
-                    visible: root.confirm === null
-                    width: parent.width
-                    height: Theme.rowHeight
-
-                    Row {
-                        anchors.left: parent.left
-                        anchors.leftMargin: box.pad
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Theme.spaceL
-
-                        KeyHint {
-                            key: "j k"
-                            label: "move"
-                        }
-                        KeyHint {
-                            key: "/"
-                            label: "filter"
-                        }
-                        KeyHint {
-                            key: "Tab"
-                            label: root.sortBy === "cpu" ? "sort by memory" : "sort by CPU"
-                        }
-                        KeyHint {
-                            key: "Del"
-                            label: "terminate"
-                            available: root.selected?.own === true && !root.killing
-                        }
-                        KeyHint {
-                            key: "Shift+Del"
-                            label: "force kill"
-                            available: root.selected?.own === true && !root.killing
-                        }
-                        KeyHint {
-                            key: "Esc"
-                            label: root.query !== "" ? "clear filter" : "close"
-                        }
+                        pad: box.pad
                     }
                 }
             }

@@ -51,7 +51,7 @@ Switch, then log in to Hyprland: strata starts with the graphical session. To tr
 | `Mod+N` | Notification centre |
 | `Mod+A` / `Mod+Shift+A` | Agent inbox / agent window |
 | `Mod+Enter` | Terminal in the current project |
-| `Mod+Tab` | Previous project |
+| `Mod+Tab` | Previous project (or leave comms/research) |
 
 `Mod` is Alt by default (`programs.strata.modifier`). The overlay has its own key, Super (`programs.strata.overlay.key`). See the [full key map](docs/usage.md#keys).
 

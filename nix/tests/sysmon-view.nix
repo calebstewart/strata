@@ -1,4 +1,5 @@
-# The system monitor's cards, process row and kill bar (#397; shell/sysmon)
+# The system monitor's cards, process row, kill bar, view tabs and About
+# view (#397; shell/sysmon)
 # under qmltestrunner, offscreen, from a stand-in for SystemMonitor.qml
 # (whose PanelWindow needs Quickshell): what each shows for a synthetic
 # sample. Theme.qml is a Quickshell Singleton, so the test gets the same
@@ -26,6 +27,7 @@ pkgs.runCommand "strata-sysmon-view-test"
     echo 'singleton Theme 1.0 Theme.qml' > t/qmldir
     mkdir -p t/inbox
     cp ${shell}/share/strata/shell/inbox/KeyHint.qml t/inbox/
+    cp ${shell}/share/strata/shell/StrataMark.qml t/
     cp ${shell}/share/strata/shell/sysmon/* t/sysmon/
     cp ${./sysmon-view.qml} t/tests/tst_sysmon_view.qml
     qmltestrunner -input t/tests

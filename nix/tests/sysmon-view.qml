@@ -27,9 +27,16 @@ Item {
         property var hist: ({ total: [0.1, 0.2, 0.23], cores: [[0.1], [0.5], [0.9], [0]], net: { wlp0s20f3: { rx: [1, 4810000], tx: [1, 212000] } } })
         property int current: 0
         property var confirm: null
+        property string view: "live"
+        property var about: null
+        property string aboutError: ""
 
         function select(i) {
             current = i;
+        }
+
+        function setView(v) {
+            monitor.view = v;
         }
     }
 
@@ -71,6 +78,20 @@ Item {
             monitor: monitor
             width: 900
         }
+        ViewTabs {
+            id: tabs
+            monitor: monitor
+        }
+    }
+
+    AboutView {
+        id: aboutView
+        monitor: monitor
+        x: 0
+        y: 0
+        width: 940
+        height: 480
+        visible: false
     }
 
     function texts(item) {
@@ -130,5 +151,41 @@ Item {
             verify(t.indexOf("Enter") >= 0, t);
             verify(t.indexOf("Shift+Enter") < 0, t);
         }
-    }
+    
+        function test_tabs() {
+            const t = view.texts(tabs);
+            verify(t.indexOf("Live") >= 0 && t.indexOf("About") >= 0, t);
+            verify(t.indexOf("Ctrl+Tab") >= 0, t);
+            const about = findChild(tabs, "tab-about");
+            verify(about);
+            mouseClick(about);
+            compare(monitor.view, "about");
+            verify(about.on);
+            mouseClick(findChild(tabs, "tab-live"));
+            compare(monitor.view, "live");
+        }
+
+        function test_about_view() {
+            aboutView.visible = true;
+            monitor.about = null;
+            verify(view.texts(aboutView).indexOf("Reading…") >= 0);
+            monitor.aboutError = "no strata-core";
+            verify(view.texts(aboutView).indexOf("Could not read this machine: no strata-core") >= 0);
+            monitor.aboutError = "";
+            monitor.about = {
+                os: "NixOS 26.05 (Yarara)",
+                kernel: "7.3.9",
+                cpu: { model: "AMD Ryzen 7 7840U", cores: 8, threads: 16 },
+                disks: [{ mount: "/", fs: "btrfs", size: 1000, free: 600 }],
+                displays: [{ name: "DP-3", width: 3840, height: 2160, hz: 60, scale: 1.5 }]
+            };
+            const t = view.texts(aboutView);
+            verify(t.indexOf("Reading…") < 0, t);
+            for (const want of ["Software", "Hardware", "Displays", "Storage", "OS", "NixOS 26.05 (Yarara)", "CPU", "AMD Ryzen 7 7840U", "· 8 cores, 16 threads", "3840×2160", "400 B of 1000 B", "switch view"])
+                verify(t.indexOf(want) >= 0, want + " in " + JSON.stringify(t));
+            // No battery, no model: no lines for them.
+            verify(t.indexOf("Battery") < 0 && t.indexOf("Model") < 0, t);
+            aboutView.visible = false;
+        }
+}
 }

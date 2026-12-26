@@ -1835,7 +1835,7 @@ async fn sounds_follow_the_toasts() {
         ..app("agent", Urgency::Normal)
     };
     f.notify(agent);
-    assert_eq!(heard.take(), ["message-new-instant"]);
+    assert_eq!(heard.take(), ["message-attention"]);
     f.router.set_focus(None, Some(false), None).unwrap();
 
     // Off is off.
@@ -1869,6 +1869,60 @@ async fn feedback_sounds_through_focus_mode_but_not_a_share() {
     assert!(f.router.screencast(Screencast::Started));
     f.router.feedback(sound::Event::Screenshot);
     assert!(heard.take().is_empty());
+}
+
+#[tokio::test]
+async fn agent_turns_sound_unless_its_agent_window_has_focus() {
+    let f = Fixture::new();
+    let heard = heard(&f);
+    let long = Duration::from_secs(60);
+    let window = |project: Option<i64>, title: &str| {
+        f.hub.set(
+            "hyprland",
+            json!({"connected": true, "activeProject": project,
+                   "activeWindow": {"address": "0x1", "class": "strata", "title": title}}),
+        );
+    };
+
+    // Nothing focused: heard; a short turn is not.
+    f.router
+        .agent_turn(sound::Event::AgentDone, Some("1"), long);
+    assert_eq!(heard.take(), ["complete"]);
+    f.router
+        .agent_turn(sound::Event::AgentDone, Some("1"), Duration::from_secs(5));
+    assert!(heard.take().is_empty());
+
+    // Its own project's agent window: quiet. Another project's: heard.
+    window(Some(1), "Agents · strata");
+    f.router
+        .agent_turn(sound::Event::AgentFailed, Some("1"), long);
+    assert!(heard.take().is_empty());
+    f.router
+        .agent_turn(sound::Event::AgentFailed, Some("2"), long);
+    assert_eq!(heard.take(), ["dialog-error"]);
+    // Its project, but an editor there: heard.
+    window(Some(1), "main.rs - strata");
+    f.router
+        .agent_turn(sound::Event::AgentDone, Some("1"), long);
+    assert_eq!(heard.take(), ["complete"]);
+
+    // Behind the lock its window does not count.
+    window(Some(1), "Agents · strata");
+    f.router.set_locked(true);
+    f.router
+        .agent_turn(sound::Event::AgentDone, Some("1"), long);
+    assert_eq!(heard.take(), ["complete"]);
+    f.router.set_locked(false);
+
+    // Focus mode on project 1: only project 1's agents.
+    window(Some(1), "main.rs - strata");
+    f.router.set_focus(None, Some(true), None).unwrap();
+    f.router
+        .agent_turn(sound::Event::AgentDone, Some("2"), long);
+    assert!(heard.take().is_empty());
+    f.router
+        .agent_turn(sound::Event::AgentDone, Some("1"), long);
+    assert_eq!(heard.take(), ["complete"]);
 }
 
 #[tokio::test]

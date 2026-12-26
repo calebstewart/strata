@@ -27,6 +27,12 @@
 //! `enable`, `whileLocked`, `whileSharing` and the lid as notification
 //! sounds do, and its event's switch, but not focus mode or app rules.
 //!
+//! **Agent turns** ([`turn`]): a hosted agent's turn that ran at least
+//! `longTurn` and ended (done, or failed) while the user was not in its
+//! agent window (#421). It follows `enable`, `whileLocked`, `whileSharing`,
+//! the lid, its event's switch and focus mode (only the focused project's
+//! agents), and is a normal sound for the burst rules.
+//!
 //! **Playing** ([`Player`]): `pw-play` reads the sound on its stdin, from a
 //! file strata-core opened and checked itself, so the player never opens a
 //! path a sender chose. One plays at a time ([`Limiter`]): a critical sound
@@ -137,6 +143,9 @@ pub struct Settings {
     pub critical: String,
     /// `None`: `normal`.
     pub agent: Option<String>,
+    /// How long a hosted agent's turn must run before its end sounds
+    /// ([`turn`]).
+    pub long_turn: Duration,
     /// Apps that play their own sounds, as rule keys.
     pub self_sounding: BTreeSet<String>,
     /// strata's own events (#420).
@@ -151,7 +160,8 @@ impl Default for Settings {
             while_sharing: false,
             normal: "message-new-instant".into(),
             critical: "dialog-warning".into(),
-            agent: None,
+            agent: Some("message-attention".into()),
+            long_turn: Duration::from_secs(30),
             self_sounding: BTreeSet::new(),
             events: crate::config::SoundEvents::default(),
         }
@@ -167,6 +177,7 @@ impl Settings {
             normal: c.normal.clone(),
             critical: c.critical.clone(),
             agent: c.agent.clone(),
+            long_turn: Duration::from_secs(c.long_turn),
             self_sounding: c
                 .self_sounding
                 .iter()
@@ -188,6 +199,8 @@ impl Settings {
             Event::BatteryLow => &e.battery_low,
             Event::BatteryCritical => &e.battery_critical,
             Event::Preview => &e.preview,
+            Event::AgentDone => &e.agent_done,
+            Event::AgentFailed => &e.agent_failed,
         }
     }
 
@@ -223,6 +236,10 @@ pub enum Event {
     /// The sound level changed (#425): one sound at the new level, shortly
     /// after the last change (feedback; [`super::level`]).
     Preview,
+    /// A hosted agent's long turn ended well, or failed, while the user was
+    /// elsewhere (#421; [`turn`]).
+    AgentDone,
+    AgentFailed,
 }
 
 /// What a sound is for, for the burst rules ([`Limiter`]).
@@ -259,6 +276,45 @@ pub fn feedback(event: Event, s: &Settings, locked: bool, sharing: bool) -> Opti
     heard.then(|| Request {
         names: vec![e.name.clone()],
         kind: Kind::Feedback,
+        ..Request::default()
+    })
+}
+
+/// Where the user is when a hosted agent's turn ends ([`turn`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Whereabouts {
+    pub locked: bool,
+    pub sharing: bool,
+    /// The focused project is in focus mode.
+    pub focus_mode: bool,
+    /// The focused project is the agent's.
+    pub its_project: bool,
+    /// The focused window is its project's agent window.
+    pub its_window: bool,
+}
+
+/// The sound for a hosted agent's turn that ended (`AgentDone` or
+/// `AgentFailed`) after running for `ran`, if any. It sounds only for a
+/// turn of at least `long_turn`, and only while the user is elsewhere: not
+/// in the agent's project's agent window, or behind the lock. Focus mode
+/// lets only the focused project's agents sound. The lock and a screencast
+/// count as for notification sounds; app rules do not apply. A name that
+/// cannot be found plays nothing: falling back to `agent`'s would say
+/// "needs you".
+pub fn turn(event: Event, ran: Duration, at: Whereabouts, s: &Settings) -> Option<Request> {
+    let e = s.event(event);
+    let on_it = at.its_window && !at.locked;
+    let heard = s.enable
+        && e.enable
+        && valid_name(&e.name)
+        && ran >= s.long_turn
+        && !on_it
+        && (!at.focus_mode || at.its_project)
+        && (!at.locked || s.while_locked)
+        && (!at.sharing || s.while_sharing);
+    heard.then(|| Request {
+        names: vec![e.name.clone()],
+        kind: Kind::Normal,
         ..Request::default()
     })
 }
@@ -936,6 +992,14 @@ mod tests {
         };
         assert_eq!(
             names(choose(&agent, None, &s)),
+            Some(vec!["message-attention".into()])
+        );
+        let unset = Settings {
+            agent: None,
+            ..settings()
+        };
+        assert_eq!(
+            names(choose(&agent, None, &unset)),
             Some(vec!["message-new-instant".into()])
         );
         let own = Settings {
@@ -1323,6 +1387,84 @@ mod tests {
         assert_eq!(l.admit(f, Normal, Some(Feedback)), Admit::Preempt);
         assert_eq!(l.admit(f, Normal, None), Admit::Play);
         assert_eq!(l.admit(f, Critical, Some(Feedback)), Admit::Preempt);
+    }
+
+    #[test]
+    fn agent_turns_sound_when_long_and_elsewhere() {
+        let s = settings();
+        let long = Duration::from_secs(31);
+        let away = Whereabouts::default();
+        let r = turn(Event::AgentDone, long, away, &s).unwrap();
+        assert_eq!(r.names, ["complete"]);
+        assert_eq!(r.kind, Kind::Normal);
+        assert_eq!(
+            names(turn(Event::AgentFailed, long, away, &s)),
+            Some(vec!["dialog-error".into()])
+        );
+        // A short turn: silent; the threshold counts, 0 is every turn.
+        assert!(turn(Event::AgentDone, Duration::from_secs(29), away, &s).is_none());
+        assert!(turn(Event::AgentDone, Duration::from_secs(30), away, &s).is_some());
+        let always = Settings {
+            long_turn: Duration::ZERO,
+            ..settings()
+        };
+        assert!(turn(Event::AgentDone, Duration::ZERO, away, &always).is_some());
+
+        // In its agent window: silent. In its project elsewhere: sounds.
+        let window = Whereabouts {
+            its_project: true,
+            its_window: true,
+            ..away
+        };
+        assert!(turn(Event::AgentDone, long, window, &s).is_none());
+        let project = Whereabouts {
+            its_window: false,
+            ..window
+        };
+        assert!(turn(Event::AgentDone, long, project, &s).is_some());
+        // Behind the lock its window does not count; whileLocked does.
+        let locked = Whereabouts {
+            locked: true,
+            ..window
+        };
+        assert!(turn(Event::AgentDone, long, locked, &s).is_some());
+        let strict = Settings {
+            while_locked: false,
+            ..settings()
+        };
+        assert!(turn(Event::AgentDone, long, locked, &strict).is_none());
+
+        // Focus mode: only the focused project's agents.
+        let focus = Whereabouts {
+            focus_mode: true,
+            ..away
+        };
+        assert!(turn(Event::AgentDone, long, focus, &s).is_none());
+        let own = Whereabouts {
+            its_project: true,
+            ..focus
+        };
+        assert!(turn(Event::AgentDone, long, own, &s).is_some());
+
+        // A screencast, the switches.
+        let sharing = Whereabouts {
+            sharing: true,
+            ..away
+        };
+        assert!(turn(Event::AgentDone, long, sharing, &s).is_none());
+        let off = Settings {
+            enable: false,
+            ..settings()
+        };
+        assert!(turn(Event::AgentDone, long, away, &off).is_none());
+        let mut events = crate::config::SoundEvents::default();
+        events.agent_failed.enable = false;
+        let failed_off = Settings {
+            events,
+            ..settings()
+        };
+        assert!(turn(Event::AgentFailed, long, away, &failed_off).is_none());
+        assert!(turn(Event::AgentDone, long, away, &failed_off).is_some());
     }
 
     #[test]

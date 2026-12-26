@@ -169,6 +169,13 @@ let
       ];
     }).config;
   soundDconf = soundHm.dconf.settings."org/gnome/desktop/sound".theme-name or null;
+  # KDE apps' own sounds (#423): turned off in kdeglobals by default; with
+  # the option off, only strata's own value is taken back.
+  kdeSoundsOn = hm.config.home.activation.strataKdeSounds.data;
+  kdeSoundsOff =
+    (hm.extendModules {
+      modules = [ { programs.strata.notifications.sound.disableKdeSounds = false; } ];
+    }).config.home.activation.strataKdeSounds.data;
   soundInstalled = builtins.elem soundTheme soundHm.home.packages;
   # A tile or slider listed twice fails evaluation (an assertion, which
   # homeManagerConfiguration throws; the same home without it evaluates).
@@ -276,6 +283,8 @@ let
   noShareFiles =
     (hm.extendModules { modules = [ { programs.strata.sharePicker.enable = false; } ]; })
     .config.home-files;
+  # Hyprland's dialogs (#456) left to hyprland-guiutils.
+  noDialogsHm = hm.extendModules { modules = [ { programs.strata.dialogs.enable = false; } ]; };
   # strata's portal routing turned off: no strata-portals.conf, and
   # Hyprland's own XDG_CURRENT_DESKTOP.
   xdgAutostartFiles =
@@ -621,7 +630,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .notifications.sound.enable and .notifications.sound.whileLocked
     and .notifications.sound.whileSharing
     and .notifications.sound.normal == "message-new-instant"
-    and .notifications.sound.agent == null
+    and .notifications.sound.agent == "message-attention"
+    and .notifications.sound.longTurn == 30
+    and .notifications.sound.events.agentDone == {"enable": true, "name": "complete"}
+    and .notifications.sound.events.agentFailed.name == "dialog-error"
     and .notifications.sound.events.screenshot == {"enable": true, "name": "screen-capture"}
     and .notifications.sound.events.powerUnplug == {"enable": false, "name": "power-unplug"}
     and .notifications.sound.events.batteryCritical.name == "battery-caution"
@@ -666,6 +678,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       || { echo "dconf's sound theme-name is not the sound theme"; exit 1; }
     test ${pkgs.lib.boolToString soundInstalled} = true \
       || { echo "the sound theme package is not installed"; exit 1; }
+    grep -q -- '--group Sounds --key Enable --type bool false' ${pkgs.writeText "kde-on" kdeSoundsOn} \
+      || { echo "KDE apps' own sounds are not turned off"; cat ${pkgs.writeText "kde-on" kdeSoundsOn}; exit 1; }
+    grep -q -- '--group Sounds --key Enable --delete' ${pkgs.writeText "kde-off" kdeSoundsOff} \
+      && ! grep -q -- '--type bool false' ${pkgs.writeText "kde-off" kdeSoundsOff} \
+      || { echo "disableKdeSounds = false still turns KDE sounds off"; cat ${pkgs.writeText "kde-off" kdeSoundsOff}; exit 1; }
     test ${
       builtins.toJSON (hm.config.dconf.settings."org/gnome/desktop/sound".theme-name or null)
     } = freedesktop \
@@ -863,6 +880,23 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   ${luaOnly ''
     test ! -e ${noShareFiles}/.config/hypr/xdph.conf \
       || { echo "sharePicker.enable = false still writes xdph.conf"; exit 1; }
+  ''}
+
+  # Hyprland's dialogs (#456): the profile's hyprland-dialog runs `strata
+  # dialog`, falling back to guiutils' own. It is found first only because
+  # nixpkgs' Hyprland wrapper appends guiutils to PATH, so that is checked
+  # too.
+  stand=${hm.config.home.path}/bin/hyprland-dialog
+  grep -qE '^exec /nix/store/[^ ]*/bin/strata dialog --fallback /nix/store/[^ ]*-hyprland-guiutils-[^ ]*/bin/hyprland-dialog -- "\$@"$' "$stand" \
+    || { echo "the profile's hyprland-dialog does not run strata dialog:"; cat "$stand"; exit 1; }
+  if test -e ${noDialogsHm.config.home.path}/bin/hyprland-dialog; then
+    echo "dialogs.enable = false still puts hyprland-dialog in the profile"; exit 1
+  fi
+  ${luaOnly ''
+    if test -e ${hyprland}/bin/.Hyprland-wrapped; then
+      grep -aqF -- "--suffix 'PATH'" ${hyprland}/bin/Hyprland \
+        || { echo "Hyprland's wrapper no longer appends to PATH: the profile's hyprland-dialog may not come first"; exit 1; }
+    fi
   ''}
 
   # Portals (#286): strata's routing, read because the session's desktop is

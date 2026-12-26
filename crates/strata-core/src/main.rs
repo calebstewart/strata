@@ -38,6 +38,8 @@
 //!   lock.
 //! - `portal`: strata's xdg-desktop-portal backend, and the portal dialogs
 //!   the shell shows; its Inhibit holds logind inhibitors for apps.
+//! - `hyprdialog`: Hyprland's own dialogs (not responding, permissions),
+//!   shown on the portal card through a stand-in `hyprland-dialog`.
 //! - `polkit`: the polkit authentication agent, whose prompt the shell
 //!   shows.
 //! - `fdstore`: systemd's fd store, which keeps keep awake's and the apps'
@@ -55,6 +57,7 @@ mod config;
 mod desktop;
 mod fdstore;
 mod hypr;
+mod hyprdialog;
 mod logind;
 mod nightlight;
 mod notifications;
@@ -186,6 +189,12 @@ async fn run(config: Config) -> Result<(), String> {
     );
 
     let hypr = hypr::Hypr::new(hypr::Locator::Env, config.hyprland.dispatch_syntax);
+    // The system monitor's About view (#397), taken before `config` moves.
+    let about_sources = sysmon::AboutSources {
+        hypr: hypr.clone(),
+        terminal: config.terminal.command.first().cloned(),
+        config: config.about.clone(),
+    };
     let (hypr_tx, hypr_rx) = mpsc::channel(256);
     tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
@@ -335,6 +344,7 @@ async fn run(config: Config) -> Result<(), String> {
         }),
     );
     let share_hypr = hypr.clone();
+    let dialog_hypr = hypr.clone();
     // Capture in use (#288): read once the project service exists, below.
     let capture_program = config.capture.pw_dump.clone();
     let capture_terminals = vec![config.terminal.class.clone(), config.scratch.class.clone()];
@@ -431,6 +441,7 @@ async fn run(config: Config) -> Result<(), String> {
         notifications.clone(),
         focus,
     ));
+    tokio::spawn(attention::turns::run(agents.clone(), notifications.clone()));
     tokio::spawn(attention::requests::run(
         agents.clone(),
         hub.clone(),
@@ -616,7 +627,7 @@ async fn run(config: Config) -> Result<(), String> {
     calendar::rpc::register(&mut registry, calendar.clone());
     weather::rpc::register(&mut registry, weather);
     // The system monitor popup (#397): samples only while it watches.
-    sysmon::register(&mut registry, sysmon::Sysmon::new());
+    sysmon::register(&mut registry, sysmon::Sysmon::new(), about_sources);
     share::register(
         &mut registry,
         shares,
@@ -626,6 +637,8 @@ async fn run(config: Config) -> Result<(), String> {
         }),
     );
     portal::dialog::register(&mut registry, portal_dialogs.clone());
+    // Hyprland's dialogs, through the stand-in hyprland-dialog (#456).
+    hyprdialog::register(&mut registry, portal_dialogs.clone(), dialog_hypr);
     // Apps' open and save dialogs, in the palette (#299).
     let portal_files = portal::files::rpc::Files::new(
         portal_dialogs.clone(),

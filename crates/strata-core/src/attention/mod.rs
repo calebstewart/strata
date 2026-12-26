@@ -13,6 +13,8 @@
 //! - [`limits`]: an agent stopped by a usage limit, a limit window nearly
 //!   used up and the week's spend past a set amount get toasts; a limited
 //!   hosted agent's has Resume at reset.
+//! - [`turns`]: a hosted agent's long turn that ends (done, or failed)
+//!   while the user is not in its agent window plays a sound (#421).
 //! - [`screencast`]: while the screen is shared (a Hyprland screencast runs),
 //!   nothing toasts; notifications go to the history, unread.
 //! - [`battery`]: low and critical battery warnings from UPower, and the
@@ -29,6 +31,7 @@ pub mod limits;
 pub mod modes;
 pub mod requests;
 pub mod screencast;
+pub mod turns;
 
 use std::sync::Arc;
 
