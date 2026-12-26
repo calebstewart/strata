@@ -325,6 +325,23 @@ let
   osKeyringHm = noKeyringHm.extendModules {
     specialArgs.osConfig.services.gnome.gnome-keyring.enable = true;
   };
+  # lock.gnomeKeyring (#444) warns unless the system (osConfig) sets
+  # strata's NixOS option, which starts the secrets component: with no
+  # gnome-keyring, and with one that nothing starts the component of. Not
+  # standalone, where nothing is known of the system.
+  keyringWarns =
+    h:
+    pkgs.lib.any (pkgs.lib.hasInfix "programs.strata.gnomeKeyring.enable is not set") h.config.warnings;
+  keyringWarnings = {
+    standalone = keyringWarns hm;
+    without = keyringWarns (hm.extendModules { specialArgs.osConfig = { }; });
+    daemonOnly = keyringWarns (
+      hm.extendModules { specialArgs.osConfig.services.gnome.gnome-keyring.enable = true; }
+    );
+    withOption = keyringWarns (
+      hm.extendModules { specialArgs.osConfig.programs.strata.gnomeKeyring.enable = true; }
+    );
+  };
   # A light palette (Catppuccin Latte) and reduced motion: what the Settings
   # portal serves (#287), and the shell and lock screen standing still.
   lightFiles =
@@ -756,6 +773,19 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
         ""
       else
         ''echo "a stray portal backend does not warn, or a routed one does"; exit 1''
+    }
+    ${
+      if
+        keyringWarnings == {
+          standalone = false;
+          without = true;
+          daemonOnly = true;
+          withOption = false;
+        }
+      then
+        ""
+      else
+        ''echo "lock.gnomeKeyring warns wrongly about the system's keyring option: ${builtins.toJSON keyringWarnings}"; exit 1''
     }
     weatherCore=$(grep -o -- '--config /nix/store/[^ ]*' ${weatherFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
     ${pkgs.lib.getExe pkgs.jq} -e '
