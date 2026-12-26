@@ -871,13 +871,15 @@ With `scratch.backend` `"panel"` the scratch is a panel the shell draws, not a w
 
 ```json
 {"on": true, "until": 1797000000000, "minutes": 120, "locked": false, "inhibiting": true, "error": null,
- "holders": [{"id": "h4", "app": "Files", "appId": "org.gnome.Nautilus", "reason": "Copying 3 files",
-              "what": ["sleep"], "since": 1796999700000, "held": true}]}
+ "holders": [{"id": "h4", "source": "portal", "app": "Files", "appId": "org.gnome.Nautilus",
+              "reason": "Copying 3 files", "what": ["sleep"], "since": 1796999700000, "held": true},
+             {"id": "w:firefox", "source": "window", "app": "Firefox", "appId": "firefox",
+              "reason": null, "what": ["idle"], "since": 1796999900000, "held": true}]}
 ```
 
 `until` is when a timed keep awake runs out (unix ms), and `minutes` how long it was turned on for; both `null` until turned off (and while off). `inhibiting`: the idle inhibitor is held (on and unlocked). `error` is why logind last refused the inhibitor (on `awake.set`, which then leaves it off, or on an unlock, which leaves it on and tries again after 5 s, backing off to once a minute), until it is taken or no longer wanted; else `null`.
 
-`holders`: the apps holding logind inhibitors through the portal's Inhibit, oldest first. `what` is what each stops (`idle`, `sleep`, `shutdown`), `since` when it asked (unix ms), `app` its desktop entry's name (its id without one; "An app" with no id) and `held` whether its inhibitors are held now: an idle-only holder lets go while locked. `app`, `appId` and `reason` come from the app: show them as plain text.
+`holders`: the apps holding logind inhibitors through the portal's Inhibit (`"source": "portal"`), oldest first, then the windows holding idle off (`"source": "window"`, #433). `what` is what each stops (`idle`, `sleep`, `shutdown`), `since` when it asked (unix ms), `app` its desktop entry's name (its id without one; "An app" with no id) and `held` whether its inhibitors are held now: an idle-only holder lets go while locked. `app`, `appId` and `reason` come from the app: show them as plain text. A window holder is one per app, Hyprland's window class, among the windows whose `inhibitingIdle` is true: `id` is `w:<class>`, `appId` the class, `app` its desktop entry's name, `reason` `null`, `what` `["idle"]`, `since` when strata-core first saw it and `held` `true`. It is left out while a portal holder with the same app id or name (any case) holds the lock or suspend off. They are read with Hyprland's windows (window events, and every 15 s).
 
 **`power`**: the power profile, the battery's charge limit and power saver at low battery (#244, #412; `power.*`).
 

@@ -127,6 +127,11 @@ pub struct Client {
     /// one never focused.
     #[serde(default = "never_focused", rename = "focusHistoryID")]
     pub focus_history: i64,
+    /// The window holds idle off now: an idle inhibitor on a visible
+    /// surface, or an `idleinhibit` window rule that applies. False on a
+    /// Hyprland that does not report it.
+    #[serde(default, rename = "inhibitingIdle")]
+    pub inhibiting_idle: bool,
 }
 
 fn never_focused() -> i64 {
@@ -551,5 +556,17 @@ mod tests {
         assert_eq!(clients[0].workspace.key(), "2");
         assert_eq!(clients[0].pid, 33558);
         assert_eq!(clients[0].at, [60, 10]);
+        // Not in this trim: an older Hyprland, or none reported.
+        assert!(!clients[0].inhibiting_idle);
+    }
+
+    #[test]
+    fn reads_inhibiting_idle() {
+        let json = r#"[{
+            "address": "0x1", "class": "firefox", "pid": 7,
+            "workspace": {"id": 1, "name": "1"}, "inhibitingIdle": true
+        }]"#;
+        let clients: Vec<Client> = serde_json::from_str(json).unwrap();
+        assert!(clients[0].inhibiting_idle);
     }
 }

@@ -231,6 +231,7 @@ async fn a_request_holds_one_inhibitor_per_kind_named_for_the_app() {
         s.holders(),
         json!([{
             "id": "h1",
+            "source": "portal",
             "app": "org.gnome.Nautilus",
             "appId": "org.gnome.Nautilus",
             "reason": "Copying 3 files",

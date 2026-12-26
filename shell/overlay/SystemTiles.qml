@@ -656,9 +656,10 @@ Column {
             rows: Timers.listRows(timers, now.getTime(), clockText)
         })
 
-    // Apps holding the machine up through the portal (#290): the awake
-    // part's holders that hold now (an idle-only one lets go while locked)
-    // and stop the lock or suspend. One that only holds off logging out
+    // Apps holding the machine up through the portal (#290), and windows
+    // holding idle off (#433): the awake part's holders that hold now (a
+    // portal idle-only one lets go while locked) and stop the lock or
+    // suspend. One that only holds off logging out
     // keeps nothing awake; the palette names it when you log out.
     // (The same rule as shell/palette/ending.js's awakeHolders.)
     readonly property var awakeHolders: (awake?.holders ?? []).filter(h => h.held && (h.what ?? []).some(k => k === "idle" || k === "sleep"))
@@ -668,8 +669,12 @@ Column {
         return h.reason ? h.app + ": " + h.reason : h.app;
     }
 
-    // What a holder stops, in the words the list uses.
+    // What a holder stops, in the words the list uses. A window's
+    // inhibitor holds the screen on while it is shown; it is the window's to
+    // let go (hide or close it).
     function holderStops(h) {
+        if (h.source === "window")
+            return "screen on";
         const words = { idle: "lock", sleep: "suspend", shutdown: "log out" };
         return (h.what ?? []).map(k => words[k] ?? k).join(", ");
     }
@@ -746,7 +751,7 @@ Column {
                 const what = h.what ?? [];
                 rows.push({
                     key: "holder-" + h.id,
-                    glyph: what.includes("shutdown") ? "lock" : what.includes("sleep") ? "moon" : "sun",
+                    glyph: h.source === "window" ? "window" : what.includes("shutdown") ? "lock" : what.includes("sleep") ? "moon" : "sun",
                     name: holderText(h),
                     meta: holderStops(h) + " · " + holderFor(h.since),
                     inert: true
