@@ -621,7 +621,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .notifications.sound.enable and .notifications.sound.whileLocked
     and .notifications.sound.whileSharing
     and .notifications.sound.normal == "message-new-instant"
-    and .notifications.sound.agent == null
+    and .notifications.sound.agent == "message-attention"
+    and .notifications.sound.longTurn == 30
+    and .notifications.sound.events.agentDone == {"enable": true, "name": "complete"}
+    and .notifications.sound.events.agentFailed.name == "dialog-error"
     and .notifications.sound.events.screenshot == {"enable": true, "name": "screen-capture"}
     and .notifications.sound.events.powerUnplug == {"enable": false, "name": "power-unplug"}
     and .notifications.sound.events.batteryCritical.name == "battery-caution"

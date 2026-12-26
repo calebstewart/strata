@@ -274,7 +274,8 @@ programs.strata.notifications = {
 | `notifications.sound.package` | `null` | A package with the theme in `share/sounds`, such as `pkgs.kdePackages.ocean-sound-theme`. strata searches it before sound-theme-freedesktop, so the theme is found even when the systemd user manager's `XDG_DATA_DIRS` lacks your profile. It is also installed, for other apps to find |
 | `notifications.sound.normal` | `"message-new-instant"` | The theme's sound for normal notifications; `""` for none |
 | `notifications.sound.critical` | `"dialog-warning"` | For critical ones; `""` for none |
-| `notifications.sound.agent` | `null` | For an agent that needs you; `null` uses `normal`'s |
+| `notifications.sound.agent` | `"message-attention"` | For an agent that needs you (a permission, a question). Themes without it play `message` (freedesktop, Yaru); `null` uses `normal`'s |
+| `notifications.sound.longTurn` | `30` | How many seconds a hosted agent's turn must run before its end [sounds](usage.md#sounds) (`events.agentDone`, `events.agentFailed`). `0`: every turn |
 | `notifications.sound.volume` | `0.8` | The starting level of strata's sounds, 0 to 1, under the system volume. The overlay's Sounds slider and `Shift`+volume keys change it while running, and strata keeps that instead from then on |
 | `notifications.sound.selfSounding` | Discord (and Vesktop, Equibop, Legcord), Slack, Signal, Telegram, Element, Teams for Linux | Apps that play their own sounds: strata stays quiet for them unless one asks it for a sound. Named as for `mute`. Setting it replaces the list |
 | `notifications.sound.events.screenshot` | `{ enable = true; name = "screen-capture"; }` | The [feedback](usage.md#sounds) sound when a screenshot is taken |
@@ -283,12 +284,14 @@ programs.strata.notifications = {
 | `notifications.sound.events.batteryLow` | `{ enable = true; name = "battery-low"; }` | The low battery warning's sound. A theme without it plays `normal`'s; off, the warning makes no sound |
 | `notifications.sound.events.batteryCritical` | `{ enable = true; name = "battery-caution"; }` | The critical battery warning's, falling back to `critical`'s |
 | `notifications.sound.events.preview` | `{ enable = true; name = "audio-volume-change"; }` | Feedback at the new level, once, after the Sounds slider or keys stop changing it |
+| `notifications.sound.events.agentDone` | `{ enable = true; name = "complete"; }` | A hosted agent's turn of at least `longTurn` finished while you weren't in its agent window. In focus mode, only the focused project's agents |
+| `notifications.sound.events.agentFailed` | `{ enable = true; name = "dialog-error"; }` | The same for a turn that failed (an error, or the agent exited mid-turn). With freedesktop alone it is the same file as `critical`'s. A turn a usage limit ended toasts instead |
 
 ```nix
 programs.strata.notifications.sound = {
   theme = "ocean";
   package = pkgs.kdePackages.ocean-sound-theme;
-  agent = "complete";
+  agent = "bell";
   # Keep strata's list, and add one.
   selfSounding = options.programs.strata.notifications.sound.selfSounding.default ++ [ "zoom" ];
   events.powerUnplug.enable = false;

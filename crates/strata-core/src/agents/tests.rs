@@ -13120,3 +13120,94 @@ async fn a_card_outlives_a_restart_and_goes_with_its_agent() {
         .unwrap();
     assert_eq!(rows, 0);
 }
+
+/// Records the sounds asked for, by first name.
+#[derive(Default)]
+struct HeardTurns(std::sync::Mutex<Vec<String>>);
+
+impl crate::notifications::sound::Chime for HeardTurns {
+    fn chime(&self, request: crate::notifications::sound::Request) {
+        self.0
+            .lock()
+            .unwrap()
+            .extend(request.names.into_iter().take(1));
+    }
+}
+
+impl HeardTurns {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// #421: a hosted turn that ran long and ended is heard (done, or failed),
+/// a short one is not, and one a usage limit ended is left to its toast.
+#[tokio::test]
+async fn long_hosted_turns_are_heard_when_they_end() {
+    let f = Fixture::new();
+    let service = f.service();
+    let router =
+        crate::notifications::Notifications::new(Store::open_in_memory().unwrap(), f.hub.clone())
+            .unwrap();
+    let heard = Arc::new(HeardTurns::default());
+    router.set_chime(heard.clone());
+    let task = tokio::spawn(crate::attention::turns::run(
+        service.clone(),
+        router.clone(),
+    ));
+    settle().await;
+    let (host, _, _) = attach(&service, vec![]);
+    let (_dir, repo) = scratch_repo();
+    let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+    let id = spawned.agent.clone();
+    host.calls();
+    let started = service
+        .list()
+        .into_iter()
+        .find(|a| a.id == id)
+        .and_then(|a| a.live?.turn_started_at)
+        .expect("the turn's start");
+    let done = json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": "Done.", "terminal_reason": "completed"});
+    let failed = json!({"type": "result", "subtype": "error_during_execution",
+        "is_error": true, "errors": ["boom"]});
+    let limited = json!({"type": "result", "subtype": "success", "is_error": true,
+        "api_error_status": 429, "result": null});
+    // A turn of a minute that ends well: heard.
+    service
+        .host_message(&spawned.session, &done, started + 60_000)
+        .unwrap();
+    settle().await;
+    assert_eq!(heard.take(), ["complete"]);
+
+    // The next turn, short: not heard.
+    // A reply's text starts the next turn when it arrives.
+    let reply = json!({"type": "assistant", "content": [{"type": "text", "text": "On it."}]});
+    let prompt = |at: i64| {
+        service.host_message(&spawned.session, &reply, at).unwrap();
+    };
+    prompt(started + 100_000);
+    service
+        .host_message(&spawned.session, &failed, started + 105_000)
+        .unwrap();
+    settle().await;
+    assert!(heard.take().is_empty());
+
+    // A long one that fails: heard.
+    prompt(started + 200_000);
+    service
+        .host_message(&spawned.session, &failed, started + 300_000)
+        .unwrap();
+    settle().await;
+    assert_eq!(heard.take(), ["dialog-error"]);
+
+    // A long one a usage limit ends: left to the limit's toast.
+    prompt(started + 400_000);
+    service
+        .host_message(&spawned.session, &limited, started + 500_000)
+        .unwrap();
+    settle().await;
+    assert_eq!(state_of(&service, &id).0, "failed");
+    assert!(heard.take().is_empty());
+    task.abort();
+}

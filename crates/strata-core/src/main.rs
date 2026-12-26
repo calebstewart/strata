@@ -431,6 +431,7 @@ async fn run(config: Config) -> Result<(), String> {
         notifications.clone(),
         focus,
     ));
+    tokio::spawn(attention::turns::run(agents.clone(), notifications.clone()));
     tokio::spawn(attention::requests::run(
         agents.clone(),
         hub.clone(),
