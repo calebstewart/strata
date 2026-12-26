@@ -292,7 +292,7 @@ async fn a_chosen_window_is_answered_with_the_restore_flag() {
     let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
     let id = offer["id"].as_u64().unwrap();
     s.shown(id).unwrap();
-    s.choose(id, Some(Target::Window(13)), true).unwrap();
+    s.choose(id, Some(Target::Window(13)), true, false).unwrap();
     assert_eq!(
         picking.await.unwrap().unwrap().as_deref(),
         Some("[SELECTION]r/window:13")
@@ -309,7 +309,8 @@ async fn a_project_is_shared_as_its_workspace() {
     let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
     let id = offer["id"].as_u64().unwrap();
     s.shown(id).unwrap();
-    s.choose(id, Some(Target::Workspace(7)), false).unwrap();
+    s.choose(id, Some(Target::Workspace(7)), false, false)
+        .unwrap();
     assert_eq!(
         picking.await.unwrap().unwrap().as_deref(),
         Some("[SELECTION]/workspace-id:7")
@@ -350,7 +351,7 @@ async fn each_choice_says_what_is_shared_and_who_asked() {
         let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
         let id = offer["id"].as_u64().unwrap();
         s.shown(id).unwrap();
-        s.choose(id, Some(target), false).unwrap();
+        s.choose(id, Some(target), false, false).unwrap();
         picking.await.unwrap().unwrap();
         assert_eq!(
             *heard.lock().unwrap(),
@@ -384,11 +385,11 @@ async fn what_was_not_offered_is_refused() {
         Target::Screen("HDMI-A-1".into()),
         Target::Workspace(9),
     ] {
-        let err = s.choose(id, Some(target), false).unwrap_err();
+        let err = s.choose(id, Some(target), false, false).unwrap_err();
         assert_eq!(err.code, codes::INVALID_PARAMS);
     }
     // Still waiting: a refusal is no answer.
-    s.choose(id, Some(Target::Screen("DP-3".into())), false)
+    s.choose(id, Some(Target::Screen("DP-3".into())), false, false)
         .unwrap();
     assert_eq!(
         picking.await.unwrap().unwrap().as_deref(),
@@ -460,7 +461,7 @@ async fn a_region_is_drawn_after_the_palette_closes() {
     let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
     let id = offer["id"].as_u64().unwrap();
     s.shown(id).unwrap();
-    s.choose(id, None, true).unwrap();
+    s.choose(id, None, true, false).unwrap();
     // Drawing: no second answer.
     assert!(s.cancel(id).is_err());
     assert_eq!(
@@ -488,7 +489,7 @@ async fn a_cancelled_or_foreign_region_cancels_the_share() {
         let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
         let id = offer["id"].as_u64().unwrap();
         s.shown(id).unwrap();
-        s.choose(id, None, false).unwrap();
+        s.choose(id, None, false, false).unwrap();
         assert_eq!(picking.await.unwrap().unwrap(), None);
     }
 }
@@ -513,7 +514,7 @@ async fn a_recordings_pick_asks_what_to_record_and_tells_the_recorder() {
     let id = offer["id"].as_u64().unwrap();
     s.shown(id).unwrap();
     // "Don't ask again" is ignored for a recording.
-    s.choose(id, Some(Target::Window(13)), true).unwrap();
+    s.choose(id, Some(Target::Window(13)), true, false).unwrap();
     assert_eq!(
         picking.await.unwrap().unwrap().as_deref(),
         Some("[SELECTION]/window:13")
@@ -570,7 +571,7 @@ async fn a_recordings_region_is_drawn_and_told() {
     let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
     let id = offer["id"].as_u64().unwrap();
     s.shown(id).unwrap();
-    s.choose(id, None, true).unwrap();
+    s.choose(id, None, true, false).unwrap();
     assert_eq!(
         picking.await.unwrap().unwrap().as_deref(),
         Some("[SELECTION]/region:DP-3@1,2,30,40")
@@ -631,5 +632,118 @@ async fn no_shell_fails_the_recordings_pick_with_why() {
     assert_eq!(
         chosen.chosen.await.unwrap(),
         RecordingPick::Failed("the strata shell did not show the share picker".into())
+    );
+}
+
+// --- the Keys chip (#495) --------------------------------------------------
+
+/// Where the picker told the keys service to show them, and whether for a
+/// recording.
+type Shown = Arc<std::sync::Mutex<Vec<(Value, bool)>>>;
+
+fn keys_hook(s: &Shares, recording: bool, share: bool) -> Shown {
+    let shown = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let k = shown.clone();
+    s.on_keys(
+        Arc::new(move |place, rec| k.lock().unwrap().push((place, rec))),
+        recording,
+        share,
+    );
+    shown
+}
+
+#[tokio::test]
+async fn no_keys_service_offers_no_chip() {
+    let (s, mut events) = shares(None);
+    let (_gone_tx, gone) = oneshot::channel();
+    let (_picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+    assert_eq!(offer["keys"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_chip_starts_as_the_share_or_the_recording_says() {
+    let (s, mut events) = shares(None);
+    keys_hook(&s, true, false);
+    let (_gone_tx, gone) = oneshot::channel();
+    let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+    assert_eq!(offer["keys"], json!(false));
+    let id = offer["id"].as_u64().unwrap();
+    s.shown(id).unwrap();
+    s.cancel(id).unwrap();
+    picking.await.unwrap().unwrap();
+
+    let _expected = s.expect_recording();
+    let (_gone_tx, gone) = oneshot::channel();
+    let (_picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+    assert_eq!(offer["recording"], json!(true));
+    assert_eq!(offer["keys"], json!(true));
+}
+
+#[tokio::test]
+async fn a_pick_with_the_chip_shows_the_keys_where_it_shares() {
+    for (target, place) in [
+        (
+            Target::Screen("DP-3".into()),
+            Some(json!({"screen": "DP-3"})),
+        ),
+        (Target::Workspace(7), Some(json!({"project": 1}))),
+        // A window's capture has no pill in it.
+        (Target::Window(13), None),
+    ] {
+        let (s, mut events) = shares(None);
+        let shown = keys_hook(&s, true, false);
+        let (_gone_tx, gone) = oneshot::channel();
+        let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+        let id = offer["id"].as_u64().unwrap();
+        s.shown(id).unwrap();
+        s.choose(id, Some(target), false, true).unwrap();
+        picking.await.unwrap().unwrap();
+        let want: Vec<(Value, bool)> = place.into_iter().map(|p| (p, false)).collect();
+        assert_eq!(*shown.lock().unwrap(), want);
+    }
+}
+
+#[tokio::test]
+async fn a_pick_without_the_chip_shows_nothing() {
+    let (s, mut events) = shares(None);
+    let shown = keys_hook(&s, true, true);
+    let (_gone_tx, gone) = oneshot::channel();
+    let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+    let id = offer["id"].as_u64().unwrap();
+    s.shown(id).unwrap();
+    s.choose(id, Some(Target::Screen("DP-3".into())), false, false)
+        .unwrap();
+    picking.await.unwrap().unwrap();
+    assert!(shown.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recorded_region_shows_the_keys_in_the_region() {
+    let region = Target::Region {
+        output: "DP-3".into(),
+        x: 5,
+        y: 6,
+        width: 70,
+        height: 80,
+    };
+    let (s, mut events) = shares(Some(region));
+    let shown = keys_hook(&s, true, false);
+    let expected = s.expect_recording();
+    let (_gone_tx, gone) = oneshot::channel();
+    let (picking, offer) = start(&s, &mut events, request(), context(), gone).await;
+    let id = offer["id"].as_u64().unwrap();
+    s.shown(id).unwrap();
+    s.choose(id, None, false, true).unwrap();
+    picking.await.unwrap().unwrap();
+    assert!(matches!(
+        expected.chosen.await,
+        Ok(RecordingPick::Chosen(_))
+    ));
+    assert_eq!(
+        *shown.lock().unwrap(),
+        vec![(
+            json!({"screen": "DP-3", "x": 5, "y": 6, "width": 70, "height": 80}),
+            true
+        )]
     );
 }

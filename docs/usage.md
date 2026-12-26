@@ -513,6 +513,14 @@ Recording needs strata's share picker (`sharePicker.enable`, on by default): wit
 
 `strata record` starts a recording or stops the one running (`strata record start | stop` do one each), for a bind of your own: there is no default key. It does not ask for the sound: it records `recordings.audio`, or what `--audio none | mic | system | both` says.
 
+### The keys you press
+
+A recording can show which shortcuts made what it shows. The picker's footer has a **Keys** chip (`Tab`, `Ctrl+S`, or click it): on, each of strata's key bindings you press shows for two seconds in the bottom-left corner of what is recorded (in a region's own corner), as keycaps and the binding's name, "Alt + Shift + H  Move column left". Pressing the same one again counts up (×3) instead of adding a row, and at most three show, the older ones dimmed. It starts on for a recording ([`recordings.showKeys`](configuration.md#general)).
+
+Only bindings with Super, Alt or Ctrl show, from `programs.strata.binds`: never plain typing, nor the volume and media keys, and nothing on the lock screen. A shortcut inside an app (`Ctrl+C` in a terminal) is not one of strata's, so it does not show. Nor does a binding written straight into Hyprland's config, or any with the hyprlang config format. A window recording never shows them: a window's capture has nothing over the window in it.
+
+An app's share (a call) has the same chip, off unless [`sharePicker.showKeys`](configuration.md#sharing-the-screen) is set. A share the app was let do again without asking skips the picker, so it never shows them.
+
 **When an app takes a screenshot** through the portal (a screenshot button in Firefox, Flatpak apps, `Print` in a GNOME app), strata takes it the same way: an area picked with the pointer when the app asks you to choose (click a window for just that window, `Esc` to cancel, and the app is told you cancelled), or the focused monitor or window when it asks for one. The image goes to the app, not to a toast. Like any other shot, its file stays under `$XDG_RUNTIME_DIR` until you log out. An app that picks a colour still gets hyprpicker.
 
 ## Sharing the screen

@@ -203,14 +203,23 @@ let
         # gpu-screen-recorder through the ScreenCast portal, whose picker
         # is strata's share picker below.
         recordings = {
-          inherit (cfg.recordings) audio dir maxMinutes;
+          inherit (cfg.recordings)
+            audio
+            dir
+            maxMinutes
+            showKeys
+            ;
           # Only strata's share picker can ask what to record.
           enable = cfg.sharePicker.enable;
           recorder = lib.getExe pkgs.gpu-screen-recorder;
         };
         # The screen-share picker (crates/strata-core/src/share.rs): a
         # region to share is drawn with slurp.
-        share.slurp = lib.getExe pkgs.slurp;
+        share = {
+          slurp = lib.getExe pkgs.slurp;
+          # Where an app's pick starts its Keys chip (#495).
+          inherit (cfg.sharePicker) showKeys;
+        };
         # Capture in use (crates/strata-core/src/capture): PipeWire's graph
         # is followed with pw-dump --monitor.
         capture.pwDump = lib.getExe' pkgs.pipewire "pw-dump";

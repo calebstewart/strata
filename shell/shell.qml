@@ -124,6 +124,10 @@ ShellRoot {
         suppressed: overlay.shown
     }
 
+    // The keys just pressed (#495), while a recording or share asked for
+    // them: in a corner of what it captures.
+    KeysOsd {}
+
     // The notification centre (#105): a drawer, opened over IPC (Mod+N).
     Drawer {}
 

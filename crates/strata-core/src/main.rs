@@ -66,6 +66,7 @@ mod desktop;
 mod fdstore;
 mod hypr;
 mod hyprdialog;
+mod keys;
 mod logind;
 mod nightlight;
 mod notifications;
@@ -257,13 +258,18 @@ async fn run(config: Config) -> Result<(), String> {
     let battery = config.battery;
     // Hyprland's events pass the screencast watch on their way to the
     // project service: no toasts while the screen is shared.
-    let (signals_tx, signals_rx) = mpsc::channel(256);
+    let (cast_tx, cast_rx) = mpsc::channel(256);
     tokio::spawn(attention::screencast::run(
         hypr_rx,
-        signals_tx,
+        cast_tx,
         notifications.clone(),
         hypr.locator().clone(),
     ));
+    // Then the keys just pressed (#495), which follow the screencasts and
+    // strata's binds.
+    let keys = keys::Keys::new(hub.clone());
+    let (signals_tx, signals_rx) = mpsc::channel(256);
+    tokio::spawn(keys::run(cast_rx, signals_tx, keys.clone()));
     let palette = palette::Palette::new(
         store.clone(),
         config.terminal.clone(),
@@ -369,6 +375,17 @@ async fn run(config: Config) -> Result<(), String> {
             hypr: hypr.locator().clone(),
         }),
     );
+    // The picker's Keys chip (#495): a pick chosen with it shows the keys.
+    // A recording is offered only with strata's share picker, so its own
+    // default matters only then.
+    {
+        let keys = keys.clone();
+        shares.on_keys(
+            Arc::new(move |place, recording| keys.show(place, recording)),
+            config.recordings.show_keys,
+            config.share.show_keys,
+        );
+    }
     // Screen recordings (#434): gpu-screen-recorder through the portal,
     // whose picker is the share picker above; offered by the screenshot
     // toast once stopped.
@@ -815,6 +832,7 @@ async fn run(config: Config) -> Result<(), String> {
             focus_time.lock_sink(),
             remote_lock,
             calendar.lock_sink(),
+            keys.lock_sink(),
         ]
         .into_iter()
         .chain(clipboard_history.as_ref().map(|h| h.lock_sink()))

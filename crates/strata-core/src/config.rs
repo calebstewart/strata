@@ -504,6 +504,8 @@ pub struct RecordingsConfig {
     /// What a recording hears when `recording.start` does not say: the
     /// palette offers it first.
     pub audio: crate::recording::Audio,
+    /// Whether a recording's pick starts with the Keys chip on (#495).
+    pub show_keys: bool,
 }
 
 impl Default for RecordingsConfig {
@@ -514,6 +516,7 @@ impl Default for RecordingsConfig {
             recorder: "gpu-screen-recorder".into(),
             max_minutes: 30,
             audio: crate::recording::Audio::None,
+            show_keys: true,
         }
     }
 }
@@ -619,12 +622,15 @@ impl Default for SecretsConfig {
 pub struct ShareConfig {
     /// The slurp a region to share is drawn with.
     pub slurp: String,
+    /// Whether an app's pick starts with the Keys chip on (#495).
+    pub show_keys: bool,
 }
 
 impl Default for ShareConfig {
     fn default() -> Self {
         Self {
             slurp: "slurp".into(),
+            show_keys: false,
         }
     }
 }
@@ -987,8 +993,8 @@ mod tests {
                 "spend": {"weeklyAlertUsd": 50},
                 "battery": {"low": 25, "critical": 7, "criticalAction": "hibernate", "powerSaver": 15},
                 "screenshots": {"dir": "/home/u/Shots", "grimblast": "/bin/grimblast", "copy": "/bin/wl-copy", "open": "/bin/xdg-open"},
-                "recordings": {"enable": false, "dir": "~/Clips", "recorder": "/bin/gpu-screen-recorder", "maxMinutes": 10, "audio": "both"},
-                "share": {"slurp": "/bin/slurp"},
+                "recordings": {"enable": false, "dir": "~/Clips", "recorder": "/bin/gpu-screen-recorder", "maxMinutes": 10, "audio": "both", "showKeys": false},
+                "share": {"slurp": "/bin/slurp", "showKeys": true},
                 "capture": {"pwDump": "/bin/pw-dump"},
                 "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]},
                 "remote": {"enable": true},
@@ -1011,8 +1017,10 @@ mod tests {
                 recorder: "/bin/gpu-screen-recorder".into(),
                 max_minutes: 10,
                 audio: crate::recording::Audio::Both,
+                show_keys: false,
             }
         );
+        assert!(config.share.show_keys);
         assert_eq!(config.capture.pw_dump, "/bin/pw-dump");
         assert_eq!(config.screenshots.copy, "/bin/wl-copy");
         assert_eq!(config.clipboard_history.max_entries, 20);

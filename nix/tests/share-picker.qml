@@ -134,4 +134,16 @@ TestCase {
         compare(Share.rememberLabel("Chromium"), "Let Chromium share this again without asking");
         compare(Share.rememberLabel(""), "Let this app share this again without asking");
     }
+
+    function test_keys_chip() {
+        verify(!Share.keysOffered({}));
+        verify(!Share.keysOffered({ keys: null }));
+        verify(Share.keysOffered({ keys: false }));
+        compare(Share.keysLabel(true), "Keys shown");
+        compare(Share.keysLabel(false), "Keys hidden");
+        compare(Share.footerKeys(true, true), "Tab keys  -  Enter record  -  Esc cancel");
+        compare(Share.footerKeys(true, false), "Enter record  -  Esc cancel");
+        compare(Share.footerKeys(false, true), "Tab toggle  -  Ctrl+S keys  -  Enter share  -  Esc cancel");
+        compare(Share.footerKeys(false, false), "Tab toggle  -  Enter share  -  Esc cancel");
+    }
 }

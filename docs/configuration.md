@@ -32,6 +32,7 @@ programs.strata = {
 | `screenshots.dir` | `~/Pictures/Screenshots` | Where a [screenshot](usage.md#screenshots)'s Save puts it; made if missing, never overwriting a file |
 | `recordings.dir` | `~/Videos/Recordings` | Where a [screen recording](usage.md#screen-recordings)'s Save puts it; made if missing, never overwriting a file |
 | `recordings.audio` | `"none"` | The sound a [screen recording](usage.md#screen-recordings) offers first: `"none"`, `"mic"`, `"system"` or `"both"` (one track); `strata record` uses it unless given `--audio` |
+| `recordings.showKeys` | `true` | A [screen recording](usage.md#the-keys-you-press)'s pick starts with its Keys chip on: strata's binds pressed show in a corner of the video. Lua config only |
 | `recordings.maxMinutes` | `30` | The longest a [screen recording](usage.md#screen-recordings) runs before it is stopped and offered |
 
 ## Look
@@ -511,6 +512,7 @@ Options under `programs.strata.sharePicker`; see [sharing the screen](usage.md#s
 | Option | Default | |
 |---|---|---|
 | `enable` | `true` | Pick what to share in strata's palette. Off: no `xdph.conf` is written, and xdph's own picker comes back |
+| `showKeys` | `false` | An app's share pick starts with its [Keys chip](usage.md#the-keys-you-press) on |
 | `rememberByDefault` | `false` | "Let the app share this again without asking" starts on (xdph's `screencopy:allow_token_by_default`) |
 | `extraConfig` | `""` | More xdph settings, in its syntax, after strata's; a value set here wins. Put them here rather than writing `xdph.conf` yourself, which would collide |
 
