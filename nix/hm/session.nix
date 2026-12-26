@@ -17,6 +17,13 @@
 # the `strata-session` of strata's NixOS module (nix/nixos-module.nix) execs
 # it. In ~/.config, not the profile's bin: where the profile is depends on
 # how home-manager is installed, and a greetd autologin has no PATH for it.
+# Literally ~/.config, whatever xdg.configHome is: the system's script runs
+# before the session's environment is there, so it cannot ask where that is.
+#
+# Started locked, the lock screen has to come up: it is a unit of
+# strata.target, which home-manager's Hyprland systemd integration starts
+# through graphical-session.target. Without either the session would stay
+# locked with nothing to unlock it, so that fails evaluation.
 {
   lib,
   config,
@@ -34,6 +41,10 @@ let
       "${lib.getExe' hyprland.package "start-hyprland"} --path ${lib.getExe' hyprland.package "Hyprland"}"
     else
       "start-hyprland";
+  # start-hyprland came with Hyprland 0.55. A warning, as for the config
+  # format (hm/hyprland.nix): the command is of no use with an older one,
+  # but the rest of strata may be.
+  noWatchdog = hyprland.package != null && lib.versionOlder (lib.getVersion hyprland.package) "0.55";
   locked = lib.optionalString cfg.session.startLocked " --locked-cmd ${cfg.lock.command}";
 in
 {
@@ -56,11 +67,30 @@ in
             locked with nothing to unlock it.
           '';
         }
+        {
+          assertion =
+            cfg.session.startLocked -> (cfg.systemd.autostart && hyprland.enable && hyprland.systemd.enable);
+          message = ''
+            programs.strata.session.startLocked needs the lock screen to
+            start with the session: programs.strata.systemd.autostart, and
+            home-manager's Hyprland with its systemd integration
+            (wayland.windowManager.hyprland.enable and .systemd.enable).
+            Without them Hyprland would start locked and the lock screen
+            would never come up.
+          '';
+        }
       ];
     })
 
     (lib.mkIf (cfg.enable && cfg.hyprland.enable) {
-      xdg.configFile."strata/session".source = cfg.session.command;
+      warnings = lib.optional noWatchdog ''
+        programs.strata: programs.strata.session.command (and
+        ~/.config/strata/session, which the `strata` login session runs)
+        needs start-hyprland, which Hyprland ${lib.getVersion hyprland.package} does not have: it
+        came with Hyprland 0.55.
+      '';
+
+      home.file.".config/strata/session".source = cfg.session.command;
     })
   ];
 }

@@ -813,7 +813,9 @@ in
           drawn and strata's lock screen takes the lock over. Meant for an
           autologin, where nothing has asked for the password yet. Behind a
           display manager it asks for the password a second time. Needs
-          {option}`programs.strata.lock.enable`.
+          {option}`programs.strata.lock.enable`, and what starts the lock
+          screen at login: {option}`programs.strata.systemd.autostart` and
+          home-manager's Hyprland systemd integration.
         '';
       };
 

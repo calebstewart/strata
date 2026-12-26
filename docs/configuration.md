@@ -251,7 +251,7 @@ How the session starts. See [logging in](usage.md#logging-in).
 
 | Option | Default | |
 |---|---|---|
-| `session.startLocked` | `false` | Start the session locked, with strata's lock screen (Hyprland's `--locked-cmd`). For an autologin; behind a display manager it asks for the password a second time. Needs `lock.enable` |
+| `session.startLocked` | `false` | Start the session locked, with strata's lock screen (Hyprland's `--locked-cmd`). For an autologin; behind a display manager it asks for the password a second time. Needs `lock.enable`, `systemd.autostart` and home-manager's Hyprland systemd integration, which start the lock screen |
 | `session.command` | (read-only) | Starts the session: `start-hyprland` (Hyprland 0.55 or later) with `--path` naming home-manager's Hyprland, or the `start-hyprland` on `PATH` when `wayland.windowManager.hyprland.package` is `null`. Also linked at `~/.config/strata/session` |
 
 The login entry is the system's. Import strata's NixOS module into the system configuration:

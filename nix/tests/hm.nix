@@ -391,6 +391,27 @@ let
     programs.strata.session.startLocked = true;
     programs.strata.lock.enable = false;
   };
+  # Nor without what starts the lock screen at login.
+  startLockedWithoutAutostart = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    programs.strata.systemd.autostart = false;
+  };
+  startLockedWithoutSystemd = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    wayland.windowManager.hyprland.systemd.enable = false;
+  };
+  startLockedEvaluates = evaluatesWith { programs.strata.session.startLocked = true; };
+  # start-hyprland came with Hyprland 0.55: an older package is warned about.
+  oldHyprland = pkgs.emptyDirectory // {
+    version = "0.54.0";
+    override = _: oldHyprland;
+  };
+  oldHyprlandWarns = pkgs.lib.any (pkgs.lib.hasInfix "needs start-hyprland") (
+    (hm.extendModules {
+      modules = [ { wayland.windowManager.hyprland.package = pkgs.lib.mkForce oldHyprland; } ];
+    }).config.warnings
+  );
+  hasWatchdogWarning = pkgs.lib.any (pkgs.lib.hasInfix "needs start-hyprland") hm.config.warnings;
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
   isLua = configType == "lua";
   # What the config format cannot change is checked in hm-lua alone: each
@@ -1280,6 +1301,15 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       || { echo "without a Hyprland package, session.command names one"; cat ${nullPackageSessionCommand}; exit 1; }
     ${pkgs.lib.optionalString startLockedWithoutLock ''
       echo "session.startLocked evaluates with the lock off"; exit 1
+    ''}
+    ${pkgs.lib.optionalString (startLockedWithoutAutostart || startLockedWithoutSystemd) ''
+      echo "session.startLocked evaluates with nothing to start the lock screen"; exit 1
+    ''}
+    ${pkgs.lib.optionalString (!startLockedEvaluates) ''
+      echo "session.startLocked alone does not evaluate"; exit 1
+    ''}
+    ${pkgs.lib.optionalString (!oldHyprlandWarns || hasWatchdogWarning) ''
+      echo "the start-hyprland warning: old Hyprland ${toString oldHyprlandWarns}, this one ${toString hasWatchdogWarning}"; exit 1
     ''}
   ''}
 

@@ -55,16 +55,14 @@ pkgs.runCommand "strata-nixos-module" { } ''
     || { echo "strata.desktop lacks DesktopNames"; cat "$entry"; exit 1; }
 
   # With the user's command in place, the session execs it with its
-  # arguments, under XDG_CONFIG_HOME or ~/.config.
+  # arguments: ~/.config, where home-manager links it, whatever
+  # XDG_CONFIG_HOME the display manager has.
   export HOME=$PWD/home
-  mkdir -p "$HOME/.config/strata" "$PWD/xdg/strata"
+  mkdir -p "$HOME/.config/strata"
   printf '#!/bin/sh\necho "home $*"\n' >"$HOME/.config/strata/session"
-  printf '#!/bin/sh\necho "xdg $*"\n' >"$PWD/xdg/strata/session"
-  chmod +x "$HOME/.config/strata/session" "$PWD/xdg/strata/session"
-  test "$(${sessionCommand} a b)" = "home a b" \
+  chmod +x "$HOME/.config/strata/session"
+  test "$(XDG_CONFIG_HOME=$PWD/xdg ${sessionCommand} a b)" = "home a b" \
     || { echo "session.command does not exec ~/.config/strata/session"; exit 1; }
-  test "$(XDG_CONFIG_HOME=$PWD/xdg ${sessionCommand} c)" = "xdg c" \
-    || { echo "session.command ignores XDG_CONFIG_HOME"; exit 1; }
 
   # Without it, the login fails: no fallback to an unlocked compositor.
   rm "$HOME/.config/strata/session"

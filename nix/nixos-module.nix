@@ -26,7 +26,9 @@
 # autologin. What starts the session is the user's: home-manager's
 # programs.strata.session.command, a store path of their generation, which
 # the home-manager module links at ~/.config/strata/session. The entry runs
-# `strata-session`, which execs that link. Without it the login fails,
+# `strata-session`, which execs that link (literally ~/.config: a display
+# manager's XDG_CONFIG_HOME need not be the one home-manager wrote to).
+# Without it the login fails,
 # rather than starting a plain Hyprland: under an autologin meant to start
 # locked, that would be an open desktop. nixpkgs' own Hyprland entry stays
 # as the way in. programs.hyprland brings what the session needs of the
@@ -42,7 +44,7 @@ let
   cfg = config.programs.strata;
 
   strataSession = pkgs.writeShellScript "strata-session" ''
-    session="''${XDG_CONFIG_HOME:-$HOME/.config}/strata/session"
+    session="$HOME/.config/strata/session"
     if [ -x "$session" ]; then
       exec "$session" "$@"
     fi
