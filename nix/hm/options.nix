@@ -979,6 +979,24 @@ in
         '';
       };
 
+      audio = lib.mkOption {
+        type = lib.types.enum [
+          "none"
+          "mic"
+          "system"
+          "both"
+        ];
+        default = "none";
+        example = "mic";
+        description = ''
+          The sound a recording offers first: none, the microphone (the
+          default input), the system's sound (the default output), or both
+          mixed into one track. "Record the screen…" asks each time, on this
+          one; `strata record` uses it unless given `--audio`. A muted mic
+          records silence.
+        '';
+      };
+
       maxMinutes = lib.mkOption {
         type = lib.types.ints.positive;
         default = 30;

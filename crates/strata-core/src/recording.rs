@@ -31,7 +31,14 @@
 //! [`SHARE_END_WAIT`]); otherwise it would go straight to the history.
 //!
 //! The file lives in `$XDG_RUNTIME_DIR/strata/recordings` (mode 0700),
-//! which goes at logout, as the screenshots' does. Video only: no audio.
+//! which goes at logout, as the screenshots' does.
+//!
+//! Sound (#494): none, the microphone, the system's output, or both mixed
+//! into one track ([`Audio`]). It is given to gpu-screen-recorder when it
+//! starts, before the picker, so `recording.start` takes it (the palette
+//! asks first), else `recordings.audio`. A muted mic records silence: an
+//! unmute during the recording is heard. The mic's read shows in the
+//! capture segment, named "strata" (crate::capture).
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -71,10 +78,48 @@ pub const PICK_WAIT: Duration = Duration::from_secs(20);
 const NO_PICK: &str = "The share picker never asked what to record: xdph may be running its own. \
 Is programs.strata.sharePicker.enable on? xdph reads it at login.";
 
+/// What a recording hears (#494).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Audio {
+    /// Video only.
+    #[default]
+    None,
+    /// The default input.
+    Mic,
+    /// What plays through the default output.
+    System,
+    /// Both, mixed into one track: most players play only an mp4's first.
+    Both,
+}
+
+impl Audio {
+    pub fn name(self) -> &'static str {
+        match self {
+            Audio::None => "none",
+            Audio::Mic => "mic",
+            Audio::System => "system",
+            Audio::Both => "both",
+        }
+    }
+
+    /// gpu-screen-recorder's arguments for it.
+    pub fn args(self) -> &'static [&'static str] {
+        match self {
+            Audio::None => &[],
+            Audio::Mic => &["-a", "default_input"],
+            Audio::System => &["-a", "default_output"],
+            // `|` merges the sources into one track.
+            Audio::Both => &["-a", "default_output|default_input"],
+        }
+    }
+}
+
 /// The recorder, behind a trait so tests need no compositor.
 pub trait Tools: Send + Sync {
-    /// Starts recording to `path`. Errors are said for the user.
-    fn start(&self, path: &Path) -> Result<Box<dyn Running>, String>;
+    /// Starts recording `audio` with the video to `path`. Errors are said
+    /// for the user.
+    fn start(&self, path: &Path, audio: Audio) -> Result<Box<dyn Running>, String>;
     /// The bytes free on `dir`'s filesystem, if they can be told.
     fn free(&self, dir: &Path) -> Option<u64>;
 }
@@ -153,6 +198,8 @@ enum Phase {
 pub struct Recorder {
     temp: PathBuf,
     max: Duration,
+    /// `recordings.audio`: when `recording.start` does not say.
+    audio: Audio,
     hub: Arc<StateHub>,
     router: Arc<Notifications>,
     tools: Arc<dyn Tools>,
@@ -166,12 +213,17 @@ pub struct Recorder {
 struct State {
     phase: Phase,
     stop: Option<mpsc::UnboundedSender<Why>>,
+    /// What the running recording hears; idle, `recordings.audio` (what
+    /// the palette offers first).
+    audio: Audio,
 }
 
 impl Recorder {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         temp: PathBuf,
         max: Duration,
+        audio: Audio,
         hub: Arc<StateHub>,
         router: Arc<Notifications>,
         tools: Arc<dyn Tools>,
@@ -181,6 +233,7 @@ impl Recorder {
         let this = Arc::new(Self {
             temp,
             max,
+            audio,
             hub,
             router,
             tools,
@@ -190,6 +243,7 @@ impl Recorder {
             state: Mutex::new(State {
                 phase: Phase::Idle,
                 stop: None,
+                audio,
             }),
         });
         this.set_phase(Phase::Idle);
@@ -211,8 +265,9 @@ impl Recorder {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The `recording` part: `{"state", "started", "target"}`.
-    fn publish(&self, phase: &Phase) {
+    /// The `recording` part: `{"state", "started", "target", "audio"}`.
+    /// `audio` is the recording's, or idle, `recordings.audio`.
+    fn publish(&self, phase: &Phase, audio: Audio) {
         let (state, started, target) = match phase {
             Phase::Idle => ("idle", None, Value::Null),
             Phase::Picking => ("picking", None, Value::Null),
@@ -221,7 +276,7 @@ impl Recorder {
         };
         self.hub.set(
             "recording",
-            json!({"state": state, "started": started, "target": target}),
+            json!({"state": state, "started": started, "target": target, "audio": audio.name()}),
         );
     }
 
@@ -229,7 +284,7 @@ impl Recorder {
     /// the end of the last recording cannot be published over.
     fn set_phase(&self, phase: Phase) {
         let mut state = self.state();
-        self.publish(&phase);
+        self.publish(&phase, state.audio);
         state.phase = phase;
     }
 
@@ -239,9 +294,10 @@ impl Recorder {
         }
     }
 
-    /// `recording.start`: starts the recorder, whose picker follows. Returns
-    /// at once.
-    pub fn start(self: &Arc<Self>) -> Result<(), RpcError> {
+    /// `recording.start`: starts the recorder, hearing `audio` (else
+    /// `recordings.audio`), whose picker follows. Returns at once.
+    pub fn start(self: &Arc<Self>, audio: Option<Audio>) -> Result<(), RpcError> {
+        let audio = audio.unwrap_or(self.audio);
         let (tx, rx) = mpsc::unbounded_channel();
         {
             let mut state = self.state();
@@ -250,15 +306,17 @@ impl Recorder {
             }
             state.phase = Phase::Picking;
             state.stop = Some(tx);
-            self.publish(&Phase::Picking);
+            state.audio = audio;
+            self.publish(&Phase::Picking, audio);
         }
         let this = self.clone();
         tokio::spawn(async move {
-            this.session(rx).await;
+            this.session(rx, audio).await;
             let mut state = this.state();
             state.phase = Phase::Idle;
             state.stop = None;
-            this.publish(&Phase::Idle);
+            state.audio = this.audio;
+            this.publish(&Phase::Idle, state.audio);
         });
         Ok(())
     }
@@ -282,10 +340,10 @@ impl Recorder {
     }
 
     /// `recording.toggle`: starts one, or stops the one running.
-    pub fn toggle(self: &Arc<Self>) -> Result<Value, RpcError> {
+    pub fn toggle(self: &Arc<Self>, audio: Option<Audio>) -> Result<Value, RpcError> {
         let idle = self.state().phase == Phase::Idle;
         if idle {
-            self.start()?;
+            self.start(audio)?;
             Ok(json!({"recording": true}))
         } else {
             self.stop()?;
@@ -293,7 +351,7 @@ impl Recorder {
         }
     }
 
-    async fn session(&self, mut stop: mpsc::UnboundedReceiver<Why>) {
+    async fn session(&self, mut stop: mpsc::UnboundedReceiver<Why>, audio: Audio) {
         let project = self.router.current_project();
         let path = match screenshot::prepare_temp(&self.temp).and_then(|()| {
             screenshot::free_name(&self.temp, Media::Recording, &screenshot::stamp())
@@ -322,7 +380,7 @@ their toasts (Save moves them out), or log out.",
             mut started,
             mut chosen,
         } = self.picks.expect();
-        let mut running = match self.tools.start(&path) {
+        let mut running = match self.tools.start(&path, audio) {
             Ok(running) => running,
             Err(err) => {
                 self.picks.cancel();
@@ -536,7 +594,7 @@ struct Gsr {
 }
 
 impl Tools for Programs {
-    fn start(&self, path: &Path) -> Result<Box<dyn Running>, String> {
+    fn start(&self, path: &Path, audio: Audio) -> Result<Box<dyn Running>, String> {
         let mut cmd = tokio::process::Command::new(&self.recorder);
         cmd.args([
             "-w",
@@ -553,8 +611,9 @@ impl Tools for Programs {
             // No VA-API or NVENC: H.264 on the CPU, slower.
             "-fallback-cpu-encoding",
             "yes",
-            "-o",
         ])
+        .args(audio.args())
+        .arg("-o")
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -653,12 +712,20 @@ impl Running for Gsr {
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
+/// `recording.start` and `recording.toggle`: `{"audio"?}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartParams {
+    #[serde(default)]
+    audio: Option<Audio>,
+}
+
 pub fn register(registry: &mut Registry, service: Arc<Recorder>) {
     let s = service.clone();
-    registry.register("recording.start", move |_: NoParams| {
+    registry.register("recording.start", move |p: StartParams| {
         let s = s.clone();
         async move {
-            s.start()?;
+            s.start(p.audio)?;
             Ok::<Value, RpcError>(json!({}))
         }
     });
@@ -670,9 +737,9 @@ pub fn register(registry: &mut Registry, service: Arc<Recorder>) {
             Ok::<Value, RpcError>(json!({}))
         }
     });
-    registry.register("recording.toggle", move |_: NoParams| {
+    registry.register("recording.toggle", move |p: StartParams| {
         let s = service.clone();
-        async move { s.toggle() }
+        async move { s.toggle(p.audio) }
     });
 }
 

@@ -910,6 +910,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and (.recordings.recorder | endswith("/bin/gpu-screen-recorder"))
     and .recordings.dir == "/home/strata/Videos/Recordings"
     and .recordings.maxMinutes == 30
+    and .recordings.audio == "none"
     and .recordings.enable == true
     and (.capture.pwDump | endswith("/bin/pw-dump"))
     and .polkit == {"enable": true, "maxFailures": 3}

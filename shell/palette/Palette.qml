@@ -262,6 +262,8 @@ PanelWindow {
     property bool listingKeys: false
     // The focus duration list ("for…"): { project, name } while it is up.
     property var focusFor: null
+    // The sound to record (#494), from "Record the screen…": up until Esc.
+    property bool recordSound: false
     // What a project opens with (#365, firstopen.js): { project, name,
     // ticked, hidden } while it is up. `project` is the id, `ticked` the
     // openers ticked with Tab, `hidden` lists hidden apps too (Ctrl+H).
@@ -542,12 +544,12 @@ PanelWindow {
     readonly property string timerIds: (StrataState.parts.timers ?? []).map(t => t.id).join(",")
 
     onTimerIdsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu)
             refresh(false);
     }
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu)
             refresh(false);
     }
 
@@ -829,6 +831,7 @@ PanelWindow {
         endSecretState();
         endTrayMenuState();
         focusFor = null;
+        recordSound = false;
         opensFor = null;
         muteWait = null;
         muteTimeout.stop();
@@ -1295,6 +1298,10 @@ PanelWindow {
             refreshFocus(resetSelection);
             return;
         }
+        if (recordSound && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi) {
+            refreshRecordSound(resetSelection);
+            return;
+        }
         const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : listingPermissions ? permissionEntries() : listingDevices ? deviceEntries() : listingWifi ? wifiEntries() : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
@@ -1479,6 +1486,10 @@ PanelWindow {
             StrataState.call("window.moveToMonitor", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.focusFor) {
             showFocusDurations(entry.focusFor);
+        } else if (entry.recordSound) {
+            // Counted as the row's use, as a start was before the step.
+            StrataState.call("palette.record", { kind: entry.kind, key: entry.key });
+            showRecordSound();
         } else if (entry.opensFor) {
             showOpeners(entry.opensFor);
         } else if (entry.focusCall) {
@@ -1741,7 +1752,7 @@ PanelWindow {
     // A menu, from "<app> menu…" (`from` "palette") or the overlay's chips
     // (`from` "overlay"). `target` is { id, name, stop }: TrayMenus.show's.
     function showTrayMenu(target, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
             close();
         trayMenu = {
             id: target.id ?? "",
@@ -1896,7 +1907,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -2008,13 +2019,14 @@ PanelWindow {
     // "Pair a Bluetooth device…" (`from` "palette": Esc goes back to the
     // search) or `palette bluetooth` (`from` "bind": Esc closes).
     function showDevices(from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingWifi || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
             close();
         listingDevices = true;
         devicesFrom = from;
         pairErrors = {};
         if (open) {
             focusFor = null;
+            recordSound = false;
             opensFor = null;
             query = "";
             input.text = "";
@@ -2112,13 +2124,14 @@ PanelWindow {
     // closes). `target` is WifiJoin.show's: { ssid } goes straight to that
     // network's join, { other } to a hidden one's name.
     function showWifi(from, target) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
             close();
         listingWifi = true;
         wifiFrom = from;
         wifiErrors = {};
         if (open) {
             focusFor = null;
+            recordSound = false;
             opensFor = null;
             query = "";
             input.text = "";
@@ -2460,6 +2473,7 @@ PanelWindow {
     // "Permissions…": the list replaces the search until Esc.
     function showPermissions() {
         focusFor = null;
+        recordSound = false;
         opensFor = null;
         listingPermissions = true;
         grants = [];
@@ -2555,6 +2569,7 @@ PanelWindow {
     // "Open design…": the list replaces the search until Esc.
     function showDesigns() {
         focusFor = null;
+        recordSound = false;
         opensFor = null;
         listingDesigns = true;
         designs = [];
@@ -2641,7 +2656,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || focusFor || recordSound || opensFor || trayMenu))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -2793,7 +2808,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || searchingHistory || focusFor || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
             close();
         clipping = true;
         clipsFrom = from;
@@ -2887,6 +2902,7 @@ PanelWindow {
         endSecretState();
         endTrayMenuState();
         focusFor = null;
+        recordSound = false;
         opensFor = null;
         // Over the clipboard history: the pick replaces it, keys and all.
         clipping = false;
@@ -3044,6 +3060,44 @@ PanelWindow {
         results = Entries.focusDurations(focusFor, query, Date.now(), clockText);
         const kept = resetSelection || !selected ? -1 : results.findIndex(r => r.entry.key === selected);
         current = Math.max(kept, 0);
+    }
+
+    // --- the sound to record (#494) -----------------------------------------
+
+    // "Record the screen…": the sound replaces the search until Esc. It is
+    // given to the recorder as it starts, before the share picker asks
+    // what to record, so it is asked first.
+    function showRecordSound() {
+        recordSound = true;
+        query = "";
+        input.text = "";
+        status = "";
+        confirming = -1;
+        refresh(true);
+        input.forceActiveFocus();
+    }
+
+    // Esc: back to the search.
+    function endRecordSound() {
+        recordSound = false;
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
+    // Not ranked: the four in order, filtered by typed text, on
+    // `recordings.audio` at first (entries.js).
+    function refreshRecordSound(resetSelection) {
+        rankSeq++;
+        rankPending = false;
+        activateWhenRanked = false;
+        resetOnRank = false;
+        confirming = -1;
+        const part = StrataState.parts.recording ?? null;
+        const selected = !resetSelection && results[current] ? results[current].entry.key : "record-sound:" + Entries.recordSoundDefault(part);
+        results = Entries.recordSounds(part, query);
+        current = Math.max(results.findIndex(r => r.entry.key === selected), 0);
     }
 
     // --- what a project opens with (#365) ---------------------------------
@@ -3972,9 +4026,9 @@ PanelWindow {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: (!!root.secretFor || root.wifiNaming || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && input.text === ""
+                        visible: (!!root.secretFor || root.wifiNaming || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.secretFor ? Wifi.placeholder(root.secretFor.request, root.secretFor.step) : root.wifiNaming ? "Network name" : root.listingWifi ? "Search networks nearby…" : root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.sending ? (root.sending.recording ? "Send recording to…" : "Send screenshot to…") : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.recording ? "Choose what to record…" : root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.secretFor ? Wifi.placeholder(root.secretFor.request, root.secretFor.step) : root.wifiNaming ? "Network name" : root.listingWifi ? "Search networks nearby…" : root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.recordSound ? "Record with which sound…" : root.sending ? (root.sending.recording ? "Send recording to…" : "Send screenshot to…") : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.recording ? "Choose what to record…" : root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -4073,6 +4127,8 @@ PanelWindow {
                                 root.endWifi();
                             else if (root.focusFor)
                                 root.endFocusDurations();
+                            else if (root.recordSound)
+                                root.endRecordSound();
                             else if (root.opensFor)
                                 root.endOpeners();
                             else if (root.searchingHistory)
@@ -4513,7 +4569,7 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.filing ? (root.fileError !== "" ? root.fileError : root.fileListing === null || root.rankPending ? "" : root.query === "" ? "Nothing here" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
+                visible: root.status !== "" || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs

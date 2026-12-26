@@ -31,6 +31,7 @@ programs.strata = {
 | `hyprland.enable` | Hyprland's `enable` | Write strata's gaps, borders, layout, colours and binds into home-manager's Hyprland config |
 | `screenshots.dir` | `~/Pictures/Screenshots` | Where a [screenshot](usage.md#screenshots)'s Save puts it; made if missing, never overwriting a file |
 | `recordings.dir` | `~/Videos/Recordings` | Where a [screen recording](usage.md#screen-recordings)'s Save puts it; made if missing, never overwriting a file |
+| `recordings.audio` | `"none"` | The sound a [screen recording](usage.md#screen-recordings) offers first: `"none"`, `"mic"`, `"system"` or `"both"` (one track); `strata record` uses it unless given `--audio` |
 | `recordings.maxMinutes` | `30` | The longest a [screen recording](usage.md#screen-recordings) runs before it is stopped and offered |
 
 ## Look

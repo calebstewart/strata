@@ -203,7 +203,7 @@ let
         # gpu-screen-recorder through the ScreenCast portal, whose picker
         # is strata's share picker below.
         recordings = {
-          inherit (cfg.recordings) dir maxMinutes;
+          inherit (cfg.recordings) audio dir maxMinutes;
           # Only strata's share picker can ask what to record.
           enable = cfg.sharePicker.enable;
           recorder = lib.getExe pkgs.gpu-screen-recorder;

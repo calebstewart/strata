@@ -270,10 +270,12 @@ TestCase {
     function test_recording_starts_cancels_and_stops() {
         compare(Entries.recording(null, 0), []);
         compare(Entries.recording({ state: "stopping" }, 0), []);
-        let list = Entries.recording({ state: "idle", started: null }, 0);
+        let list = Entries.recording({ state: "idle", started: null, audio: "none" }, 0);
         compare(list.length, 1);
         compare(list[0].label, "Record the screen…");
-        compare(list[0].powerCall, { method: "recording.start", params: {} });
+        // The sound step comes first (#494).
+        compare(list[0].recordSound, true);
+        compare(list[0].powerCall, undefined);
         list = Entries.recording({ state: "picking", started: null }, 0);
         compare(list[0].label, "Cancel the recording");
         compare(list[0].powerCall.method, "recording.stop");
@@ -283,6 +285,24 @@ TestCase {
         compare(list[0].powerCall, { method: "recording.stop", params: {} });
         // One key every way, as the toggles have.
         compare(list[0].key, "toggle:recording");
+        list = Entries.recording({ state: "recording", started: 1000, audio: "both" }, 1000 + 62 * 1000);
+        compare(list[0].hint, "recording · 1:02 · mic and system sound");
+    }
+
+    // The sound to record (#494): the four, the setting marked default,
+    // each starting the recording with it.
+    function test_record_sounds_offer_the_four_and_mark_the_default() {
+        let rows = Entries.recordSounds({ state: "idle", audio: "mic" }, "");
+        compare(rows.map(r => r.entry.label), ["No sound", "Microphone", "System sound", "Microphone and system sound"]);
+        compare(rows[1].entry.hint, "default · your default input");
+        compare(rows[0].entry.hint, "video only");
+        compare(rows[3].entry.powerCall, { method: "recording.start", params: { audio: "both" } });
+        compare(Entries.recordSoundDefault({ state: "idle", audio: "mic" }), "mic");
+        // No part, or an audio it does not know: none.
+        compare(Entries.recordSoundDefault(null), "none");
+        compare(Entries.recordSoundDefault({ audio: "loud" }), "none");
+        rows = Entries.recordSounds(null, "micro");
+        compare(rows.map(r => r.entry.label), ["Microphone", "Microphone and system sound"]);
     }
 
     function test_elapsed_reads_as_a_clock() {
