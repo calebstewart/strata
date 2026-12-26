@@ -378,6 +378,19 @@ let
     && hm.config.fonts.fontconfig.enable;
   hasEscapeWarning = pkgs.lib.any (pkgs.lib.hasInfix "Esc-to-close needs the Lua") hm.config.warnings;
   lockCommand = hm.config.programs.strata.lock.command;
+  # The session's start command (#445), as it is and started locked. With
+  # the lock off, starting locked fails evaluation.
+  sessionCommand = hm.config.programs.strata.session.command;
+  lockedSessionCommand =
+    (hm.extendModules { modules = [ { programs.strata.session.startLocked = true; } ]; })
+    .config.programs.strata.session.command;
+  nullPackageSessionCommand =
+    (hm.extendModules { modules = [ { wayland.windowManager.hyprland.package = null; } ]; })
+    .config.programs.strata.session.command;
+  startLockedWithoutLock = evaluatesWith {
+    programs.strata.session.startLocked = true;
+    programs.strata.lock.enable = false;
+  };
   focusCommand = "${pkgs.lib.getExe' hm.config.programs.strata.package "strata"} notifications focus";
   isLua = configType == "lua";
   # What the config format cannot change is checked in hm-lua alone: each
@@ -1250,6 +1263,25 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "lock.command does not run strata-lockd lock"; exit 1; }
   grep -qF -- "--config $lock" ${lockCommand} \
     || { echo "lock.command locks a different config"; exit 1; }
+
+  # The session's start command (#445): Hyprland through its watchdog, with
+  # the home's own compositor as --path, and linked where the system's
+  # session entry looks for it.
+  test -x ${sessionCommand} || { echo "session.command is not executable"; exit 1; }
+  test -x ${hyprland}/bin/start-hyprland || { echo "Hyprland has no start-hyprland"; exit 1; }
+  grep -qxF -- 'exec ${hyprland}/bin/start-hyprland --path ${hyprland}/bin/Hyprland -- "$@"' ${sessionCommand} \
+    || { echo "session.command does not run start-hyprland --path"; cat ${sessionCommand}; exit 1; }
+  test "$(readlink -f ${files}/.config/strata/session)" = ${sessionCommand} \
+    || { echo "~/.config/strata/session is not session.command"; exit 1; }
+  ${luaOnly ''
+    grep -qxF -- 'exec ${hyprland}/bin/start-hyprland --path ${hyprland}/bin/Hyprland -- --locked-cmd ${lockCommand} "$@"' ${lockedSessionCommand} \
+      || { echo "startLocked does not pass lock.command as --locked-cmd"; cat ${lockedSessionCommand}; exit 1; }
+    grep -qxF -- 'exec start-hyprland -- "$@"' ${nullPackageSessionCommand} \
+      || { echo "without a Hyprland package, session.command names one"; cat ${nullPackageSessionCommand}; exit 1; }
+    ${pkgs.lib.optionalString startLockedWithoutLock ''
+      echo "session.startLocked evaluates with the lock off"; exit 1
+    ''}
+  ''}
 
   # The palette bind toggles the instance strata-shell.service runs:
   # quickshell finds an instance by its config path, so any other path would

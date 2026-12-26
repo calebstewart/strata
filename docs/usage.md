@@ -6,7 +6,7 @@ How to use strata day to day. Agents have their own guide in [agents.md](agents.
 
 ## First run
 
-After a home-manager switch, log in to Hyprland. `strata.target` starts with the graphical session and runs four services: `strata-core` (the daemon), the shell, the lock screen and, with Claude Code enabled, the agent host.
+After a home-manager switch, [log in](#logging-in) to Hyprland. `strata.target` starts with the graphical session and runs four services: `strata-core` (the daemon), the shell, the lock screen and, with Claude Code enabled, the agent host.
 
 ```sh
 strata ping                 # is strata-core up?
@@ -16,6 +16,40 @@ strata project open ~/src/app   # create the project and switch to it
 Press `Mod+Enter` for a terminal in the project, and hold `Super` to see the overlay.
 
 If something is missing, look in the logs. `journalctl --user -u strata-core` covers the daemon and `-u strata-shell` covers the UI. On Hyprland 0.57 or newer, set `wayland.windowManager.hyprland.configType = "lua"`. Without it the module warns that Hyprland ignores the config it writes.
+
+## Logging in
+
+strata is a Hyprland session, and any way of starting Hyprland starts it. strata also builds the start command itself, `programs.strata.session.command`, linked at `~/.config/strata/session`. It runs Hyprland through `start-hyprland` (Hyprland 0.55 or later), which restarts a crashed compositor in safe mode, and it names the Hyprland your home-manager configuration was written for. From a TTY, run `~/.config/strata/session`.
+
+**A display manager (NixOS).** Import strata's NixOS module and turn the session on:
+
+```nix
+imports = [ strata.nixosModules.default ];
+programs.strata.session.enable = true;
+services.displayManager.defaultSession = "strata";  # optional
+```
+
+The display manager's list gains a `strata` entry, next to nixpkgs' `Hyprland`. It runs your `~/.config/strata/session`. A user without that file (strata not enabled in their home-manager) is sent back to the greeter, with the reason in the journal; the `Hyprland` entry still works for them.
+
+- **Which Hyprland runs.** The one in your home-manager configuration, not `programs.hyprland.package`. Keep the two on the same nixpkgs, or set `wayland.windowManager.hyprland.package = null` to run the system's.
+- **UWSM** is not supported: the `strata` entry starts Hyprland through `start-hyprland`, with or without `programs.hyprland.withUWSM`.
+
+**Autologin, started locked.** Set `programs.strata.session.startLocked = true` in home-manager. Hyprland then starts locked and strata's lock screen takes the lock over, so the first thing you see is the lock screen, and an autologin never shows an open desktop. With greetd, in the system configuration (the command is the NixOS module's, which runs your `~/.config/strata/session`):
+
+```nix
+imports = [ strata.nixosModules.default ];
+services.greetd = {
+  enable = true;
+  settings.initial_session = {
+    command = config.programs.strata.session.command;
+    user = "you";
+  };
+};
+```
+
+Without `startLocked`, that autologin lands on the desktop with no password asked. Behind a display manager leave it off, or you type the password twice.
+
+A setup that starts `~/.wayland-session` can link the command there: `home.file.".wayland-session".source = config.programs.strata.session.command;`.
 
 ## Keys
 
