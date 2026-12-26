@@ -344,7 +344,7 @@ strata notifications end-sharing
 
 ### Sounds
 
-A notification that toasts plays a sound from your freedesktop sound theme: `message-new-instant` for normal ones, `message-attention` for an agent that needs you (`message` in themes without it), `dialog-warning` for critical ones. If no theme is installed, strata uses sound-theme-freedesktop. The [options](configuration.md#sounds) choose the theme and the sounds.
+A notification that toasts plays a sound from your freedesktop sound themes: `message-new-instant` for normal ones, `message-attention` for an agent that needs you (`message` in themes without it), `dialog-warning` for critical ones. The themes are Ocean, then Yaru for what Ocean lacks, then sound-theme-freedesktop; the module brings all three. Other apps that play theme sounds (GTK 3 and KDE apps) follow the same order. The [options](configuration.md#sounds) choose the [themes](configuration.md#the-sound-theme) and the sounds.
 
 Sounds follow the toasts. No toast means no sound: focus mode, an app's rule, low urgency, while sharing your screen, and an update to a notification whose toast is still up (a download's progress) are all silent. The lock screen is the exception: a notification that would have toasted still makes its sound there, since the sound says only that something arrived. With the lid shut and no external display, nothing plays.
 
