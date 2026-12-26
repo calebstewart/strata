@@ -299,7 +299,7 @@ strata notifications end-sharing
 
 ### Sounds
 
-A notification that toasts plays a sound from your freedesktop sound theme: `message-new-instant` for normal ones and agents, `dialog-warning` for critical ones. If no theme is installed, strata uses sound-theme-freedesktop. The [options](configuration.md#sounds) choose the theme and the sounds.
+A notification that toasts plays a sound from your freedesktop sound theme: `message-new-instant` for normal ones, `message-attention` for an agent that needs you (`message` in themes without it), `dialog-warning` for critical ones. If no theme is installed, strata uses sound-theme-freedesktop. The [options](configuration.md#sounds) choose the theme and the sounds.
 
 Sounds follow the toasts. No toast means no sound: focus mode, an app's rule, low urgency, while sharing your screen, and an update to a notification whose toast is still up (a download's progress) are all silent. The lock screen is the exception: a notification that would have toasted still makes its sound there, since the sound says only that something arrived. With the lid shut and no external display, nothing plays.
 
@@ -321,6 +321,8 @@ Bursts play once: one sound at a time, at most one every 1.5 seconds. A critical
 The battery warnings have sounds of their own, `battery-low` and `battery-caution`. A theme without them plays the normal or critical sound instead.
 
 **Feedback** sounds answer something you just did: `screen-capture` when a screenshot is taken, and `power-plug` and `power-unplug` when you plug in or unplug (but not when strata starts, or for a cable changed while the machine slept). Focus mode doesn't silence them, since you caused them. The lock, sharing your screen, the lid and the [options](configuration.md#sounds) do, as for notifications. Feedback never interrupts a notification's sound; it's dropped instead of waiting. It keeps a gap of its own, so two screenshots in a row both sound, and it doesn't hold off a notification's sound that follows. Each one can be switched off or given another theme sound under `sound.events`.
+
+**Agent turns** have sounds of their own, with no notification: `complete` when a hosted agent's turn finishes and `dialog-error` when it fails (an error, or the agent exited mid-turn). Only for a turn that ran at least 30 seconds ([`longTurn`](configuration.md#sounds)), and only while you're elsewhere: not in that project's agent window. Behind the lock you're always elsewhere. In focus mode only the focused project's agents sound. A turn you interrupted, one that ends in a question or a permission (that request toasts, with the agent sound), and one a usage limit ended (that toasts) play none. Agents in terminals don't have these sounds.
 
 ## Clipboard history
 
