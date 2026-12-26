@@ -4864,7 +4864,7 @@ PanelWindow {
                 Text {
                     anchors.left: rememberBox.right
                     anchors.leftMargin: Theme.spaceS
-                    anchors.right: keysChip.visible ? keysChip.left : shareKeys.left
+                    anchors.right: keysChip.visible ? keysChip.left : keyHints.left
                     anchors.rightMargin: Theme.spaceM
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
@@ -4887,7 +4887,7 @@ PanelWindow {
                     // Over the footer's own MouseArea: a click on the chip
                     // flips it, not "don't ask again".
                     z: 1
-                    x: rememberBox.visible ? shareKeys.x - Theme.spaceM - width : Theme.spaceL + Theme.spaceXs
+                    x: rememberBox.visible ? keyHints.x - Theme.spaceM - width : Theme.spaceL + Theme.spaceXs
                     anchors.verticalCenter: parent.verticalCenter
                     width: keysText.implicitWidth + 2 * Theme.spaceM
                     height: keysText.implicitHeight + Theme.spaceXs * 2
@@ -4912,8 +4912,10 @@ PanelWindow {
                     }
                 }
 
+                // The keys, at the right. Not `shareKeys`: an id would
+                // shadow root's property of that name in its functions.
                 Text {
-                    id: shareKeys
+                    id: keyHints
 
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.spaceL + Theme.spaceXs
