@@ -27,6 +27,10 @@
 // only while the palette is open; all but focus mode work without
 // strata-core.
 //
+// `timer 10m tea` and `alarm 7:30 [label]` (#436, timers.js) put a row
+// first saying what Enter does (`timer.start`); strata-core keeps and
+// rings them. Each running one has a "Cancel" entry (`timer.cancel`).
+//
 // A screenshot toast's Send to… opens it as a picker (the `screenshot.pick`
 // event): hosted agents grouped by project, filtered here as you type, with
 // the session the focused project's agent window shows preselected. Enter
@@ -171,6 +175,7 @@ import "../tray/tray.js" as Tray
 import "../portal/shortcuts.js" as Shortcuts
 import "../notifications/centre.js" as Centre
 import "../nightlight.js" as NightLight
+import "../timers.js" as Timers
 
 PanelWindow {
     id: root
@@ -470,6 +475,15 @@ PanelWindow {
     // keeping the selection. By label: `toggleState` is new on every change
     // of the state parts, which is far more often than a toggle's.
     readonly property string toggleLabels: Entries.toggles(toggleState).map(e => e.label).join("\n")
+
+    // The running timers (#436): one that rang or was cancelled elsewhere
+    // loses its "Cancel" row while the list is up.
+    readonly property string timerIds: (StrataState.parts.timers ?? []).map(t => t.id).join(",")
+
+    onTimerIdsChanged: {
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
+            refresh(false);
+    }
 
     onToggleLabelsChanged: {
         if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !clipping && !searchingHistory && !focusFor && !opensFor && !trayMenu)
@@ -1057,6 +1071,10 @@ PanelWindow {
         // is there to change them.
         for (const e of Entries.power(StrataState.connected ? (StrataState.parts.power ?? null) : null))
             out.push(e);
+        // Running timers and alarms (#436), each to cancel.
+        if (StrataState.connected)
+            for (const e of Timers.running(StrataState.parts.timers ?? [], Date.now(), clockText))
+                out.push(e);
         // Night light (nightLight.set, #252).
         const night = StrataState.connected ? (StrataState.parts.nightLight ?? null) : null;
         for (const e of Entries.nightLight(night, NightLight.afterToggle(night, Date.now(), Theme)))
@@ -1216,6 +1234,10 @@ PanelWindow {
         const path = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices ? "" : pathQuery();
         if (path)
             head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
+        // `timer 10m tea`, `alarm 7:30` (#436): what Enter does, first.
+        if (StrataState.connected && !clipping && !listingDesigns && !listingKeys && !listingPermissions)
+            for (const e of Timers.head(query, Date.now(), clockText))
+                head.push({ entry: e, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
         // Every clip can be listed (strata-core keeps 100 by default).
@@ -1386,6 +1408,11 @@ PanelWindow {
             runToggle(entry);
         } else if (entry.awake) {
             StrataState.call("awake.set", entry.awake, err => err ? fail(err.message) : done(entry));
+        } else if (entry.timerCall) {
+            // Not recorded: a timer's row is the query itself.
+            StrataState.call(entry.timerCall.method, Timers.callParams(entry.timerCall, Date.now()), err => err ? fail(err.message) : close());
+        } else if (entry.timerHint) {
+            fail(entry.timerHint);
         } else if (entry.powerCall) {
             StrataState.call(entry.powerCall.method, entry.powerCall.params, err => err ? fail(err.message) : done(entry));
         } else if (entry.reopen) {

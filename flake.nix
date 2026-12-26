@@ -286,6 +286,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Timers and alarms (#436): what the palette reads from `timer
+          # 10m tea` and `alarm 7:30`, and the tile's countdown, offscreen.
+          timers = import ./nix/tests/timers.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The agenda under the overlay's clock (#261): which rows fit,
           # past events dropped, "+N more" and the status line, offscreen.
           agenda = import ./nix/tests/agenda.nix {

@@ -229,6 +229,7 @@ The status line is the 3px line along the top of each monitor:
 - **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
 - **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect. Its last row, "Pair a new device…", opens [pairing](#pairing-a-bluetooth-device) in the palette.
 - **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle"). When an app is keeping the machine up instead (a copy, a video), the tile is outlined and reads **Held**, naming the app and why ("by Files: copying 3 files"); its list shows each one under **Held by**, with what it stops. The button still turns your own keep awake on; the apps let go when they are done.
+- **Timers.** Shown only while a [timer or alarm](#timers-and-alarms) runs: the soonest one counts down ("9:41", or "1 h 42 min"), with its label and when it rings. Click it to list them all; a click on one cancels it.
 - **Power mode.** Shown with power-profiles-daemon. The value is the profile in use (Power saver, Balanced, Performance), and the tile is tinted while it is not Balanced. The button turns Power saver on, and off again to the profile you had before. Click the rest of the tile to pick a profile. It says when Performance is slowed ("degraded · lap detected") or an app is holding a profile ("held by Steam"). On battery at 20% (`battery.powerSaver`), strata turns Power saver on by itself and shows a pill ("Power saver on · battery at 20%"); the tile then says "battery low · was balanced". Plugging in, or the charge climbing back 5 points, puts the profile back with another pill ("Balanced · plugged in"). A profile you pick in between is kept until you next plug in or unplug.
 - **Charge limit.** Shown when the battery supports a limit (UPower 1.90 or later), such as on a Framework laptop. The battery stops charging at the limit (80% unless you [set another](configuration.md#power)), which is easier on it. The button charges to 100% once, for a trip: the limit comes back on by itself when you next unplug. Pressing it again cancels that, and with the limit off it turns the limit on. The tile's list has the limit, one full charge, and no limit. UPower remembers your choice across reboots.
 - **VPN.** Not shown unless you [add it](configuration.md#overlay) (`vpn`), and then only when NetworkManager has a saved VPN or WireGuard connection. The value is the connection that is up, with its kind (OpenVPN, WireGuard) or "+1 more". The button brings up the connection you used last, and takes down every one that is up. Click the rest of the tile to list them all and connect or disconnect one. Only saved connections are listed, and strata never asks for a password: one that needs a password nobody gives fails with "needs a password" in its row. Add and edit connections with `nmcli` or your desktop's network settings.
@@ -313,6 +314,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 
 - projects, windows, desktop apps and system actions;
 - keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on (with the apps holding it up, if any);
+- timers and alarms: type `timer 10m tea` or `alarm 7:30` ([below](#timers-and-alarms)), and "Cancel timer: …" for each one running;
 - night light: "Turn night light on" or "Turn night light off", saying when the schedule takes over again ("back on tomorrow at 16:32"), while hyprsunset runs;
 - power: each power profile you are not on ("Power saver", "Balanced", "Performance"), and the charge limit's actions that apply now: "Charge to 100% once", "Turn off charge limit", "Limit charge to 80%", or "Keep the charge limit" while a full charge is pending. These need strata-core;
 - agent sessions: "Go to …" for every agent, its state beside it, those waiting for you first. A hosted agent opens its project and its tab in the agent window; an agent in a terminal opens its project;
@@ -352,6 +354,17 @@ strata answers only pairings started here: a device that tries to pair with this
 A session's text is indexed at the end of every turn and when you close it, so what was just said is found. Sessions from before strata kept this are indexed when strata-core starts. For each session strata keeps the first 64 KiB of the conversation and the newest 192 KiB; a longer one loses its middle. All sessions together are kept under 32 MiB: past that, the sessions active longest ago drop out, though their title and brief are still found.
 
 There is no key for it by default. To add one, bind `palette conversations` over Quickshell IPC (as the `clipboard` bind runs `palette clipboard`) in `programs.strata.binds`. A second press closes it.
+
+### Timers and alarms
+
+Type in the palette:
+
+- `timer 10m tea`: a timer, with an optional label. A duration is minutes alone (`45`) or numbers with `h`, `m` and `s` (`1h30m`, `90s`), a week at most.
+- `alarm 7:30 wake up`: an alarm, the next time the clock reads that (today, or tomorrow if it has passed). `07:30`, `19:30`, `7:30pm`, `7 pm` and `7am` all work.
+
+The first row says what `Enter` does ("Start a 10 min timer: tea · rings at 14:32"). strata-core keeps them, so they ring with the shell down, after a restart and after a reboot. While one runs, the overlay's [Timers tile](#status-line-and-overlay) counts down, and typing `timer` or `alarm` lists "Cancel timer: …" for each.
+
+When one rings you get a critical notification: a toast that stays until you dismiss it, and the alarm sound, through [focus mode](#notifications) as any critical notification. **Snooze 5 min** sets it again. While the screen is locked the sound plays and the notification waits for you, unread; while the screen is shared it goes to the history. A timer that came due while the machine slept rings when it wakes, and one due while strata-core was not running rings when it starts, each saying how late ("Late by 12 min: the machine was asleep"). An alarm does not wake a sleeping machine.
 
 ## Notifications
 

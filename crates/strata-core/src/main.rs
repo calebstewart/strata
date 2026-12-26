@@ -22,6 +22,8 @@
 //!   notifications to the comms space, counts for the lock screen.
 //! - `logind`: the session's lock state and logind inhibitors.
 //! - `awake`: keep awake, an idle inhibitor held on request.
+//! - `timers`: timers and alarms set from the palette, rung through the
+//!   attention router.
 //! - `calendar`: the agenda under the overlay's clock, from calendar feeds
 //!   read by their secret iCal address (kept in the login keyring).
 //! - `nightlight`: night light, hyprsunset's tint on a schedule or by hand.
@@ -79,6 +81,7 @@ mod sysmon;
 #[cfg(test)]
 mod test_support;
 mod tiles;
+mod timers;
 mod tray;
 mod vpn;
 mod weather;
@@ -202,6 +205,8 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(hypr::events::run(hypr.locator().clone(), hypr_tx));
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
+    // Timers and alarms (#436): published now, rung once the socket is ours.
+    let timers = timers::Timers::new(hub.clone(), notifications.clone(), store.clone())?;
     notifications.set_config_rules(
         &config.notifications.mute,
         &config.notifications.no_toasts,
@@ -629,6 +634,7 @@ async fn run(config: Config) -> Result<(), String> {
         screenshot::register(&mut registry, screenshots);
     }
     awake::rpc::register(&mut registry, awake.clone());
+    timers::rpc::register(&mut registry, timers.clone());
     portal::inhibit::rpc::register(&mut registry, inhibits.clone());
     power::rpc::register(&mut registry, power);
     // The polkit authentication agent (#359).
@@ -699,6 +705,16 @@ async fn run(config: Config) -> Result<(), String> {
     // takes no inhibitor.
     awake.recover(awake_fd).await;
 
+    // Only once the socket is ours, so a second strata-core about to fail
+    // rings nothing. Those due while it was down ring first, once the
+    // router has the lock state (`timers.lock_sink()` below); logind's
+    // PrepareForSleep (both ways) makes it look again on waking.
+    {
+        let woke = timers.clone();
+        tokio::spawn(logind::watch_sleep(move || woke.wake()));
+        tokio::spawn(timers.clone().run());
+    }
+
     // Only once the socket is ours: starting empties the images' directory,
     // which a second strata-core about to fail must leave to the first.
     let clipboard_history = clipboard_setup.start();
@@ -711,6 +727,8 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(logind::watch(
         vec![
             logind::notifications(notifications.clone()),
+            // After the router's: the timers' first ring waits for it.
+            timers.lock_sink(),
             awake.lock_sink(),
             inhibits.lock_sink(),
             focus_time.lock_sink(),

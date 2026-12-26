@@ -338,6 +338,13 @@ Log out, Reboot and Power off in the palette ask apps first, through the portal'
 
 While keep awake is on and the session is unlocked, strata-core holds a logind `idle` block inhibitor (`systemd-inhibit --list` shows `strata`, "Keep awake"), which hypridle honours. While the session is locked (logind's `LockedHint`) it holds none: hypridle turns the screens off as usual, and its suspend listener's `condition_cmd` (`strata awake check`, which exits 1 while keep awake is on or an app holds a `sleep` inhibitor) keeps the machine up. Locking never turns keep awake off. A timed keep awake runs out by the wall clock, checked at least once a minute, so a suspend (a lid close) does not stretch it. `awake.get` answers from the last published state and never waits on logind. It survives a restart of strata-core: the inhibitor through systemd's fd store, the switch through `$XDG_RUNTIME_DIR/strata/awake.json`; a timer that ran out meanwhile comes back off. Logging out or stopping strata-core ends it.
 
+### Timers
+
+- **`timer.start`**: params `{"seconds": 600, "label": "tea"}` (a timer) or `{"at": 1798356600000}` (an alarm, unix ms), one of `seconds` (1 to 604800) and `at` (in the future, at most a week away); `label` is optional (trimmed, control characters dropped, at most 80 characters, blank is none). Returns the timer as listed in the [`timers` part](#parts). At most 50 run at once.
+- **`timer.cancel`**: params `{"id": 3}`. Returns `{}`; `-32001` for an id not running.
+
+A timer rings when the wall clock reaches `until`, checked at least once a minute and at once when logind says the machine woke, as one critical notification (app `Timers`, the `alarm-clock-elapsed` sound) with the actions `snooze` (the same timer again, for 5 minutes, `snoozed: true`) and `dismiss`. It then leaves the part. Timers are kept in the database, so they survive a restart and a reboot; one due while strata-core was not running rings when it starts, once logind has said whether the session is locked (5 s at most). A notification the router cannot write is tried again after 5 s; the timer stays until it is out. More than a minute late, the body says how late and why.
+
 ### Power
 
 - **`power.setProfile`**: params `{"profile": "power-saver"}`, one of the `power` part's `available`. Sets power-profiles-daemon's `ActiveProfile`. Returns the [`power` part](#parts), showing the new profile until the daemon confirms it. Fails with `-32602` for a profile the machine does not offer, and `-32603` without the daemon or when it refuses.
@@ -849,6 +856,15 @@ With `scratch.backend` `"panel"` the scratch is a panel the shell draws, not a w
 `session` is a session of strata's tmux server (`scratch.tmux`): `shared` for the shared scratch, else `p-` and the project's workspace with every byte but letters, digits and `-` written `_xx` in hex. strata-core makes the session, in a scope of its own, before it publishes this. There is no `address` and no `box`. A client drawing it calls `scratch.hide` when the session ends.
 
 `project` is `null` for the shared one. `box` is the window's position and size in Hyprland's layout coordinates; the shell cuts it out of its click-outside layer. Hyprland sends no event when a floating window is dragged or resized, so while a scratch is shown strata-core re-reads the windows every second.
+
+**`timers`**: running timers and alarms (`timer.start`), soonest first.
+
+```json
+[{"id": 3, "kind": "timer", "label": "tea", "seconds": 600, "until": 1798296720000, "started": 1798296120000, "snoozed": false},
+ {"id": 4, "kind": "alarm", "label": null, "seconds": null, "until": 1798356600000, "started": 1798296130000, "snoozed": false}]
+```
+
+`kind` is `"timer"` (for `seconds` from `started`) or `"alarm"` (at a time; `seconds` is `null`). `until` and `started` are unix ms. `snoozed`: set again by a rung one's Snooze.
 
 **`awake`**: keep awake (`awake.set`).
 
