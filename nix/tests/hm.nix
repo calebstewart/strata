@@ -156,23 +156,38 @@ let
         }
       ];
     }).config.home-files;
-  # A sound theme package (#418): searched by strata-core before the
-  # fallback, installed for other apps, and its theme named to GTK (with
-  # gtk.enable, which writes settings.ini) and dconf.
-  soundTheme = pkgs.kdePackages.ocean-sound-theme;
+  # The sound themes (#419): a generated theme that inherits the list, in
+  # one directory with the packages' themes. strata-core searches it by
+  # path, the profile has it for other apps, and GTK (with gtk.enable,
+  # which writes settings.ini), dconf and kdeglobals name it. Here with
+  # another order, and with the deprecated `theme` and `package`.
+  soundThemes = hm.config.programs.strata.notifications.sound.generated.dir;
   soundHm =
     (hm.extendModules {
       modules = [
         {
           programs.strata.notifications.sound = {
+            themes = [
+              "freedesktop"
+              "Yaru"
+              "ocean"
+            ];
+            packages = [ pkgs.yaru-theme ];
             theme = "ocean";
-            package = soundTheme;
+            package = pkgs.kdePackages.ocean-sound-theme;
           };
           gtk.enable = true;
         }
       ];
     }).config;
+  soundHmThemes = soundHm.programs.strata.notifications.sound.generated.dir;
   soundDconf = soundHm.dconf.settings."org/gnome/desktop/sound".theme-name or null;
+  soundWarnings = builtins.filter (pkgs.lib.hasInfix "notifications.sound.") soundHm.warnings;
+  kdeThemeOn = hm.config.home.activation.strataKdeSoundTheme.data;
+  kdeThemeOff =
+    (hm.extendModules {
+      modules = [ { programs.strata.notifications.sound.kdeTheme = false; } ];
+    }).config.home.activation.strataKdeSoundTheme.data;
   # KDE apps' own sounds (#423): turned off in kdeglobals by default; with
   # the option off, only strata's own value is taken back.
   kdeSoundsOn = hm.config.home.activation.strataKdeSounds.data;
@@ -180,7 +195,7 @@ let
     (hm.extendModules {
       modules = [ { programs.strata.notifications.sound.disableKdeSounds = false; } ];
     }).config.home.activation.strataKdeSounds.data;
-  soundInstalled = builtins.elem soundTheme soundHm.home.packages;
+  soundInstalled = builtins.any (p: "${p}/share/sounds" == soundThemes) hm.config.home.packages;
   # The toolkits' theme (#447). The main home has it as it comes: on, with
   # the default (dark) palette. Then a light palette, the theme off, a home
   # with themes of the user's own, hyprqt6engine, and Qt 5 beside Qt 6.
@@ -362,9 +377,17 @@ let
     (hm.extendModules { modules = [ { programs.strata.nightLight.enable = false; } ]; })
     .config.home-files;
   # strata's lock screen turned off: the volume keys call strata-shell's
-  # pill alone.
+  # pill alone. And the volume keys' sound turned off (#422): they do not
+  # call strata-core either.
   noLockFiles =
-    (hm.extendModules { modules = [ { programs.strata.lock.enable = false; } ]; }).config.home-files;
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata.lock.enable = false;
+          programs.strata.notifications.sound.events.volume.enable = false;
+        }
+      ];
+    }).config.home-files;
   # The share picker turned off: no xdph.conf at all.
   noShareFiles =
     (hm.extendModules { modules = [ { programs.strata.sharePicker.enable = false; } ]; })
@@ -802,9 +825,13 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .notifications.sound.events.screenshot == {"enable": true, "name": "screen-capture"}
     and .notifications.sound.events.powerUnplug == {"enable": false, "name": "power-unplug"}
     and .notifications.sound.events.batteryCritical.name == "battery-caution"
+    and .notifications.sound.events.preview == {"enable": true, "name": "audio-volume-change"}
+    and .notifications.sound.events.volume == {"enable": true, "name": "audio-volume-change"}
     and (.notifications.sound.selfSounding | any(. == "vesktop"))
     and (.notifications.sound.player | test("^/nix/store/[^/]*-pipewire-[^/]*/bin/pw-play$"))
-    and .notifications.sound.themeDirs == []
+    and .notifications.sound.theme == "strata"
+    and .notifications.sound.volume == 0.4
+    and .notifications.sound.themeDirs == ["${soundThemes}"]
     and (.notifications.sound.fallback | test("^/nix/store/[^/]*-sound-theme-freedesktop-[^/]*/share/sounds$"))
     and (.git | endswith("/bin/git"))
     and .theme == "/home/strata/.config/strata/theme.json"
@@ -1022,18 +1049,50 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       || { echo "theme.qt.qt5 does not set qt5ct up"; exit 1; }
   ''}
   ${luaOnly ''
-    # The sound theme package reaches strata-core before the fallback, and
-    # its theme reaches GTK 3 and dconf; the default theme reaches dconf too.
-    soundCore=$(grep -o -- '--config /nix/store/[^ ]*' ${soundHm.home-files}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
-    ${pkgs.lib.getExe pkgs.jq} -e '.notifications.sound.theme == "ocean"
-      and .notifications.sound.themeDirs == ["${soundTheme}/share/sounds"]' "$soundCore" >/dev/null \
-      || { echo "the sound theme package does not reach strata-core"; cat "$soundCore"; exit 1; }
-    grep -qx 'gtk-sound-theme-name=ocean' ${soundHm.home-files}/.config/gtk-3.0/settings.ini \
-      || { echo "gtk-sound-theme-name is not the sound theme"; cat ${soundHm.home-files}/.config/gtk-3.0/settings.ini; exit 1; }
-    test ${builtins.toJSON soundDconf} = ocean \
-      || { echo "dconf's sound theme-name is not the sound theme"; exit 1; }
+    # The default order, in the generated theme, and where each default
+    # sound comes from with it (#419): the first theme with the file.
+    grep -qx 'Inherits=ocean,Yaru,freedesktop' ${soundThemes}/strata/index.theme \
+      || { echo "the generated sound theme does not inherit the default order"; cat ${soundThemes}/strata/index.theme; exit 1; }
+    for want in \
+      message-new-instant:ocean dialog-warning:ocean message-attention:ocean \
+      bell:ocean completion-success:ocean completion-fail:ocean \
+      power-plug:ocean power-unplug:ocean battery-low:ocean battery-caution:ocean \
+      audio-volume-change:ocean dialog-error:ocean complete:Yaru screen-capture:freedesktop; do
+      got=
+      for theme in ocean Yaru freedesktop; do
+        if [ -e ${soundThemes}/$theme/stereo/''${want%%:*}.oga ]; then got=$theme; break; fi
+      done
+      [ "$got" = "''${want##*:}" ] \
+        || { echo "''${want%%:*} comes from '$got', not ''${want##*:}"; exit 1; }
+    done
+    test "$(readlink ${hm.config.home-files}/.local/share/sounds/strata/index.theme)" \
+      = ${soundThemes}/strata/index.theme \
+      || { echo "the generated sound theme is not in ~/.local/share/sounds"; exit 1; }
     test ${pkgs.lib.boolToString soundInstalled} = true \
-      || { echo "the sound theme package is not installed"; exit 1; }
+      || { echo "the sound themes are not installed"; exit 1; }
+    # Another order: freedesktop stays last, the deprecated `theme` goes
+    # first (and both deprecated options warn), and the one generated
+    # directory reaches strata-core.
+    grep -qx 'Inherits=ocean,Yaru,freedesktop' ${soundHmThemes}/strata/index.theme \
+      || { echo "the sound themes are not in the order asked for"; cat ${soundHmThemes}/strata/index.theme; exit 1; }
+    test -e ${soundHmThemes}/ocean/stereo/bell.oga && test -e ${soundHmThemes}/Yaru/stereo/complete.oga \
+      && test -e ${soundHmThemes}/freedesktop/stereo/screen-capture.oga \
+      || { echo "a sound theme package's theme is missing"; ls ${soundHmThemes}; exit 1; }
+    test ${toString (builtins.length soundWarnings)} = 2 \
+      || { echo "sound.theme and sound.package do not each warn"; exit 1; }
+    soundCore=$(grep -o -- '--config /nix/store/[^ ]*' ${soundHm.home-files}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+    ${pkgs.lib.getExe pkgs.jq} -e '.notifications.sound.theme == "strata"
+      and .notifications.sound.themeDirs == ["${soundHmThemes}"]' "$soundCore" >/dev/null \
+      || { echo "the sound themes do not reach strata-core"; cat "$soundCore"; exit 1; }
+    grep -qx 'gtk-sound-theme-name=strata' ${soundHm.home-files}/.config/gtk-3.0/settings.ini \
+      || { echo "gtk-sound-theme-name is not the sound theme"; cat ${soundHm.home-files}/.config/gtk-3.0/settings.ini; exit 1; }
+    test ${builtins.toJSON soundDconf} = strata \
+      || { echo "dconf's sound theme-name is not the sound theme"; exit 1; }
+    grep -q -- '--group Sounds --key Theme strata' ${pkgs.writeText "kde-theme-on" kdeThemeOn} \
+      || { echo "KDE apps are not given the sound theme"; cat ${pkgs.writeText "kde-theme-on" kdeThemeOn}; exit 1; }
+    grep -q -- '--group Sounds --key Theme --delete' ${pkgs.writeText "kde-theme-off" kdeThemeOff} \
+      && ! grep -q -- '--key Theme strata' ${pkgs.writeText "kde-theme-off" kdeThemeOff} \
+      || { echo "kdeTheme = false still names the sound theme"; cat ${pkgs.writeText "kde-theme-off" kdeThemeOff}; exit 1; }
     grep -q -- '--group Sounds --key Enable --type bool false' ${pkgs.writeText "kde-on" kdeSoundsOn} \
       || { echo "KDE apps' own sounds are not turned off"; cat ${pkgs.writeText "kde-on" kdeSoundsOn}; exit 1; }
     grep -q -- '--group Sounds --key Enable --delete' ${pkgs.writeText "kde-off" kdeSoundsOff} \
@@ -1041,8 +1100,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       || { echo "disableKdeSounds = false still turns KDE sounds off"; cat ${pkgs.writeText "kde-off" kdeSoundsOff}; exit 1; }
     test ${
       builtins.toJSON (hm.config.dconf.settings."org/gnome/desktop/sound".theme-name or null)
-    } = freedesktop \
-      || { echo "dconf's sound theme-name is not the default theme"; exit 1; }
+    } = strata \
+      || { echo "dconf's sound theme-name is not the generated theme"; exit 1; }
   ''}
   # External tiles named in Nix are approved in strata-core's config (#367).
   altCore=$(grep -o -- '--config /nix/store/[^ ]*' ${altFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
@@ -1648,6 +1707,28 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     test "$(grep -c 'call osd' "$noLockKey")" = 1 \
       || { echo "with the lock off, strata-key-$kind still calls a lock screen"; cat "$noLockKey"; exit 1; }
   done
+  # The volume keys' sound (#422): on by default, and the volume and mute
+  # keys ask strata-core for the sound beside the pill's calls, after
+  # wpctl; the mic and brightness keys never do. Off, their script does
+  # not call strata-core at all.
+  for kind in volume mic brightness; do
+    for from in ${files} ${noLockFiles}; do
+      key=$(grep -o "/nix/store/[^ \"]*-strata-key-$kind" $from/.config/hypr/${hyprFile} | head -n1)
+      want=0
+      if [ "$kind" = volume ] && [ "$from" = ${files} ]; then want=1; fi
+      test "$(grep -c '/bin/strata sound volume-changed >/dev/null 2>&1 &$' "$key")" = "$want" \
+        || { echo "strata-key-$kind: $want calls for the volume sound expected"; cat "$key"; exit 1; }
+    done
+  done
+  volumeKey=$(grep -o '/nix/store/[^ "]*-strata-key-volume' ${files}/.config/hypr/${hyprFile} | head -n1)
+  test "$(grep -n -m1 -e '^"\$@"$' "$volumeKey" | cut -d: -f1)" -lt "$(grep -n 'sound volume-changed' "$volumeKey" | cut -d: -f1)" \
+    && test "$(grep -n 'sound volume-changed' "$volumeKey" | cut -d: -f1)" -lt "$(grep -n -x 'wait' "$volumeKey" | cut -d: -f1)" \
+    || { echo "the volume sound is not asked for between wpctl and the wait"; cat "$volumeKey"; exit 1; }
+  test "$(grep -o "$volumeKey" ${files}/.config/hypr/${hyprFile} | wc -l)" = 3 \
+    || { echo "volume up, down and mute do not all run the volume key's script"; exit 1; }
+  volumeCore=$(grep -o -- '--config /nix/store/[^ ]*' ${noLockFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '.notifications.sound.events.volume == {"enable": false, "name": "audio-volume-change"}' "$volumeCore" >/dev/null \
+    || { echo "sound.events.volume does not reach strata-core"; exit 1; }
   grep -qF 'call osd brightness "$percent"' "$(grep -o '/nix/store/[^ "]*-strata-key-brightness' ${files}/.config/hypr/${hyprFile} | head -n1)" \
     || { echo "the brightness key does not pass its level"; exit 1; }
   grep -q 'property real scale: 1.25' "$lock/Theme.qml" \

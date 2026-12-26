@@ -344,7 +344,7 @@ strata notifications end-sharing
 
 ### Sounds
 
-A notification that toasts plays a sound from your freedesktop sound theme: `message-new-instant` for normal ones, `message-attention` for an agent that needs you (`message` in themes without it), `dialog-warning` for critical ones. If no theme is installed, strata uses sound-theme-freedesktop. The [options](configuration.md#sounds) choose the theme and the sounds.
+A notification that toasts plays a sound from your freedesktop sound themes: `message-new-instant` for normal ones, `message-attention` for an agent that needs you (`message` in themes without it), `dialog-warning` for critical ones. The themes are Ocean, then Yaru for what Ocean lacks, then sound-theme-freedesktop; the module brings all three. Other apps that play theme sounds (GTK 3 and KDE apps) follow the same order. The [options](configuration.md#sounds) choose the [themes](configuration.md#the-sound-theme) and the sounds.
 
 Sounds follow the toasts. No toast means no sound: focus mode, an app's rule, low urgency, while sharing your screen, and an update to a notification whose toast is still up (a download's progress) are all silent. The lock screen is the exception: a notification that would have toasted still makes its sound there, since the sound says only that something arrived. With the lid shut and no external display, nothing plays.
 
@@ -362,6 +362,8 @@ KDE apps play their notifications' sounds themselves, so strata turns those off 
 If an app you use doubles up (Discord in a browser tab, say), set it to silent with `m` or `strata notifications rule`. If the app's own sound is off and you want strata's, take it off the built-in list ([`selfSounding`](configuration.md#sounds)).
 
 The overlay's **Sounds** slider and `Shift` with the volume keys set how loud strata's sounds are, and mute them, while running; strata keeps the setting across restarts and starts from [`sound.volume`](configuration.md#sounds) until you first change it. It covers only the sounds strata plays. An app on the built-in list plays its own, at its own level: for it to follow the slider, turn the app's own sounds off and take it off the list.
+
+The volume keys sound too, so you hear the level you set ([`sound.events.volume`](configuration.md#sounds) turns it off). A press plays one short sound at the new volume, on the default output. A held key plays about five a second, and one more after you let go, at the level it stopped at. The mute key is heard when it unmutes; the mic-mute and brightness keys make no sound. It is one of strata's sounds, so the Sounds slider and its mute, the lock screen and a screencast apply as for the others. The keys only: the overlay's volume slider and other mixers stay silent.
 
 Bursts play once: one sound at a time, at most one every 1.5 seconds. A critical sound cuts in, but critical ones too play at most once every 1.5 seconds. Sounds play through PipeWire as a notification stream, so the volume mixer shows them, and they need PipeWire running.
 
@@ -602,6 +604,7 @@ The package installs completions for bash, zsh and fish, so `strata <Tab>` compl
 | `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
 | `strata shortcuts list \| remove <app> [<id>]` | [App shortcuts](#app-shortcuts): list them, or take one (or all of an app's) back |
 | `strata sound [level 60 \| +5 \| -5]`, `strata sound mute [on \| off \| toggle]` | strata's own [sound level](#sounds) and mute |
+| `strata sound volume-changed` | Play the [volume keys' sound](#sounds), if it is on: for your own volume binds, after they change the volume |
 | `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle), and the apps holding the machine up; `strata awake check` exits 1 while it is on or an app holds off suspend |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |

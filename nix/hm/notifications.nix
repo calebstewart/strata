@@ -24,6 +24,56 @@ let
   kconfig = pkgs.kdePackages.kconfig;
   kdeSoundsMarker = lib.escapeShellArg "${config.xdg.stateHome}/strata/kde-sounds-off";
   kdeSoundsKey = "--file kdeglobals --group Sounds --key Enable";
+  # KDE apps' theme (#419): KNotifications takes the name it gives
+  # libcanberra from [Sounds] Theme, not from GTK or dconf, and falls back
+  # to "ocean", which would skip the generated theme's order. Written when
+  # the key is unset, and marked as for Enable: a name the user chose (in
+  # KDE's settings, say) is left alone, before and after strata's.
+  kdeThemeMarker = lib.escapeShellArg "${config.xdg.stateHome}/strata/kde-sound-theme";
+  kdeThemeKey = "--file kdeglobals --group Sounds --key Theme";
+
+  # The sound theme (#419). GTK, dconf and kdeglobals each take one name,
+  # so the order is a theme of strata's own that only inherits: strata's
+  # lookup and libcanberra's both follow Inherits, and every app falls
+  # back through the same themes. freedesktop is last whatever the list
+  # says: it is the fallback strata-core is handed anyway.
+  themeName = "strata";
+  themes = lib.unique (lib.optional (sound.theme != null) sound.theme ++ sound.themes);
+  inherits = lib.filter (t: t != "freedesktop" && t != themeName) themes ++ [ "freedesktop" ];
+  themePackages =
+    lib.optional (sound.package != null) sound.package
+    ++ sound.packages
+    ++ [ pkgs.sound-theme-freedesktop ];
+  # The generated theme beside the packages' themes, in one share/sounds:
+  # strata-core searches it by path (the systemd user manager's
+  # XDG_DATA_DIRS need not have the home profile), and the profile gets the
+  # sounds without the rest of a package (yaru-theme's icons and GTK
+  # themes). The first package with a theme provides it.
+  soundThemes =
+    pkgs.runCommandLocal "strata-sound-themes"
+      {
+        index = ''
+          [Sound Theme]
+          Name=strata
+          Comment=The sound themes strata falls back through, in order (generated)
+          Inherits=${lib.concatStringsSep "," inherits}
+          Directories=stereo
+        '';
+        passAsFile = [ "index" ];
+        packages = themePackages;
+      }
+      ''
+        mkdir -p $out/share/sounds/${themeName}
+        cp "$indexPath" $out/share/sounds/${themeName}/index.theme
+        for package in $packages; do
+          for theme in "$package"/share/sounds/*/; do
+            [ -d "$theme" ] || continue
+            name=$(basename "$theme")
+            [ -e "$out/share/sounds/$name" ] || ln -s "''${theme%/}" "$out/share/sounds/$name"
+          done
+        done
+      '';
+  themeNameType = lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9._+-]*";
 
   # The full store path rather than `strata` from PATH: Hyprland's exec
   # environment is whatever started the compositor, which need not include
@@ -115,28 +165,81 @@ in
         default = false;
         description = "Play sounds while a screencast runs. A share often carries audio.";
       };
-      theme = lib.mkOption {
-        type = lib.types.str;
-        default = "freedesktop";
+      themes = lib.mkOption {
+        type = lib.types.listOf themeNameType;
+        default = [
+          "ocean"
+          "Yaru"
+          "freedesktop"
+        ];
+        example = [
+          "Pop"
+          "ocean"
+        ];
         description = ''
-          The freedesktop sound theme, looked up in ~/.local/share/sounds,
-          XDG_DATA_DIRS and `package`, then sound-theme-freedesktop. Also
-          set as GTK 3's `gtk-sound-theme-name` (written only with
-          `gtk.enable`) and dconf's `org/gnome/desktop/sound/theme-name`, so
-          apps that play sounds with libcanberra (GTK 3, Xfce and MATE apps,
-          KNotifications) use the same theme.
+          The freedesktop sound themes, in order: a sound comes from the
+          first theme that has it. Names are the themes' directory names,
+          in their case (`ocean`, `Yaru`). `freedesktop` is always last,
+          wherever it is in the list. The module generates a theme named
+          `strata` that inherits these (`~/.local/share/sounds/strata`) and
+          names it to strata, GTK 3 (`gtk-sound-theme-name`, written only
+          with `gtk.enable`), dconf (`org/gnome/desktop/sound/theme-name`)
+          and KDE apps (`kdeTheme`), so apps that play sounds with
+          libcanberra follow the same order.
+        '';
+      };
+      packages = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = [
+          pkgs.kdePackages.ocean-sound-theme
+          pkgs.yaru-theme
+        ];
+        defaultText = lib.literalExpression "[ pkgs.kdePackages.ocean-sound-theme pkgs.yaru-theme ]";
+        description = ''
+          Packages with the themes in `share/sounds`; sound-theme-freedesktop
+          is always added. strata searches them by path, so the themes are
+          found even when the systemd user manager's XDG_DATA_DIRS lacks the
+          home profile. Their `share/sounds`, and nothing else of them, is
+          also installed, for other apps to find through XDG_DATA_DIRS.
+          Setting this replaces the list; a theme installed another way is
+          still found through `~/.local/share/sounds` and XDG_DATA_DIRS.
+        '';
+      };
+      theme = lib.mkOption {
+        type = lib.types.nullOr themeNameType;
+        default = null;
+        description = ''
+          Deprecated: a theme to put first in `themes`. Put it there instead.
         '';
       };
       package = lib.mkOption {
         type = lib.types.nullOr lib.types.package;
         default = null;
-        example = lib.literalExpression "pkgs.kdePackages.ocean-sound-theme";
         description = ''
-          A package with the sound theme in `share/sounds`. strata searches it
-          before sound-theme-freedesktop, so the theme is found even when the
-          systemd user manager's XDG_DATA_DIRS lacks the home profile. It is
-          also installed, for other apps to find through XDG_DATA_DIRS.
+          Deprecated: a package to put first in `packages`. Put it there
+          instead.
         '';
+      };
+      kdeTheme = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Name the generated theme to KDE apps, which take it from
+          `[Sounds] Theme` in `~/.config/kdeglobals` (merged into the file)
+          and not from GTK or dconf; without it they use `ocean` alone. A
+          name already there is left alone. Off: takes back only the name
+          strata set.
+        '';
+      };
+      # What the module made of `themes` and `packages`, for services.nix.
+      generated = lib.mkOption {
+        internal = true;
+        readOnly = true;
+        type = lib.types.attrsOf lib.types.str;
+        default = {
+          theme = themeName;
+          dir = "${soundThemes}/share/sounds";
+        };
       };
       normal = lib.mkOption {
         type = lib.types.str;
@@ -154,8 +257,8 @@ in
         example = "bell";
         description = ''
           Sound theme name for an agent that needs you (a permission, a
-          question); null for `normal`'s. The default falls back to
-          `message` in themes without it (freedesktop, Yaru).
+          question); null for `normal`'s. Ocean has it; without it the
+          default falls back to `message` (freedesktop, Yaru).
         '';
       };
       longTurn = lib.mkOption {
@@ -168,12 +271,13 @@ in
       };
       volume = lib.mkOption {
         type = lib.types.numbers.between 0 1;
-        default = 0.8;
+        default = 0.4;
         description = ''
           The starting level of strata's sounds, 0 to 1 (a stream volume,
           under the system volume). The overlay's Sounds slider and
           Shift with the volume keys change it while running; strata keeps
-          that level, and its mute, from then on.
+          that level, and its mute, from then on. The default suits Ocean,
+          which is louder than the freedesktop theme.
         '';
       };
       selfSounding = lib.mkOption {
@@ -230,6 +334,9 @@ in
         batteryLow = eventSound "battery-low" "The low battery warning (a notification sound; falls back to `normal`'s). Off: no sound at all.";
         batteryCritical = eventSound "battery-caution" "The critical battery warning (a notification sound; falls back to `critical`'s). Off: no sound at all.";
         preview = eventSound "audio-volume-change" "Feedback at the new level, once, after the Sounds slider or Shift+volume keys stop changing it.";
+        # The volume keys' script calls strata-core only with this on
+        # (#422; keymap.nix).
+        volume = eventSound "audio-volume-change" "Feedback when the volume keys change the output's volume, so you hear the new level: at once for a press, about five a second while a key is held, and once more after the last press. On the default output, so the mute key is heard when it unmutes. Not for the mic or brightness keys, nor for `preview`, which is strata's own level.";
         agentDone = eventSound "complete" "A hosted agent's turn that ran at least `longTurn` finished while you were not in its agent window (or behind the lock). In focus mode, only the focused project's agents.";
         agentFailed = eventSound "dialog-error" "As `agentDone`, for a turn that failed (an error, or the agent exited mid-turn). Not for one a usage limit ended: that one toasts.";
       };
@@ -237,15 +344,57 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # The theme for other apps' sounds (libcanberra): installed, so the
-    # profile's share/sounds has it, and named where GTK and dconf readers
-    # look. GTK 3 on Wayland reads the dconf key; settings.ini covers X11
-    # and is only written by home-manager with gtk.enable.
-    home.packages = lib.optional (
-      cfg.notifications.sound.package != null
-    ) cfg.notifications.sound.package;
-    gtk.gtk3.extraConfig.gtk-sound-theme-name = lib.mkDefault cfg.notifications.sound.theme;
-    dconf.settings."org/gnome/desktop/sound".theme-name = lib.mkDefault cfg.notifications.sound.theme;
+    warnings =
+      lib.optional (sound.theme != null) ''
+        programs.strata.notifications.sound.theme is deprecated. It now only puts
+        "${sound.theme}" first in notifications.sound.themes, and the order is
+        ${lib.concatStringsSep ", " inherits} (freedesktop is always last). Set
+        notifications.sound.themes instead.''
+      ++ lib.optional (sound.package != null) ''
+        programs.strata.notifications.sound.package is deprecated: add the package
+        to notifications.sound.packages instead.'';
+
+    # The themes for other apps' sounds (libcanberra): installed, so the
+    # profile's share/sounds has them, with the generated theme also in
+    # ~/.local/share/sounds, which libcanberra searches whatever
+    # XDG_DATA_DIRS holds. Its name goes where GTK and dconf readers look.
+    # GTK 3 on Wayland reads the dconf key; settings.ini covers X11 and is
+    # only written by home-manager with gtk.enable.
+    home.packages = [ soundThemes ];
+    xdg.dataFile."sounds/${themeName}/index.theme".source =
+      "${soundThemes}/share/sounds/${themeName}/index.theme";
+    gtk.gtk3.extraConfig.gtk-sound-theme-name = lib.mkDefault themeName;
+    dconf.settings."org/gnome/desktop/sound".theme-name = lib.mkDefault themeName;
+
+    home.activation.strataKdeSoundTheme = lib.hm.dag.entryAfter [ "writeBoundary" ] (
+      if sound.kdeTheme then
+        ''
+          kdeSoundTheme=$(${lib.getExe' kconfig "kreadconfig6"} ${kdeThemeKey} --default "" || true)
+          if [ -z "$kdeSoundTheme" ]; then
+            if run ${lib.getExe' kconfig "kwriteconfig6"} ${kdeThemeKey} ${themeName}; then
+              run mkdir -p "$(dirname ${kdeThemeMarker})" && run touch ${kdeThemeMarker}
+            else
+              warnEcho "strata: could not name the sound theme to KDE apps in kdeglobals (a read-only file?)"
+            fi
+          elif [ "$kdeSoundTheme" != ${themeName} ]; then
+            # Someone else's choice, even if strata's name was there before.
+            run rm -f ${kdeThemeMarker}
+            warnEcho "strata: kdeglobals names the $kdeSoundTheme sound theme, so KDE apps keep it; remove [Sounds] Theme there, or set notifications.sound.kdeTheme = false"
+          fi
+        ''
+      else
+        ''
+          if [ -e ${kdeThemeMarker} ]; then
+            if [ "$(${lib.getExe' kconfig "kreadconfig6"} ${kdeThemeKey} --default "" || true)" = ${themeName} ]; then
+              run ${lib.getExe' kconfig "kwriteconfig6"} ${kdeThemeKey} --delete \
+                && run rm ${kdeThemeMarker} \
+                || warnEcho "strata: could not take the sound theme back out of kdeglobals"
+            else
+              run rm ${kdeThemeMarker}
+            fi
+          fi
+        ''
+    );
 
     home.activation.strataKdeSounds = lib.hm.dag.entryAfter [ "writeBoundary" ] (
       if sound.disableKdeSounds then

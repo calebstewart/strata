@@ -145,14 +145,13 @@ let
           inherit (cfg.notifications) mute noToasts silent;
           # Sounds (crates/strata-core/src/notifications/sound.rs): pw-play
           # from the pipewire already here for pw-dump, and
-          # sound-theme-freedesktop as the theme searched last, after the
-          # theme package's.
+          # the generated theme (notifications.nix), searched by path with
+          # the packages' themes, sound-theme-freedesktop's last.
           sound = {
             inherit (cfg.notifications.sound)
               enable
               whileLocked
               whileSharing
-              theme
               normal
               critical
               agent
@@ -162,9 +161,8 @@ let
               events
               ;
             player = lib.getExe' pkgs.pipewire "pw-play";
-            themeDirs = lib.optional (
-              cfg.notifications.sound.package != null
-            ) "${cfg.notifications.sound.package}/share/sounds";
+            inherit (cfg.notifications.sound.generated) theme;
+            themeDirs = [ cfg.notifications.sound.generated.dir ];
             fallback = "${pkgs.sound-theme-freedesktop}/share/sounds";
           };
         };

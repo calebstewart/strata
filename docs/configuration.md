@@ -359,13 +359,15 @@ programs.strata.notifications = {
 | `notifications.sound.enable` | `true` | Play a [notification sound](usage.md#sounds) when a notification toasts |
 | `notifications.sound.whileLocked` | `true` | Also behind the lock screen, where nothing toasts. Says only that something arrived |
 | `notifications.sound.whileSharing` | `false` | Also while a screencast runs. Off because a share often carries audio |
-| `notifications.sound.theme` | `"freedesktop"` | The freedesktop sound theme, looked up in `~/.local/share/sounds`, `XDG_DATA_DIRS` and `package`, then in sound-theme-freedesktop, which the module brings along. Also set as GTK 3's `gtk-sound-theme-name` and dconf's `org/gnome/desktop/sound/theme-name`, so apps that play sounds with libcanberra (GTK 3, Xfce and MATE apps, KNotifications) use the same theme. home-manager writes GTK's `settings.ini` only with `gtk.enable`; GTK 3 on Wayland reads the dconf key. Writing dconf needs the dconf service: strata's NixOS module turns on `programs.dconf.enable`; without it, turn that on yourself, or home-manager's activation fails |
-| `notifications.sound.package` | `null` | A package with the theme in `share/sounds`, such as `pkgs.kdePackages.ocean-sound-theme`. strata searches it before sound-theme-freedesktop, so the theme is found even when the systemd user manager's `XDG_DATA_DIRS` lacks your profile. It is also installed, for other apps to find |
+| `notifications.sound.themes` | `[ "ocean" "Yaru" "freedesktop" ]` | The freedesktop sound themes, in order: a sound comes from the first theme that has it. Names are the themes' directory names, in their case. `freedesktop` is always last, wherever you list it. See [the sound theme](#the-sound-theme) |
+| `notifications.sound.packages` | `[ pkgs.kdePackages.ocean-sound-theme pkgs.yaru-theme ]` | Packages with the themes in `share/sounds`; sound-theme-freedesktop is always added. strata searches them by path, so the themes are found even when the systemd user manager's `XDG_DATA_DIRS` lacks your profile. Only their `share/sounds` is installed, for other apps to find. Setting it replaces the list |
+| `notifications.sound.kdeTheme` | `true` | Names the generated theme to KDE apps (`[Sounds] Theme=strata` in `~/.config/kdeglobals`, merged into the file). A name already there is left alone, with a warning. Turning it off takes back only a name strata set |
+| `notifications.sound.theme`, `notifications.sound.package` | `null` | Deprecated. A theme set here is put first in `themes`, a package first in `packages`, each with a warning |
 | `notifications.sound.normal` | `"message-new-instant"` | The theme's sound for normal notifications; `""` for none |
 | `notifications.sound.critical` | `"dialog-warning"` | For critical ones; `""` for none |
-| `notifications.sound.agent` | `"message-attention"` | For an agent that needs you (a permission, a question). Themes without it play `message` (freedesktop, Yaru); `null` uses `normal`'s |
+| `notifications.sound.agent` | `"message-attention"` | For an agent that needs you (a permission, a question). Ocean has it; themes without it play `message` (freedesktop, Yaru); `null` uses `normal`'s |
 | `notifications.sound.longTurn` | `30` | How many seconds a hosted agent's turn must run before its end [sounds](usage.md#sounds) (`events.agentDone`, `events.agentFailed`). `0`: every turn |
-| `notifications.sound.volume` | `0.8` | The starting level of strata's sounds, 0 to 1, under the system volume. The overlay's Sounds slider and `Shift`+volume keys change it while running, and strata keeps that instead from then on |
+| `notifications.sound.volume` | `0.4` | The starting level of strata's sounds, 0 to 1, under the system volume. The overlay's Sounds slider and `Shift`+volume keys change it while running, and strata keeps that instead from then on. The default suits Ocean, which is much louder than the freedesktop theme: raise it if you put a quieter theme first |
 | `notifications.sound.disableKdeSounds` | `sound.enable` | Turns off KDE apps' own notification sounds (`[Sounds] Enable=false` in `~/.config/kdeglobals`), so strata plays them once, as for any app. Off: KDE apps play their own, and you add the ones that do to `selfSounding`. Turning it off takes back only a value strata set |
 | `notifications.sound.selfSounding` | Discord (and Vesktop, Equibop, Legcord), Slack, Signal, Telegram, Element, Teams for Linux | Apps that play their own sounds: strata stays quiet for them unless one asks it for a sound. Named as for `mute`. Setting it replaces the list |
 | `notifications.sound.events.screenshot` | `{ enable = true; name = "screen-capture"; }` | The [feedback](usage.md#sounds) sound when a screenshot is taken |
@@ -374,13 +376,14 @@ programs.strata.notifications = {
 | `notifications.sound.events.batteryLow` | `{ enable = true; name = "battery-low"; }` | The low battery warning's sound. A theme without it plays `normal`'s; off, the warning makes no sound |
 | `notifications.sound.events.batteryCritical` | `{ enable = true; name = "battery-caution"; }` | The critical battery warning's, falling back to `critical`'s |
 | `notifications.sound.events.preview` | `{ enable = true; name = "audio-volume-change"; }` | Feedback at the new level, once, after the Sounds slider or keys stop changing it |
+| `notifications.sound.events.volume` | `{ enable = true; name = "audio-volume-change"; }` | Feedback when the [volume keys](usage.md#sounds) change the output's volume, so you hear the new level. Apart from `preview`, which is for strata's own level |
 | `notifications.sound.events.agentDone` | `{ enable = true; name = "complete"; }` | A hosted agent's turn of at least `longTurn` finished while you weren't in its agent window. In focus mode, only the focused project's agents |
-| `notifications.sound.events.agentFailed` | `{ enable = true; name = "dialog-error"; }` | The same for a turn that failed (an error, or the agent exited mid-turn). With freedesktop alone it is the same file as `critical`'s. A turn a usage limit ended toasts instead |
+| `notifications.sound.events.agentFailed` | `{ enable = true; name = "dialog-error"; }` | The same for a turn that failed (an error, or the agent exited mid-turn). In the freedesktop theme alone it is the same file as `critical`'s. A turn a usage limit ended toasts instead |
 
 ```nix
 programs.strata.notifications.sound = {
-  theme = "ocean";
-  package = pkgs.kdePackages.ocean-sound-theme;
+  # Yaru first, then Ocean; freedesktop is last without being listed.
+  themes = [ "Yaru" "ocean" ];
   agent = "bell";
   # Keep strata's list, and add one.
   selfSounding = options.programs.strata.notifications.sound.selfSounding.default ++ [ "zoom" ];
@@ -390,6 +393,30 @@ programs.strata.notifications.sound = {
 ```
 
 (`options` is the module argument, as `config` is.)
+
+#### The sound theme
+
+GTK, dconf and KDE each take one theme name, so the order is a theme of its own. The module generates a theme named `strata` whose `index.theme` only inherits the list (`Inherits=ocean,Yaru,freedesktop`), links it at `~/.local/share/sounds/strata`, and gives that name to:
+
+- strata itself, which follows `Inherits` and searches the theme packages by path;
+- GTK 3, as `gtk-sound-theme-name`. home-manager writes GTK's `settings.ini` only with `gtk.enable`; GTK 3 on Wayland reads the dconf key;
+- dconf, as `org/gnome/desktop/sound/theme-name`. Writing dconf needs the dconf service: strata's NixOS module turns on `programs.dconf.enable`; without it, turn that on yourself, or home-manager's activation fails;
+- KDE apps, as `[Sounds] Theme` in `~/.config/kdeglobals` (`kdeTheme`). KNotifications reads only that file, not GTK or dconf, and uses `ocean` alone without it.
+
+So apps that play sounds with libcanberra (GTK 3, Xfce, MATE and KDE apps) fall back through the same themes as strata. The GTK and dconf names are defaults: set your own to give those apps another theme.
+
+With the default order Ocean supplies nearly every sound strata plays, Yaru supplies `complete` (a finished agent turn) and freedesktop supplies `screen-capture`.
+
+To put another theme first, name it first in `themes` and add its package to `packages`:
+
+```nix
+programs.strata.notifications.sound = {
+  themes = [ "Mine" "ocean" "Yaru" ];
+  packages = options.programs.strata.notifications.sound.packages.default ++ [ pkgs.my-sound-theme ];
+};
+```
+
+The name is the theme's directory under `share/sounds`, in its case. A theme you installed yourself, in `~/.local/share/sounds` or a directory of `XDG_DATA_DIRS`, needs no package. If the theme is quieter than Ocean, raise `volume`.
 
 ## Power
 
