@@ -43,11 +43,16 @@ Rectangle {
             }, extra ?? {});
         }
 
-        function test_counts_the_windows_waiting_below() {
-            const clients = [client("strata", 0), client("strata", 101003), client("strata", 101003), client("stewos", 101003), client("strata", 101003, {
+        function test_counts_the_windows_waiting_off_screen() {
+            const clients = [client("strata", 0), client("strata", 101003), client("strata", 1203), client("stewos", 101003), client("strata", 101003, {
                     "floating": true
-                }), client("strata", 1500)];
-            compare(Slot.hiddenCount(clients, laptop, "strata"), 2);
+                }), client("strata", -1200, {
+                    "size": [700, 1000]
+                }), client("strata", 500, {
+                    "size": [700, 503]
+                })];
+            // Far below, just below, and just above (wholly above the top).
+            compare(Slot.hiddenCount(clients, laptop, "strata"), 3);
             compare(Slot.hiddenCount(clients, laptop, "stewos"), 1);
             compare(Slot.hiddenCount(clients, laptop, "site"), 0);
             compare(Slot.hiddenCount([], laptop, "strata"), 0);
