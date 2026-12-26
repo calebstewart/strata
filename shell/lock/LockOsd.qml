@@ -38,16 +38,21 @@ Item {
     readonly property var node: state.kind === "mic" ? source : state.kind === "volume" ? sink : null
     readonly property bool nodeReady: node !== null && node.ready && node.audio !== null
 
-    // Brightness in percent, as the brightness key reported it.
+    // Brightness in percent, as the brightness key reported it, and
+    // strata's sound level (#425) and mute, as the Shift+Volume key's
+    // `strata sound` command reported them: the lock process has no
+    // strata-core connection of its own.
     property int brightnessPercent: -1
+    property int soundsPercent: -1
+    property bool soundsMuted: false
 
     // What LockPill draws: the pill's kind, level and mute, whether it is
     // up, and the name of the screen it is (or was last) shown on.
     readonly property string kind: state.kind || "volume"
     readonly property bool shown: state.shown
     // -1 (unknown) until PipeWire has the device's state.
-    readonly property int percent: state.kind === "brightness" ? brightnessPercent : nodeReady ? Math.round(node.audio.volume * 100) : -1
-    readonly property bool muted: nodeReady && node.audio.muted
+    readonly property int percent: state.kind === "brightness" ? brightnessPercent : state.kind === "sounds" ? soundsPercent : nodeReady ? Math.round(node.audio.volume * 100) : -1
+    readonly property bool muted: state.kind === "sounds" ? soundsMuted : nodeReady && node.audio.muted
     property string screenName: ""
 
     OsdState {
@@ -76,6 +81,13 @@ Item {
                 return;
             root.brightnessPercent = percent;
             state.show("brightness");
+        }
+        function sounds(percent: int, muted: bool): void {
+            if (!root.locked || percent < 0)
+                return;
+            root.soundsPercent = percent;
+            root.soundsMuted = muted;
+            state.show("sounds");
         }
     }
 }

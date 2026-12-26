@@ -1,5 +1,5 @@
 // The overlay's control block beside the clock (#196): a row of wide
-// sliders (volume, the mic, brightness) over rows of toggle tiles (Wi-Fi or
+// sliders (volume, strata's own sounds, #425, the mic, brightness) over rows of toggle tiles (Wi-Fi or
 // the network, Bluetooth, keep awake, spend, power mode and the charge limit,
 // #244, the VPN, #255, and night light, #252), and below them, while media
 // plays or is paused, the now-playing card (MediaCard). Which sliders and
@@ -58,6 +58,10 @@ Column {
     // strata-core is up and has night light turned off (no `nightLight`
     // part, as without the home-manager module): its tile drops out.
     property bool nightLightOff: false
+    // The `sound` part (#425): strata's own sound level and mute
+    // ({enabled, level, muted}), or null while strata-core is down. With
+    // sounds turned off (`enabled` false) the slider drops out.
+    property var sound: null
     // The battery (Battery.qml, or anything with its present, percent and
     // pluggedIn), for the charge limit's detail; null for none.
     property var battery: null
@@ -84,7 +88,7 @@ Column {
     // The sliders and toggle tiles to show, in order (#249): ShellConfig's
     // overlaySliders and overlayTiles. Unknown names, and a name again, are
     // left out.
-    property var sliderNames: ["volume", "mic", "brightness"]
+    property var sliderNames: ["volume", "sounds", "mic", "brightness"]
     property var tileNames: ["network", "bluetooth", "keep-awake", "spend", "power-mode", "charge-limit", "night-light"]
     // The most tiles shown: two rows of four, so the shade grows no taller
     // than that whatever is listed. Fixed; a property so the test can
@@ -116,6 +120,7 @@ Column {
     // Whether each one's device is there; a name not here is always there.
     readonly property var sliderPresent: ({
             "volume": true,
+            "sounds": sound?.enabled ?? true,
             "mic": hasMicTile,
             "brightness": system.hasBacklight
         })
@@ -1197,6 +1202,36 @@ Column {
             }
             onIconClicked: block.system.setMuted(!block.system.muted)
             onChevronClicked: block.toggleList("output")
+        }
+
+        // strata's own sounds (#425): a pw-play stream volume, so under the
+        // output's. Each move goes to strata-core, which plays one preview
+        // shortly after the last; a new level unmutes there.
+        SliderTile {
+            id: sounds
+
+            readonly property bool available: block.sound !== null
+            readonly property bool soundsMuted: available && block.sound.muted === true
+            readonly property var slot: block.sliderSlot("sounds")
+
+            objectName: "soundsSlider"
+            visible: slot !== null
+            x: slot?.x ?? 0
+            width: slot?.width ?? 0
+            glyph: soundsMuted ? "bell-off" : "bell"
+            iconKind: !available ? "disabled" : soundsMuted ? "off" : "neutral"
+            eyebrow: "Sounds"
+            // Nothing is heard with the output muted, whatever this says.
+            detail: !available ? "no strata-core" : block.system.muted ? "volume muted" : "alerts"
+            level: available ? block.sound.level : -1
+            muted: soundsMuted
+            host: block.host
+            onMoved: level => block.daemon?.call("sound.level", {
+                    level: level
+                })
+            onIconClicked: block.daemon?.call("sound.level", {
+                toggleMute: true
+            })
         }
 
         // The default input, as volume is for the output. The mic-mute key

@@ -14,7 +14,8 @@ import "../overlay"
 GlassPanel {
     id: pill
 
-    // "volume", "brightness", "mic", "power", "focus" or "night".
+    // "volume", "sounds" (strata's own level, #425: the bell), "brightness",
+    // "mic", "power", "focus", "night" or "saver".
     property string kind: "volume"
     // 0..100 (volume can go past 100 when set elsewhere); -1 when unknown,
     // which for the mic means its mute state is unknown too.
@@ -80,7 +81,7 @@ GlassPanel {
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.iconSize * 1.25
             height: width
-            name: pill.isSaver ? pill.saverGlyph : pill.isNight ? "sunset" : pill.isFocus ? (pill.focusOn ? "moon" : "moon-off") : pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.muted ? "mute" : "volume"
+            name: pill.isSaver ? pill.saverGlyph : pill.isNight ? "sunset" : pill.isFocus ? (pill.focusOn ? "moon" : "moon-off") : pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.kind === "sounds" ? (pill.muted ? "bell-off" : "bell") : pill.muted ? "mute" : "volume"
             color: pill.dimmed ? Theme.text3 : Theme.foreground
         }
 

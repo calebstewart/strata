@@ -169,6 +169,13 @@ let
       ];
     }).config;
   soundDconf = soundHm.dconf.settings."org/gnome/desktop/sound".theme-name or null;
+  # KDE apps' own sounds (#423): turned off in kdeglobals by default; with
+  # the option off, only strata's own value is taken back.
+  kdeSoundsOn = hm.config.home.activation.strataKdeSounds.data;
+  kdeSoundsOff =
+    (hm.extendModules {
+      modules = [ { programs.strata.notifications.sound.disableKdeSounds = false; } ];
+    }).config.home.activation.strataKdeSounds.data;
   soundInstalled = builtins.elem soundTheme soundHm.home.packages;
   # A tile or slider listed twice fails evaluation (an assertion, which
   # homeManagerConfiguration throws; the same home without it evaluates).
@@ -522,6 +529,8 @@ let
         ''hl.bind("ALT + Q", (hl.dsp.window.close()), ({ description = "strata:close-window" }))''
         ''hl.bind("ALT + Return", (hl.dsp.exec_cmd("/nix/store/''
         ''hl.bind("XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
+        # strata's own sound level (#425): Shift with the volume keys.
+        ''hl.bind("SHIFT + XF86AudioRaiseVolume", (hl.dsp.exec_cmd("''
         ''({ locked = true, repeating = true, description = "strata:''
       ]
     else
@@ -567,6 +576,8 @@ let
         "bind=ALT, Return, exec, /nix/store/"
         "bindle=, XF86AudioRaiseVolume, exec, "
         "bindl=, XF86AudioMute, exec, "
+        "bindle=SHIFT, XF86AudioRaiseVolume, exec, "
+        "bindl=SHIFT, XF86AudioMute, exec, "
       ];
 in
 pkgs.runCommand "strata-hm-${configType}" { } ''
@@ -617,7 +628,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .notifications.sound.enable and .notifications.sound.whileLocked
     and .notifications.sound.whileSharing
     and .notifications.sound.normal == "message-new-instant"
-    and .notifications.sound.agent == null
+    and .notifications.sound.agent == "message-attention"
+    and .notifications.sound.longTurn == 30
+    and .notifications.sound.events.agentDone == {"enable": true, "name": "complete"}
+    and .notifications.sound.events.agentFailed.name == "dialog-error"
     and .notifications.sound.events.screenshot == {"enable": true, "name": "screen-capture"}
     and .notifications.sound.events.powerUnplug == {"enable": false, "name": "power-unplug"}
     and .notifications.sound.events.batteryCritical.name == "battery-caution"
@@ -662,6 +676,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       || { echo "dconf's sound theme-name is not the sound theme"; exit 1; }
     test ${pkgs.lib.boolToString soundInstalled} = true \
       || { echo "the sound theme package is not installed"; exit 1; }
+    grep -q -- '--group Sounds --key Enable --type bool false' ${pkgs.writeText "kde-on" kdeSoundsOn} \
+      || { echo "KDE apps' own sounds are not turned off"; cat ${pkgs.writeText "kde-on" kdeSoundsOn}; exit 1; }
+    grep -q -- '--group Sounds --key Enable --delete' ${pkgs.writeText "kde-off" kdeSoundsOff} \
+      && ! grep -q -- '--type bool false' ${pkgs.writeText "kde-off" kdeSoundsOff} \
+      || { echo "disableKdeSounds = false still turns KDE sounds off"; cat ${pkgs.writeText "kde-off" kdeSoundsOff}; exit 1; }
     test ${
       builtins.toJSON (hm.config.dconf.settings."org/gnome/desktop/sound".theme-name or null)
     } = freedesktop \
@@ -1052,7 +1071,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # home's own, in its order.
   grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","spend","power-mode","charge-limit","night-light","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay tiles"; cat "$shell/ShellConfig.qml"; exit 1; }
-  grep -qF 'overlaySliders: ["volume","mic","brightness","external"]' "$shell/ShellConfig.qml" \
+  grep -qF 'overlaySliders: ["volume","sounds","mic","brightness","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay sliders"; cat "$shell/ShellConfig.qml"; exit 1; }
   grep -qF 'overlayTiles: ["spend","external:org.syncthing.Syncthing/sync","network"]' "$qshell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the chosen overlay tiles"; cat "$qshell/ShellConfig.qml"; exit 1; }

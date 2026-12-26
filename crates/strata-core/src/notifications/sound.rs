@@ -27,6 +27,12 @@
 //! `enable`, `whileLocked`, `whileSharing` and the lid as notification
 //! sounds do, and its event's switch, but not focus mode or app rules.
 //!
+//! **Agent turns** ([`turn`]): a hosted agent's turn that ran at least
+//! `longTurn` and ended (done, or failed) while the user was not in its
+//! agent window (#421). It follows `enable`, `whileLocked`, `whileSharing`,
+//! the lid, its event's switch and focus mode (only the focused project's
+//! agents), and is a normal sound for the burst rules.
+//!
 //! **Playing** ([`Player`]): `pw-play` reads the sound on its stdin, from a
 //! file strata-core opened and checked itself, so the player never opens a
 //! path a sender chose. One plays at a time ([`Limiter`]): a critical sound
@@ -137,6 +143,9 @@ pub struct Settings {
     pub critical: String,
     /// `None`: `normal`.
     pub agent: Option<String>,
+    /// How long a hosted agent's turn must run before its end sounds
+    /// ([`turn`]).
+    pub long_turn: Duration,
     /// Apps that play their own sounds, as rule keys.
     pub self_sounding: BTreeSet<String>,
     /// strata's own events (#420).
@@ -151,7 +160,8 @@ impl Default for Settings {
             while_sharing: false,
             normal: "message-new-instant".into(),
             critical: "dialog-warning".into(),
-            agent: None,
+            agent: Some("message-attention".into()),
+            long_turn: Duration::from_secs(30),
             self_sounding: BTreeSet::new(),
             events: crate::config::SoundEvents::default(),
         }
@@ -167,6 +177,7 @@ impl Settings {
             normal: c.normal.clone(),
             critical: c.critical.clone(),
             agent: c.agent.clone(),
+            long_turn: Duration::from_secs(c.long_turn),
             self_sounding: c
                 .self_sounding
                 .iter()
@@ -187,6 +198,9 @@ impl Settings {
             Event::PowerUnplug => &e.power_unplug,
             Event::BatteryLow => &e.battery_low,
             Event::BatteryCritical => &e.battery_critical,
+            Event::Preview => &e.preview,
+            Event::AgentDone => &e.agent_done,
+            Event::AgentFailed => &e.agent_failed,
         }
     }
 
@@ -219,6 +233,13 @@ pub enum Event {
     /// The battery warnings: notification sounds, named ([`Settings::named`]).
     BatteryLow,
     BatteryCritical,
+    /// The sound level changed (#425): one sound at the new level, shortly
+    /// after the last change (feedback; [`super::level`]).
+    Preview,
+    /// A hosted agent's long turn ended well, or failed, while the user was
+    /// elsewhere (#421; [`turn`]).
+    AgentDone,
+    AgentFailed,
 }
 
 /// What a sound is for, for the burst rules ([`Limiter`]).
@@ -255,6 +276,45 @@ pub fn feedback(event: Event, s: &Settings, locked: bool, sharing: bool) -> Opti
     heard.then(|| Request {
         names: vec![e.name.clone()],
         kind: Kind::Feedback,
+        ..Request::default()
+    })
+}
+
+/// Where the user is when a hosted agent's turn ends ([`turn`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Whereabouts {
+    pub locked: bool,
+    pub sharing: bool,
+    /// The focused project is in focus mode.
+    pub focus_mode: bool,
+    /// The focused project is the agent's.
+    pub its_project: bool,
+    /// The focused window is its project's agent window.
+    pub its_window: bool,
+}
+
+/// The sound for a hosted agent's turn that ended (`AgentDone` or
+/// `AgentFailed`) after running for `ran`, if any. It sounds only for a
+/// turn of at least `long_turn`, and only while the user is elsewhere: not
+/// in the agent's project's agent window, or behind the lock. Focus mode
+/// lets only the focused project's agents sound. The lock and a screencast
+/// count as for notification sounds; app rules do not apply. A name that
+/// cannot be found plays nothing: falling back to `agent`'s would say
+/// "needs you".
+pub fn turn(event: Event, ran: Duration, at: Whereabouts, s: &Settings) -> Option<Request> {
+    let e = s.event(event);
+    let on_it = at.its_window && !at.locked;
+    let heard = s.enable
+        && e.enable
+        && valid_name(&e.name)
+        && ran >= s.long_turn
+        && !on_it
+        && (!at.focus_mode || at.its_project)
+        && (!at.locked || s.while_locked)
+        && (!at.sharing || s.while_sharing);
+    heard.then(|| Request {
+        names: vec![e.name.clone()],
+        kind: Kind::Normal,
         ..Request::default()
     })
 }
@@ -322,9 +382,9 @@ pub type Away = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Sen
 /// How the player runs.
 #[derive(Debug, Clone)]
 pub struct PlayerConfig {
-    /// The program (`pw-play`), given the sound on stdin.
+    /// The program (`pw-play`), given the sound on stdin and
+    /// [`pw_play_args`] at the level of the moment.
     pub program: String,
-    pub args: Vec<String>,
     pub theme: String,
     /// Sound theme directories, searched in order.
     pub dirs: Vec<PathBuf>,
@@ -334,7 +394,6 @@ impl PlayerConfig {
     pub fn from_config(c: &crate::config::SoundConfig) -> Self {
         Self {
             program: c.player.clone(),
-            args: pw_play_args(c.volume),
             theme: c.theme.clone(),
             dirs: theme_dirs(
                 std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
@@ -685,9 +744,15 @@ impl Drop for Player {
 }
 
 impl Player {
-    pub fn start(config: PlayerConfig, away: Away) -> Self {
+    /// A player at `level`'s level of the moment, silent while it is
+    /// muted.
+    pub fn start(
+        config: PlayerConfig,
+        away: Away,
+        level: tokio::sync::watch::Receiver<super::level::Setting>,
+    ) -> Self {
         let shared = Arc::new(Shared::default());
-        tokio::spawn(run(shared.clone(), Arc::new(config), away));
+        tokio::spawn(run(shared.clone(), Arc::new(config), away, level));
         Self { shared }
     }
 }
@@ -741,7 +806,12 @@ fn resolve(request: &Request, config: &PlayerConfig) -> (Option<File>, Option<St
     }
 }
 
-async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
+async fn run(
+    shared: Arc<Shared>,
+    config: Arc<PlayerConfig>,
+    away: Away,
+    mut level: tokio::sync::watch::Receiver<super::level::Setting>,
+) {
     let mut limiter = Limiter::default();
     let mut playing: Option<Playing> = None;
     let mut warned = false;
@@ -750,10 +820,24 @@ async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
     // A lookup that ran over [`RESOLVE_MAX`] (a hung mount): none starts
     // until it returns, so at most one thread is ever stuck.
     let mut stuck: Option<tokio::task::JoinHandle<(Option<File>, Option<String>)>> = None;
-    while let Some(request) = shared.next().await {
+    loop {
+        // Muting cuts short the sound that is playing, as well as the next.
+        let request = tokio::select! {
+            request = shared.next() => request,
+            Ok(()) = level.changed() => {
+                if level.borrow_and_update().muted {
+                    if let Some(kill) = playing.as_mut().and_then(|p| p.kill.take()) {
+                        let _ = kill.send(());
+                    }
+                }
+                continue;
+            }
+        };
+        let Some(request) = request else { break };
         let running = playing.as_ref().filter(|p| p.running()).map(|p| p.kind);
         let admit = limiter.admit(Instant::now(), request.kind, running);
-        if admit == Admit::Drop || away().await {
+        // Muted: strata's sounds only; the toasts are not this task's.
+        if admit == Admit::Drop || level.borrow().muted || away().await {
             continue;
         }
         if stuck.as_ref().is_some_and(|j| !j.is_finished()) {
@@ -811,8 +895,10 @@ async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
                 let _ = p.done.await;
             }
         }
+        // Read as it starts, so a change since the request counts.
+        let volume = level.borrow().level;
         let child = tokio::process::Command::new(&config.program)
-            .args(&config.args)
+            .args(pw_play_args(volume))
             .stdin(Stdio::from(input))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -906,6 +992,14 @@ mod tests {
         };
         assert_eq!(
             names(choose(&agent, None, &s)),
+            Some(vec!["message-attention".into()])
+        );
+        let unset = Settings {
+            agent: None,
+            ..settings()
+        };
+        assert_eq!(
+            names(choose(&agent, None, &unset)),
             Some(vec!["message-new-instant".into()])
         );
         let own = Settings {
@@ -1124,7 +1218,6 @@ mod tests {
         // The resolver says when an installed theme had none of the names.
         let config = |theme: &str| PlayerConfig {
             program: "true".into(),
-            args: Vec::new(),
             theme: theme.into(),
             dirs: dirs.clone(),
         };
@@ -1297,6 +1390,84 @@ mod tests {
     }
 
     #[test]
+    fn agent_turns_sound_when_long_and_elsewhere() {
+        let s = settings();
+        let long = Duration::from_secs(31);
+        let away = Whereabouts::default();
+        let r = turn(Event::AgentDone, long, away, &s).unwrap();
+        assert_eq!(r.names, ["complete"]);
+        assert_eq!(r.kind, Kind::Normal);
+        assert_eq!(
+            names(turn(Event::AgentFailed, long, away, &s)),
+            Some(vec!["dialog-error".into()])
+        );
+        // A short turn: silent; the threshold counts, 0 is every turn.
+        assert!(turn(Event::AgentDone, Duration::from_secs(29), away, &s).is_none());
+        assert!(turn(Event::AgentDone, Duration::from_secs(30), away, &s).is_some());
+        let always = Settings {
+            long_turn: Duration::ZERO,
+            ..settings()
+        };
+        assert!(turn(Event::AgentDone, Duration::ZERO, away, &always).is_some());
+
+        // In its agent window: silent. In its project elsewhere: sounds.
+        let window = Whereabouts {
+            its_project: true,
+            its_window: true,
+            ..away
+        };
+        assert!(turn(Event::AgentDone, long, window, &s).is_none());
+        let project = Whereabouts {
+            its_window: false,
+            ..window
+        };
+        assert!(turn(Event::AgentDone, long, project, &s).is_some());
+        // Behind the lock its window does not count; whileLocked does.
+        let locked = Whereabouts {
+            locked: true,
+            ..window
+        };
+        assert!(turn(Event::AgentDone, long, locked, &s).is_some());
+        let strict = Settings {
+            while_locked: false,
+            ..settings()
+        };
+        assert!(turn(Event::AgentDone, long, locked, &strict).is_none());
+
+        // Focus mode: only the focused project's agents.
+        let focus = Whereabouts {
+            focus_mode: true,
+            ..away
+        };
+        assert!(turn(Event::AgentDone, long, focus, &s).is_none());
+        let own = Whereabouts {
+            its_project: true,
+            ..focus
+        };
+        assert!(turn(Event::AgentDone, long, own, &s).is_some());
+
+        // A screencast, the switches.
+        let sharing = Whereabouts {
+            sharing: true,
+            ..away
+        };
+        assert!(turn(Event::AgentDone, long, sharing, &s).is_none());
+        let off = Settings {
+            enable: false,
+            ..settings()
+        };
+        assert!(turn(Event::AgentDone, long, away, &off).is_none());
+        let mut events = crate::config::SoundEvents::default();
+        events.agent_failed.enable = false;
+        let failed_off = Settings {
+            events,
+            ..settings()
+        };
+        assert!(turn(Event::AgentFailed, long, away, &failed_off).is_none());
+        assert!(turn(Event::AgentDone, long, away, &failed_off).is_some());
+    }
+
+    #[test]
     fn feedback_follows_the_checks_but_not_focus() {
         use crate::config::EventSound;
         let s = Settings::default();
@@ -1393,7 +1564,6 @@ mod tests {
         );
         PlayerConfig {
             program: program.to_string_lossy().into_owned(),
-            args: Vec::new(),
             theme: "freedesktop".into(),
             dirs: vec![dir.join("sounds")],
         }
@@ -1443,6 +1613,15 @@ mod tests {
         }
     }
 
+    /// A level of `level`, unmuted, for a player.
+    fn at(level: f64) -> tokio::sync::watch::Receiver<super::super::level::Setting> {
+        tokio::sync::watch::channel(super::super::level::Setting {
+            level,
+            muted: false,
+        })
+        .1
+    }
+
     fn here() -> Away {
         Arc::new(|| Box::pin(async { false }))
     }
@@ -1451,7 +1630,7 @@ mod tests {
     async fn the_player_plays_one_at_a_time_and_critical_cuts_in() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("log");
-        let player = Player::start(script(tmp.path(), &log, "30"), here());
+        let player = Player::start(script(tmp.path(), &log, "30"), here(), at(0.8));
         player.chime(request("message-new-instant", false));
         assert_eq!(played(&log, 1).await, ["normal"]);
         // Still playing: dropped.
@@ -1473,7 +1652,7 @@ mod tests {
                 .join("sounds/freedesktop/stereo/screen-capture.oga"),
             "shot",
         );
-        let player = Player::start(config, here());
+        let player = Player::start(config, here(), at(0.8));
         player.chime(request("dialog-warning", true));
         assert_eq!(played(&log, 1).await, ["critical"]);
         player.chime(feedback_request("screen-capture"));
@@ -1484,7 +1663,7 @@ mod tests {
 
         // Feedback first, then a normal sound cuts it short.
         let log = tmp.path().join("log2");
-        let player = Player::start(script(tmp.path(), &log, "30"), here());
+        let player = Player::start(script(tmp.path(), &log, "30"), here(), at(0.8));
         player.chime(feedback_request("screen-capture"));
         assert_eq!(played(&log, 1).await, ["shot"]);
         player.chime(request("message-new-instant", false));
@@ -1495,7 +1674,7 @@ mod tests {
     async fn a_burst_cannot_crowd_out_a_critical_sound() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("log");
-        let player = Player::start(script(tmp.path(), &log, "30"), here());
+        let player = Player::start(script(tmp.path(), &log, "30"), here(), at(0.8));
         // All before the player task runs: the normal ones share one slot.
         for _ in 0..20 {
             player.chime(request("message-new-instant", false));
@@ -1511,12 +1690,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("log");
         let away: Away = Arc::new(|| Box::pin(async { true }));
-        let player = Player::start(script(tmp.path(), &log, "0"), away);
+        let player = Player::start(script(tmp.path(), &log, "0"), away, at(0.8));
         player.chime(request("dialog-warning", true));
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!log.exists());
 
-        let player = Player::start(script(tmp.path(), &log, "0"), here());
+        let player = Player::start(script(tmp.path(), &log, "0"), here(), at(0.8));
         player.chime(request("camera-shutter", true));
         // Missing, so nothing started: the next critical one is not held off.
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1527,6 +1706,80 @@ mod tests {
             ..Request::default()
         });
         assert_eq!(played(&log, 1).await, ["critical"]);
+    }
+
+    #[tokio::test]
+    async fn the_player_plays_at_the_level_of_the_moment_and_not_while_muted() {
+        use crate::notifications::level::Setting;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        // Logs its arguments instead of the sound.
+        let mut config = script(tmp.path(), &log, "0");
+        let program = tmp.path().join("args.sh");
+        crate::test_support::write_executable(
+            &program,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                log.display()
+            ),
+        );
+        config.program = program.to_string_lossy().into_owned();
+        let (tx, rx) = tokio::sync::watch::channel(Setting {
+            level: 0.8,
+            muted: false,
+        });
+        let player = Player::start(config, here(), rx);
+        player.chime(request("dialog-warning", true));
+        assert_eq!(
+            played(&log, 1).await,
+            ["--media-role Notification --volume 0.80 -"]
+        );
+
+        tx.send_replace(Setting {
+            level: 0.8,
+            muted: true,
+        });
+        player.chime(request("dialog-warning", true));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(played_now(&log).len(), 1);
+
+        tx.send_replace(Setting {
+            level: 0.35,
+            muted: false,
+        });
+        // Feedback: a second critical sound this soon would be a burst.
+        player.chime(feedback_request("dialog-warning"));
+        assert_eq!(
+            played(&log, 2).await[1],
+            "--media-role Notification --volume 0.35 -"
+        );
+    }
+
+    #[tokio::test]
+    async fn muting_cuts_the_playing_sound_short() {
+        use crate::notifications::level::Setting;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        let (tx, rx) = tokio::sync::watch::channel(Setting {
+            level: 0.8,
+            muted: false,
+        });
+        let player = Player::start(script(tmp.path(), &log, "30"), here(), rx);
+        player.chime(request("dialog-warning", true));
+        assert_eq!(played(&log, 1).await, ["critical"]);
+        tx.send_replace(Setting {
+            level: 0.8,
+            muted: true,
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tx.send_replace(Setting {
+            level: 0.8,
+            muted: false,
+        });
+        // Feedback never cuts a critical sound: it plays only because the
+        // critical one is gone.
+        player.chime(feedback_request("dialog-warning"));
+        assert_eq!(played(&log, 2).await, ["critical", "critical"]);
     }
 
     #[tokio::test(start_paused = true)]

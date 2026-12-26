@@ -209,9 +209,14 @@ pub struct SoundConfig {
     /// Theme sound names; "" for none.
     pub normal: String,
     pub critical: String,
-    /// An agent's; `None`: `normal`.
+    /// An agent's that needs the user (#421: `message-attention`); `None`:
+    /// `normal`.
     pub agent: Option<String>,
-    /// pw-play's stream volume, 0 to 1.
+    /// How long a hosted agent's turn must run, in seconds, before its end
+    /// sounds (#421; `events.agentDone`, `events.agentFailed`). 0: every turn.
+    pub long_turn: u64,
+    /// The starting sound level, 0 to 1 (pw-play's stream volume), until
+    /// it is changed while running (notifications::level, #425).
     pub volume: f64,
     /// Apps that play their own sounds (the home-manager module's list).
     pub self_sounding: Vec<String>,
@@ -257,6 +262,12 @@ pub struct SoundEvents {
     pub power_unplug: EventSound,
     pub battery_low: EventSound,
     pub battery_critical: EventSound,
+    /// The sound level changed (#425): one sound at the new level.
+    pub preview: EventSound,
+    /// A hosted agent's long turn ended well, or failed, while the user was
+    /// elsewhere (#421).
+    pub agent_done: EventSound,
+    pub agent_failed: EventSound,
 }
 
 impl Default for SoundEvents {
@@ -267,6 +278,9 @@ impl Default for SoundEvents {
             power_unplug: EventSound::on("power-unplug"),
             battery_low: EventSound::on("battery-low"),
             battery_critical: EventSound::on("battery-caution"),
+            preview: EventSound::on("audio-volume-change"),
+            agent_done: EventSound::on("complete"),
+            agent_failed: EventSound::on("dialog-error"),
         }
     }
 }
@@ -280,7 +294,8 @@ impl Default for SoundConfig {
             theme: "freedesktop".into(),
             normal: "message-new-instant".into(),
             critical: "dialog-warning".into(),
-            agent: None,
+            agent: Some("message-attention".into()),
+            long_turn: 30,
             volume: 0.8,
             self_sounding: Vec::new(),
             player: "pw-play".into(),
@@ -755,6 +770,11 @@ mod tests {
         assert!(config.notifications.sound.while_locked);
         assert!(!config.notifications.sound.while_sharing);
         assert_eq!(config.notifications.sound.player, "pw-play");
+        assert_eq!(
+            config.notifications.sound.agent.as_deref(),
+            Some("message-attention")
+        );
+        assert_eq!(config.notifications.sound.long_turn, 30);
     }
 
     #[test]
@@ -765,10 +785,13 @@ mod tests {
                 "sound": {
                     "enable": true, "whileLocked": false, "whileSharing": true,
                     "theme": "ocean", "normal": "message", "critical": "bell",
-                    "agent": null, "volume": 0.5, "selfSounding": ["discord"],
+                    "agent": null, "longTurn": 0, "volume": 0.5, "selfSounding": ["discord"],
                     "player": "/bin/pw-play", "themeDirs": ["/nix/store/y/share/sounds"],
                     "fallback": "/nix/store/x/share/sounds",
-                    "events": {"screenshot": {"enable": false, "name": "camera-shutter"}}
+                    "events": {
+                        "screenshot": {"enable": false, "name": "camera-shutter"},
+                        "agentFailed": {"enable": false, "name": "completion-fail"}
+                    }
                 }
             }}"#,
         )
@@ -778,6 +801,7 @@ mod tests {
         assert!(!n.sound.while_locked && n.sound.while_sharing);
         assert_eq!(n.sound.theme, "ocean");
         assert_eq!(n.sound.agent, None);
+        assert_eq!(n.sound.long_turn, 0);
         assert_eq!(n.sound.volume, 0.5);
         assert_eq!(n.sound.self_sounding, ["discord"]);
         assert_eq!(n.sound.theme_dirs, ["/nix/store/y/share/sounds"]);
@@ -796,6 +820,8 @@ mod tests {
         // The rest keep their defaults.
         assert_eq!(e.power_plug.name, "power-plug");
         assert_eq!(e.battery_critical.name, "battery-caution");
+        assert!(!e.agent_failed.enable);
+        assert_eq!(e.agent_done.name, "complete");
         assert!(e.power_unplug.enable);
         assert!(
             serde_json::from_str::<Config>(r#"{"notifications": {"sound": {"loud": 1}}}"#).is_err()

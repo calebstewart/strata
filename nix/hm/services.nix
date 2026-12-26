@@ -146,6 +146,7 @@ let
               normal
               critical
               agent
+              longTurn
               volume
               selfSounding
               events
