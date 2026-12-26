@@ -373,6 +373,7 @@ programs.strata.notifications = {
 | `notifications.sound.events.batteryLow` | `{ enable = true; name = "battery-low"; }` | The low battery warning's sound. A theme without it plays `normal`'s; off, the warning makes no sound |
 | `notifications.sound.events.batteryCritical` | `{ enable = true; name = "battery-caution"; }` | The critical battery warning's, falling back to `critical`'s |
 | `notifications.sound.events.preview` | `{ enable = true; name = "audio-volume-change"; }` | Feedback at the new level, once, after the Sounds slider or keys stop changing it |
+| `notifications.sound.events.volume` | `{ enable = false; name = "audio-volume-change"; }` | Feedback when the [volume keys](usage.md#sounds) change the output's volume, so you hear the new level. Off by default. Apart from `preview`, which is for strata's own level |
 | `notifications.sound.events.agentDone` | `{ enable = true; name = "complete"; }` | A hosted agent's turn of at least `longTurn` finished while you weren't in its agent window. In focus mode, only the focused project's agents |
 | `notifications.sound.events.agentFailed` | `{ enable = true; name = "dialog-error"; }` | The same for a turn that failed (an error, or the agent exited mid-turn). In the freedesktop theme alone it is the same file as `critical`'s. A turn a usage limit ended toasts instead |
 

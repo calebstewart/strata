@@ -230,6 +230,16 @@ async fn run(config: Config) -> Result<(), String> {
             }
         }));
     }
+    // The volume keys' sound (#422): their script calls it when
+    // `events.volume` is on; the feedback checks decide the rest.
+    let volume_sound = {
+        let notes = Arc::downgrade(&notifications);
+        notifications::volume::Volume::new(Arc::new(move || {
+            if let Some(notes) = notes.upgrade() {
+                notes.feedback(notifications::sound::Event::Volume);
+            }
+        }))
+    };
     let battery = config.battery;
     // Hyprland's events pass the screencast watch on their way to the
     // project service: no toasts while the screen is shared.
@@ -608,6 +618,7 @@ async fn run(config: Config) -> Result<(), String> {
     palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
     notifications::level::register(&mut registry, sound_level);
+    notifications::volume::register(&mut registry, volume_sound);
     let remote_lock = logind::remote(agents.clone());
     agents::rpc::register(&mut registry, agents);
     if let Some(screenshots) = screenshots {

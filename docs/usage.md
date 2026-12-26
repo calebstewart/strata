@@ -363,6 +363,8 @@ If an app you use doubles up (Discord in a browser tab, say), set it to silent w
 
 The overlay's **Sounds** slider and `Shift` with the volume keys set how loud strata's sounds are, and mute them, while running; strata keeps the setting across restarts and starts from [`sound.volume`](configuration.md#sounds) until you first change it. It covers only the sounds strata plays. An app on the built-in list plays its own, at its own level: for it to follow the slider, turn the app's own sounds off and take it off the list.
 
+The volume keys can sound too, so you hear the level you set: turn on [`sound.events.volume`](configuration.md#sounds) (off by default). A press plays one short sound at the new volume, on the default output. A held key plays about five a second, and one more after you let go, at the level it stopped at. The mute key is heard when it unmutes; the mic-mute and brightness keys make no sound. It is one of strata's sounds, so the Sounds slider and its mute, the lock screen and a screencast apply as for the others. The keys only: the overlay's volume slider and other mixers stay silent.
+
 Bursts play once: one sound at a time, at most one every 1.5 seconds. A critical sound cuts in, but critical ones too play at most once every 1.5 seconds. Sounds play through PipeWire as a notification stream, so the volume mixer shows them, and they need PipeWire running.
 
 The battery warnings have sounds of their own, `battery-low` and `battery-caution`. A theme without them plays the normal or critical sound instead.
@@ -591,6 +593,7 @@ The package installs completions for bash, zsh and fish, so `strata <Tab>` compl
 | `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
 | `strata shortcuts list \| remove <app> [<id>]` | [App shortcuts](#app-shortcuts): list them, or take one (or all of an app's) back |
 | `strata sound [level 60 \| +5 \| -5]`, `strata sound mute [on \| off \| toggle]` | strata's own [sound level](#sounds) and mute |
+| `strata sound volume-changed` | Play the [volume keys' sound](#sounds), if it is on: for your own volume binds, after they change the volume |
 | `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle), and the apps holding the machine up; `strata awake check` exits 1 while it is on or an app holds off suspend |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |

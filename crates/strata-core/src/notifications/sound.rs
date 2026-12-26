@@ -199,6 +199,7 @@ impl Settings {
             Event::BatteryLow => &e.battery_low,
             Event::BatteryCritical => &e.battery_critical,
             Event::Preview => &e.preview,
+            Event::Volume => &e.volume,
             Event::AgentDone => &e.agent_done,
             Event::AgentFailed => &e.agent_failed,
         }
@@ -236,6 +237,10 @@ pub enum Event {
     /// The sound level changed (#425): one sound at the new level, shortly
     /// after the last change (feedback; [`super::level`]).
     Preview,
+    /// The volume keys changed the system volume (#422): a sound at each
+    /// press, a held key's kept apart (feedback; [`super::volume`]). Off
+    /// by default.
+    Volume,
     /// A hosted agent's long turn ended well, or failed, while the user was
     /// elsewhere (#421; [`turn`]).
     AgentDone,
@@ -1511,6 +1516,34 @@ mod tests {
         assert!(feedback(Event::PowerPlug, &s, false, false).is_none());
         assert!(feedback(Event::Screenshot, &s, false, false).is_none());
         assert!(feedback(Event::PowerUnplug, &s, false, false).is_some());
+    }
+
+    #[test]
+    fn the_volume_keys_sound_is_off_until_asked_for() {
+        let s = Settings::default();
+        assert!(feedback(Event::Volume, &s, false, false).is_none());
+        // The preview (strata's own level) does not depend on it.
+        assert!(feedback(Event::Preview, &s, false, false).is_some());
+
+        let mut events = crate::config::SoundEvents::default();
+        events.volume.enable = true;
+        events.preview.enable = false;
+        let on = Settings {
+            events,
+            ..Settings::default()
+        };
+        let r = feedback(Event::Volume, &on, false, false).unwrap();
+        assert_eq!(r.names, ["audio-volume-change"]);
+        assert_eq!(r.kind, Kind::Feedback);
+        assert!(feedback(Event::Preview, &on, false, false).is_none());
+        // The lock and a screencast count as for any feedback.
+        assert!(feedback(Event::Volume, &on, true, false).is_some());
+        assert!(feedback(Event::Volume, &on, false, true).is_none());
+        let strict = Settings {
+            while_locked: false,
+            ..on.clone()
+        };
+        assert!(feedback(Event::Volume, &strict, true, false).is_none());
     }
 
     #[test]
