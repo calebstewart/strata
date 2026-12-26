@@ -10,7 +10,9 @@
 # gnomeKeyring.enable (#444) turns
 # gnome-keyring on and starts its secrets component, from the wrapper,
 # before the graphical session; without it the module adds neither, and
-# with gnome-keyring forced off the configuration is refused.
+# with gnome-keyring forced off the configuration is refused. The session (#445) is off by default; on, it
+# turns programs.hyprland on and adds a `strata` session whose command execs
+# the user's ~/.config/strata/session and fails without it.
 {
   pkgs,
   nixpkgs,
@@ -46,6 +48,12 @@ let
   keyringForcedOff = evalWith { gnomeKeyring.enable = true; } {
     services.gnome.gnome-keyring.enable = nixpkgs.lib.mkForce false;
   };
+  session = eval { session.enable = true; };
+  providesStrata = p: (p.providedSessions or [ ]) == [ "strata" ];
+  sessionPackage =
+    pkgs.lib.findFirst providesStrata null
+      session.services.displayManager.sessionPackages;
+  sessionCommand = session.programs.strata.session.command;
 in
 assert limited.services.upower.enable;
 assert pkgs.lib.hasInfix "battery:*:*:dmi:*\n CHARGE_LIMIT=75,85\n" limited.services.udev.extraHwdb;
@@ -83,4 +91,35 @@ assert !(plain.systemd.user.services ? "gnome-keyring-secrets");
 assert pkgs.lib.any (
   a: !a.assertion && pkgs.lib.hasInfix "programs.strata.gnomeKeyring.enable needs" a.message
 ) keyringForcedOff.assertions;
-pkgs.runCommand "strata-nixos-module" { } "touch $out"
+assert !plain.programs.hyprland.enable;
+assert !pkgs.lib.any providesStrata plain.services.displayManager.sessionPackages;
+assert session.programs.hyprland.enable;
+assert sessionPackage != null;
+# With the portals (#446) and the rest of the module beside it, nothing of
+# NixOS's own is refused.
+assert pkgs.lib.all (a: a.assertion) session.assertions;
+pkgs.runCommand "strata-nixos-module" { } ''
+  entry=${sessionPackage}/share/wayland-sessions/strata.desktop
+  grep -qxF 'Exec=${sessionCommand}' "$entry" \
+    || { echo "strata.desktop does not run session.command"; cat "$entry"; exit 1; }
+  grep -qxF 'DesktopNames=Hyprland' "$entry" \
+    || { echo "strata.desktop lacks DesktopNames"; cat "$entry"; exit 1; }
+
+  # With the user's command in place, the session execs it with its
+  # arguments: ~/.config, where home-manager links it, whatever
+  # XDG_CONFIG_HOME the display manager has.
+  export HOME=$PWD/home
+  mkdir -p "$HOME/.config/strata"
+  printf '#!/bin/sh\necho "home $*"\n' >"$HOME/.config/strata/session"
+  chmod +x "$HOME/.config/strata/session"
+  test "$(XDG_CONFIG_HOME=$PWD/xdg ${sessionCommand} a b)" = "home a b" \
+    || { echo "session.command does not exec ~/.config/strata/session"; exit 1; }
+
+  # Without it, the login fails: no fallback to an unlocked compositor.
+  rm "$HOME/.config/strata/session"
+  if ${sessionCommand} 2>err; then
+    echo "session.command succeeds without the user's command"; exit 1
+  fi
+  grep -q 'is missing' err || { echo "no message for a missing command"; cat err; exit 1; }
+  touch $out
+''

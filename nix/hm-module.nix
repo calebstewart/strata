@@ -9,6 +9,8 @@
 #   hm/spaces.nix    the comms and research spaces (declares its own options)
 #   hm/lock.nix      the lock screen and its daemon, and the Hyprland setting
 #                    they need
+#   hm/session.nix  the session's start command (start-hyprland, started
+#                    locked or not) and its link in ~/.config/strata
 #   hm/notifications.nix  the focus-mode binding and per-app rules
 #   hm/palette.nix   the palette key binding
 #   hm/agent-window.nix  the agent window key binding
@@ -61,6 +63,7 @@
     ./hm/spaces.nix
     ./hm/scratch.nix
     ./hm/lock.nix
+    ./hm/session.nix
     ./hm/notifications.nix
     ./hm/palette.nix
     ./hm/agent-window.nix

@@ -1,6 +1,6 @@
 # Configuration
 
-Every option lives under `programs.strata` in home-manager, but for the [charge limit](#power), which is set system-wide. The defaults below come from the module (`nix/hm/`), and its option descriptions have the details.
+Every option lives under `programs.strata` in home-manager, but for the [session entry](#session) and the [charge limit](#power), which are set system-wide. The defaults below come from the module (`nix/hm/`), and its option descriptions have the details.
 
 ```nix
 programs.strata = {
@@ -282,7 +282,7 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 | `lock.gnomeKeyring.lockOnSleep` | `true` | Lock the login keyring before every sleep. The first unlock after a resume needs the password, not a fingerprint. Applies only with `lock.gnomeKeyring.enable` |
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
 | `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Sets Hyprland's `misc:session_lock_xray`: the desktop can show wherever there is no lock surface, e.g. after a lock screen crash |
-| `lock.command` | (read-only) | Locks now. Pass it as Hyprland's `--locked-cmd` to start locked |
+| `lock.command` | (read-only) | Locks now. [`session.startLocked`](#session) passes it as Hyprland's `--locked-cmd` to start locked |
 | `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself (see [keep awake](usage.md#lock-and-idle) for the suspend condition) |
 | `idle.lockAfter` | `180` | Seconds before locking, or `null` |
 | `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
@@ -308,6 +308,28 @@ programs.strata.gnomeKeyring.enable = true;
 | `gnomeKeyring.enable` | `false` | Turns on `services.gnome.gnome-keyring.enable` (as a default) and adds `gnome-keyring-secrets.service`, a user unit that runs `gnome-keyring-daemon --start --components=secrets` before `graphical-session.target` |
 
 With home-manager as a NixOS module, strata warns when `lock.gnomeKeyring.enable` is on and the system does not set this option, even if it runs gnome-keyring another way. Standalone home-manager cannot see the system, so nothing warns there: set the NixOS option yourself, or on another distribution start the secrets component the same way before the session.
+
+## Session
+
+How the session starts. See [logging in](usage.md#logging-in).
+
+| Option | Default | |
+|---|---|---|
+| `session.startLocked` | `false` | Start the session locked, with strata's lock screen (Hyprland's `--locked-cmd`). For an autologin; behind a display manager it asks for the password a second time. Needs `lock.enable`, `systemd.autostart` and home-manager's Hyprland systemd integration, which start the lock screen, and Hyprland 0.56 or later |
+| `session.command` | (read-only) | Starts the session: `start-hyprland` (Hyprland 0.53 or later) with `--path` naming home-manager's Hyprland, or the `start-hyprland` on `PATH` when `wayland.windowManager.hyprland.package` is `null`. Also linked at `~/.config/strata/session` |
+
+The login entry is the system's. Import strata's NixOS module into the system configuration:
+
+```nix
+# configuration.nix, or the system's modules in a flake
+imports = [ strata.nixosModules.default ];
+programs.strata.session.enable = true;
+```
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `session.enable` | `false` | Add a `strata` session to the display manager's list, and turn `programs.hyprland.enable` on. The session runs the user's `~/.config/strata/session`; a user without one cannot log in to it |
+| `session.command` | (read-only) | What the `strata` session runs, for a greetd `initial_session` |
 
 ## Notifications
 

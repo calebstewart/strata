@@ -39,7 +39,7 @@ inputs.strata = {
 }
 ```
 
-Switch, then log in to Hyprland: strata starts with the graphical session. To try it next to your current shell, set `programs.strata.systemd.autostart = false` and run `systemctl --user start strata.target`.
+Switch, then log in to Hyprland: strata starts with the graphical session. On NixOS, strata's module adds a `strata` entry to the display manager, which can also [start locked](docs/usage.md#logging-in) for an autologin. To try it next to your current shell, set `programs.strata.systemd.autostart = false` and run `systemctl --user start strata.target`.
 
 ## Keys
 
