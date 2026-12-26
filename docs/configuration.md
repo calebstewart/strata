@@ -235,6 +235,15 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
 | `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Sets Hyprland's `misc:session_lock_xray`: the desktop can show wherever there is no lock surface, e.g. after a lock screen crash |
 | `lock.command` | (read-only) | Locks now. Pass it as Hyprland's `--locked-cmd` to start locked |
+| `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself (see [keep awake](usage.md#lock-and-idle) for the suspend condition) |
+| `idle.lockAfter` | `180` | Seconds before locking, or `null` |
+| `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
+| `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |
+| `idle.suspendCommand` | `"systemctl suspend"` | Also used by the palette's Suspend |
+| `battery.low` | `20` | Battery percentage for one low-battery notification, on battery only, once per discharge. `0`: off |
+| `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
+| `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
+| `battery.powerSaver` | `20` | Battery percentage at which strata switches to [Power saver](usage.md#status-line-and-overlay) on battery, and back to the profile before it on plugging in or 5 points above. A profile you pick in between is kept. Needs power-profiles-daemon. `0`: off |
 
 ### The login keyring
 
@@ -251,15 +260,6 @@ programs.strata.gnomeKeyring.enable = true;
 | `gnomeKeyring.enable` | `false` | Turns on `services.gnome.gnome-keyring.enable` (as a default) and adds `gnome-keyring-secrets.service`, a user unit that runs `gnome-keyring-daemon --start --components=secrets` before `graphical-session.target` |
 
 With home-manager as a NixOS module, strata warns when `lock.gnomeKeyring.enable` is on and the system runs no gnome-keyring. Standalone home-manager cannot see the system, so nothing warns there: set the NixOS option yourself, or on another distribution start the secrets component the same way before the session.
-| `idle.enable` | `true` | The hypridle chain. Turn it off to configure `services.hypridle` yourself (see [keep awake](usage.md#lock-and-idle) for the suspend condition) |
-| `idle.lockAfter` | `180` | Seconds before locking, or `null` |
-| `idle.screenOffAfter` | `300` | Seconds before the screens turn off, or `null` |
-| `idle.suspendAfter` | `600` | Seconds before suspending, or `null` |
-| `idle.suspendCommand` | `"systemctl suspend"` | Also used by the palette's Suspend |
-| `battery.low` | `20` | Battery percentage for one low-battery notification, on battery only, once per discharge. `0`: off |
-| `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
-| `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
-| `battery.powerSaver` | `20` | Battery percentage at which strata switches to [Power saver](usage.md#status-line-and-overlay) on battery, and back to the profile before it on plugging in or 5 points above. A profile you pick in between is kept. Needs power-profiles-daemon. `0`: off |
 
 ## Notifications
 

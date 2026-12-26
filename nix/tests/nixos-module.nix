@@ -56,6 +56,7 @@ assert keyringSecrets.serviceConfig.Type == "oneshot";
 assert keyringSecrets.serviceConfig.RemainAfterExit;
 assert keyringSecrets.wantedBy == [ "graphical-session-pre.target" ];
 assert keyringSecrets.before == [ "graphical-session.target" ];
+assert keyringSecrets.partOf == [ "graphical-session.target" ];
 assert keyringSecrets.after == [ "dbus.socket" ];
 assert !plain.services.gnome.gnome-keyring.enable;
 assert !(plain.systemd.user.services ? "gnome-keyring-secrets");

@@ -109,6 +109,10 @@ in
         description = "gnome-keyring's secrets component, for strata's lock screen";
         wantedBy = [ "graphical-session-pre.target" ];
         before = [ "graphical-session.target" ];
+        # Stopped with the session, so the next login in the same user
+        # manager (lingering, or another session still open) runs it again:
+        # PAM starts a new daemon then, without the component.
+        partOf = [ "graphical-session.target" ];
         after = [ "dbus.socket" ];
         serviceConfig = {
           Type = "oneshot";
