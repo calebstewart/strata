@@ -230,7 +230,7 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 |---|---|---|
 | `lock.enable` | `true` | strata's lock screen. Turn it off if another locker answers logind |
 | `lock.fingerprint.enable` | `false` | fprintd through PAM; the host must run fprintd |
-| `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password |
+| `lock.gnomeKeyring.enable` | `false` | Unlock the login keyring with the typed password. Needs gnome-keyring on the system, with its secrets component started at login: [see below](#the-login-keyring) |
 | `lock.gnomeKeyring.lockOnSleep` | `true` | Lock the login keyring before every sleep. The first unlock after a resume needs the password, not a fingerprint. Applies only with `lock.gnomeKeyring.enable` |
 | `lock.systemStatus.enable` | `true` | Battery and network in the lock screen's footer |
 | `lock.desktopFade.enable` | `false` | Fade the lock screen in from the live desktop and back out. Sets Hyprland's `misc:session_lock_xray`: the desktop can show wherever there is no lock surface, e.g. after a lock screen crash |
@@ -244,6 +244,22 @@ programs.strata.tray.hidden = [ "nm-applet" ];
 | `battery.critical` | `10` | Battery percentage for a critical notification that stays until dismissed (or the battery charges). `0`: off |
 | `battery.criticalAction` | `"none"` | `"suspend"` or `"hibernate"` a minute after the critical notification, if still on battery. Never while charging |
 | `battery.powerSaver` | `20` | Battery percentage at which strata switches to [Power saver](usage.md#status-line-and-overlay) on battery, and back to the profile before it on plugging in or 5 points above. A profile you pick in between is kept. Needs power-profiles-daemon. `0`: off |
+
+### The login keyring
+
+`lock.gnomeKeyring.enable` hands the typed password to `pam_gnome_keyring`, which needs the system's gnome-keyring daemon with its secrets component already running. The daemon PAM starts at login does not start that component by itself. Until something asks for `org.freedesktop.secrets`, an unlock is refused as if the password were wrong. That is the first unlock after an autologin that starts locked. strata's NixOS module starts the component before the graphical session:
+
+```nix
+# configuration.nix, or the system's modules in a flake
+imports = [ strata.nixosModules.default ];
+programs.strata.gnomeKeyring.enable = true;
+```
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `gnomeKeyring.enable` | `false` | Turns on `services.gnome.gnome-keyring.enable` (as a default) and adds `gnome-keyring-secrets.service`, a user unit that runs `gnome-keyring-daemon --start --components=secrets` before `graphical-session.target` |
+
+With home-manager as a NixOS module, strata warns when `lock.gnomeKeyring.enable` is on and the system does not set this option, even if it runs gnome-keyring another way. Standalone home-manager cannot see the system, so nothing warns there: set the NixOS option yourself, or on another distribution start the secrets component the same way before the session.
 
 ## Session
 
@@ -392,6 +408,10 @@ Options under `programs.strata.sharePicker`; see [sharing the screen](usage.md#s
 | `rememberByDefault` | `false` | "Let the app share this again without asking" starts on (xdph's `screencopy:allow_token_by_default`) |
 | `extraConfig` | `""` | More xdph settings, in its syntax, after strata's; a value set here wins. Put them here rather than writing `xdph.conf` yourself, which would collide |
 
+## Hyprland's dialogs
+
+`programs.strata.dialogs.enable` (default `true`) shows Hyprland's own dialogs, "Application Not Responding" and permission requests, on a strata card ([usage](usage.md#an-app-not-responding)). It puts a `hyprland-dialog` in your profile, which Hyprland finds on its `PATH` before hyprland-guiutils' (nixpkgs' Hyprland only appends that one to `PATH`). It runs `strata dialog`, and hyprland-guiutils' dialog whenever the card can't be shown. Off: Hyprland's own dialog, as without strata.
+
 ## Portals
 
 Options under `programs.strata.portals`; see [Portals](design.md#portals). They set `xdg.portal`, write `~/.config/xdg-desktop-portal/strata-portals.conf`, and set the session's `XDG_CURRENT_DESKTOP` to `strata:Hyprland` (through Hyprland's `env`, and for the frontend's own unit in `~/.config/systemd/user/xdg-desktop-portal.service.d/strata.conf`; with Hyprland's `misc:disable_xdg_env_checks`, so it does not warn about it). The portal frontend reads its configuration when it starts: a change applies from the next login, or `systemctl --user restart xdg-desktop-portal`. Installs xdg-desktop-portal-gtk and strata's backend; xdg-desktop-portal-hyprland comes with home-manager's Hyprland module.
@@ -399,7 +419,41 @@ Options under `programs.strata.portals`; see [Portals](design.md#portals). They 
 | Option | Default | |
 |---|---|---|
 | `enable` | `true` | strata's routing and backend. Off: no `strata-portals.conf`, and `XDG_CURRENT_DESKTOP` is Hyprland's own |
-| `routes` | `{}` | Backends per interface, merged over strata's (`default` = `hyprland`, `gtk`; `org.freedesktop.impl.portal.Settings`, `org.freedesktop.impl.portal.Access`, `org.freedesktop.impl.portal.Notification`, `org.freedesktop.impl.portal.AppChooser` and `org.freedesktop.impl.portal.FileChooser` = `strata`, `gtk`; `org.freedesktop.impl.portal.Wallpaper` = `none`; `org.freedesktop.impl.portal.Inhibit` = `strata`; `org.freedesktop.impl.portal.Screenshot` = `strata`; with Hyprland's Lua config, `org.freedesktop.impl.portal.GlobalShortcuts` = `strata`). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ]; }` |
+| `secret.enable` | on with `lock.gnomeKeyring.enable`, or with NixOS's `services.gnome.gnome-keyring.enable` | Serve the Secret portal from gnome-keyring: installs its `.portal` file and routes Secret to it. Only where gnome-keyring is the session's Secret Service |
+| `routes` | `{}` | Backends per interface, merged over strata's (the table below). Keys are `org.freedesktop.impl.portal.<Name>` or `default`; values list `.portal` names in order of preference, `none` or `*`. Example: `{ "org.freedesktop.impl.portal.FileChooser" = [ "gtk" ]; }` |
+
+Which backend serves what, with strata's routes (interfaces are `org.freedesktop.impl.portal.<Name>`; where two backends are listed, the second serves only when the first is missing):
+
+| Interface | Backend | |
+|---|---|---|
+| Settings | strata, gtk | Both answer: strata the scheme, accent, contrast and reduced motion, gtk GTK's own keys (fonts, cursor) |
+| Access, Notification, AppChooser, FileChooser | strata, gtk | strata's cards and palette |
+| Inhibit, Screenshot, Background | strata | |
+| GlobalShortcuts | strata | With Hyprland's Lua config; with hyprlang it falls to `default`, and so to hyprland |
+| Wallpaper | `none` | Nothing reads what gtk's would write, so apps are told there is none |
+| Secret | gnome-keyring | With `secret.enable`; otherwise nobody |
+| ScreenCast, InputCapture | hyprland | By `default`. The picker for ScreenCast is strata's ([Sharing the screen](#sharing-the-screen)) |
+| Print, Account, Email, DynamicLauncher, Lockdown | gtk | By `default` |
+| Anything else (RemoteDesktop, Clipboard, Usb, …) | nobody | `default` is `hyprland`, `gtk`, and neither has them |
+
+**Add no other backends.** xdg-desktop-portal-gtk and -hyprland come with strata, as above. xdg-desktop-portal-wlr serves only Screenshot and ScreenCast, which strata and hyprland already have, and the routes never pick it; xdg-desktop-portal-gnome and -kde need their own shells. One of these in home-manager's `xdg.portal.extraPortals` gets a warning, unless a route names it. A system configuration carried over from plain Hyprland that lists wlr, gtk and hyprland in `xdg.portal.extraPortals` can drop all three.
+
+**On NixOS,** home-manager's `xdg.portal`, when home-manager is a NixOS module with `useUserPackages`, refuses to evaluate unless the system links `/share/xdg-desktop-portal` and `/share/applications`. strata's NixOS module (`imports = [ strata.nixosModules.default ];`, as under [Power](#power)) does that by turning on NixOS's `xdg.portal.enable`, with xdg-desktop-portal-gtk and the same `default` route as a config package (in the system profile's `share/xdg-desktop-portal`, which the frontend reads last). It writes nothing to `/etc/xdg/xdg-desktop-portal`, so routes the system keeps there (`xdg.portal.config`) still apply to what the home's file leaves unserved. `programs.hyprland.enable` sets the same and adds xdg-desktop-portal-hyprland; the two go together. Nothing else is needed of the system.
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `portals.enable` | `true` | Sets `xdg.portal.enable` (as a default) and adds xdg-desktop-portal-gtk to `xdg.portal.extraPortals`. Off: link the two paths yourself (`environment.pathsToLink`), or leave it to `programs.hyprland.enable` |
+
+## Electron and Chromium apps
+
+Electron and Chromium apps run under XWayland unless told otherwise, and come out blurry at a fractional scale. strata tells them to use Wayland, in two halves:
+
+| Option | Module | Default | |
+|---|---|---|---|
+| `ozoneWayland.enable` | home-manager | `true` | Sets `ELECTRON_OZONE_PLATFORM_HINT=auto`, which Electron 28 to 37 read (later ones pick Wayland themselves): through Hyprland's `env`, for what Hyprland starts, and in systemd's user environment (`systemd.user.sessionVariables`, as a default), for what strata starts. A value of your own in `systemd.user.sessionVariables` is used for both |
+| `ozoneWayland.enable` | NixOS | `true` | Sets `NIXOS_OZONE_WL=1` (`environment.sessionVariables`, as a default), which nixpkgs' Electron and Chromium wrappers read. Needs strata's NixOS module (`strata.nixosModules.default`) in the system configuration |
+
+Both apply from the next login. A flag for one app (`commandLineArgs`) and the GPU's video drivers stay yours.
 
 ## Polkit
 

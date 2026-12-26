@@ -43,6 +43,18 @@
 //   Esc         this time
 //   Tab         move between the buttons
 //
+// Hyprland's own dialogs (#456) use it too: a `hyprland` dialog is one
+// Hyprland asked through strata's stand-in hyprland-dialog, with its
+// buttons (hyprdialog.js). One about a window that stopped responding is
+// worded as strata words things, Force quit and Wait, with the keyboard on
+// Wait; any other shows Hyprland's title, text (bold, italics and line
+// breaks kept) and buttons, none focused:
+//
+//   Enter       the focused button (500 ms after the card appears)
+//   Space       the focused button
+//   Esc         Wait (not responding), else close with no button
+//   Tab         move between the buttons
+//
 // One exclusive card at a time with the polkit card (#359): this one waits
 // while an older polkit request shows (polkit.js), and comes up fresh, not
 // armed, when it is gone.
@@ -54,6 +66,7 @@ import ".."
 import "../agents"
 import "access.js" as Access
 import "background.js" as Background
+import "hyprdialog.js" as HyprDialog
 import "shortcuts.js" as Shortcuts
 import "../polkit/polkit.js" as Polkit
 
@@ -73,7 +86,10 @@ PanelWindow {
     readonly property bool isShortcuts: dialog?.kind === "shortcuts"
     // An app running in the background (#297), not an Access dialog.
     readonly property bool isBackground: dialog?.kind === "background"
-    readonly property var choices: isShortcuts || isBackground ? [] : body.choices ?? []
+    // One of Hyprland's dialogs (#456), not a portal's.
+    readonly property bool isHyprland: dialog?.kind === "hyprland"
+    readonly property var hyprButtons: isHyprland ? HyprDialog.buttons(body) : []
+    readonly property var choices: isShortcuts || isBackground || isHyprland ? [] : body.choices ?? []
     readonly property int dialogId: dialog?.id ?? -1
     // An older polkit request has the screen (#359).
     readonly property bool waiting: Polkit.portalWaits(dialog, Polkit.queue(StrataState.parts.polkit), StrataState.parts.notifications?.locked === true)
@@ -99,11 +115,11 @@ PanelWindow {
     readonly property var entry: dialog && dialog.appId ? DesktopEntries.byId(dialog.appId) ?? DesktopEntries.heuristicLookup(dialog.appId) : null
     // A background dialog names the app as the frontend does when no
     // desktop entry does.
-    readonly property var head: Access.header(entry?.name || (isBackground ? body.name ?? "" : ""), dialog?.appId ?? "")
+    readonly property var head: isHyprland ? HyprDialog.header(body, entry?.name ?? "") : Access.header(entry?.name || (isBackground ? body.name ?? "" : ""), dialog?.appId ?? "")
 
-    readonly property string title: isShortcuts ? head.name + " wants keys that work everywhere" : isBackground ? Background.title(head.name) : body.title ?? ""
-    readonly property string subtitle: isShortcuts ? "They work in every project, even when " + head.name + " is not focused." : isBackground ? Background.subtitle : body.subtitle ?? ""
-    readonly property string bodyText: isShortcuts ? (body.persistent === false ? "This app has no id, so these last only until it quits." : "") : isBackground ? "" : body.body ?? ""
+    readonly property string title: isHyprland ? HyprDialog.title(body, head.name) : isShortcuts ? head.name + " wants keys that work everywhere" : isBackground ? Background.title(head.name) : body.title ?? ""
+    readonly property string subtitle: isHyprland ? HyprDialog.subtitle(body) : isShortcuts ? "They work in every project, even when " + head.name + " is not focused." : isBackground ? Background.subtitle : body.subtitle ?? ""
+    readonly property string bodyText: isHyprland ? HyprDialog.bodyText(body) : isShortcuts ? (body.persistent === false ? "This app has no id, so these last only until it quits." : "") : isBackground ? "" : body.body ?? ""
     readonly property string grantLabel: isShortcuts ? (Shortcuts.allowed(rows) > 0 ? "Allow " + Shortcuts.allowed(rows) : "Allow none") : body.grantLabel || "Allow"
 
     onDialogIdChanged: reset()
@@ -116,7 +132,7 @@ PanelWindow {
         rows = isShortcuts ? Shortcuts.initialRows(body) : [];
         armed = false;
         answering = false;
-        focusIndex = isBackground ? Background.firstFocus : -1;
+        focusIndex = isBackground ? Background.firstFocus : isHyprland ? HyprDialog.firstFocus(body) : -1;
         openList = -1;
         if (dialog) {
             arming.restart();
@@ -213,6 +229,33 @@ PanelWindow {
         });
     }
 
+    // A Hyprland dialog's answer: a button's index (Hyprland's), or
+    // "close" for none.
+    function answerHyprland(result) {
+        if (!dialog || answering)
+            return;
+        answering = true;
+        const params = result === "close" ? HyprDialog.closed(dialog.id) : HyprDialog.answer(dialog.id, result);
+        StrataState.call("portal.dialog.answer", params, err => {
+            answering = false;
+            if (err)
+                console.warn("strata: portal.dialog.answer failed:", JSON.stringify(err));
+        });
+    }
+
+    function hyprlandKey(event) {
+        const key = event.key;
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+        const name = key === Qt.Key_Escape ? "escape" : key === Qt.Key_Backtab || (key === Qt.Key_Tab && shift) ? "backtab" : key === Qt.Key_Tab ? "tab" : key === Qt.Key_Return || key === Qt.Key_Enter ? "enter" : key === Qt.Key_Space ? "space" : "";
+        if (name === "")
+            return;
+        const r = HyprDialog.key(body, name, focusIndex, armed, event.isAutoRepeat);
+        focusIndex = r.focus;
+        if (r.result !== null)
+            answerHyprland(r.result);
+        event.accepted = true;
+    }
+
     function backgroundKey(event) {
         const key = event.key;
         const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
@@ -246,6 +289,10 @@ PanelWindow {
         const key = event.key;
         if (isBackground) {
             backgroundKey(event);
+            return;
+        }
+        if (isHyprland) {
+            hyprlandKey(event);
             return;
         }
         if (capturing >= 0) {
@@ -363,7 +410,7 @@ PanelWindow {
                         width: Theme.tileIconSize
                         height: width
                         name: root.head.name
-                        icons: [root.entry?.icon ?? "", root.body.icon ?? ""]
+                        icons: [root.entry?.icon ?? "", root.isHyprland ? (root.body.window ? "" : "hyprland") : root.body.icon ?? ""]
                     }
 
                     Column {
@@ -411,7 +458,9 @@ PanelWindow {
                     visible: text !== ""
                     width: parent.width
                     wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
+                    // Hyprland's text keeps its bold, italics and breaks
+                    // (hyprdialog.js escapes the rest); all else is plain.
+                    textFormat: root.isHyprland ? Text.StyledText : Text.PlainText
                     text: root.bodyText
                     color: Theme.text3
                     font: Theme.hint
@@ -726,6 +775,26 @@ PanelWindow {
                         y: Theme.spaceXs
                         spacing: Theme.spaceS
 
+                        // A Hyprland dialog's (#456).
+                        Repeater {
+                            model: root.hyprButtons
+
+                            FocusRing {
+                                required property var modelData
+                                required property int index
+
+                                on: root.focusIndex === index
+                                ChatButton {
+                                    label: modelData.label
+                                    primary: modelData.primary
+                                    tone: modelData.danger ? Theme.error : Theme.accent
+                                    tinted: modelData.danger
+                                    available: !root.answering
+                                    onClicked: root.answerHyprland(modelData.index)
+                                }
+                            }
+                        }
+
                         // A background dialog's three.
                         Repeater {
                             model: root.isBackground ? Background.buttons : []
@@ -747,7 +816,7 @@ PanelWindow {
                         }
 
                         FocusRing {
-                            visible: !root.isBackground
+                            visible: !root.isBackground && !root.isHyprland
                             on: root.focusIndex === root.grantIndex
                             ChatButton {
                                 label: root.grantLabel
@@ -758,7 +827,7 @@ PanelWindow {
                             }
                         }
                         FocusRing {
-                            visible: !root.isBackground
+                            visible: !root.isBackground && !root.isHyprland
                             on: root.focusIndex === root.denyIndex
                             ChatButton {
                                 label: root.body.denyLabel || "Deny"
@@ -777,7 +846,7 @@ PanelWindow {
                         anchors.right: parent.right
                         y: parent.hintBeside ? buttons.y + (buttons.height - height) / 2 : buttons.y + buttons.height + Theme.spaceS
                         textFormat: Text.PlainText
-                        text: root.isBackground ? "Enter picks · Esc lets it run this time" : root.capturing >= 0 ? "Press the new key · Esc keeps the old" : root.isShortcuts && root.focusIndex >= 0 && root.focusIndex < root.rows.length ? "Space ticks · Enter changes the key" : "Enter allows · Esc denies"
+                        text: root.isHyprland ? HyprDialog.hint(root.body) : root.isBackground ? "Enter picks · Esc lets it run this time" : root.capturing >= 0 ? "Press the new key · Esc keeps the old" : root.isShortcuts && root.focusIndex >= 0 && root.focusIndex < root.rows.length ? "Space ticks · Enter changes the key" : "Enter allows · Esc denies"
                         color: root.armed ? Theme.text2 : Theme.text3
                         font: Theme.hint
                     }

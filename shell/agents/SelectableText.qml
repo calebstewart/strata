@@ -31,6 +31,12 @@
 // only adds tags between characters); Ctrl swaps which one is drawn and
 // keeps the selection, so the characters, the selection and what is copied
 // never change. Text without an address never changes with Ctrl.
+//
+// `refs` are other ranges that act on Ctrl+click as addresses do (a sent
+// prompt's session references): [{start, end, ...}] in `content`'s
+// characters. Ctrl+click on one is `refActivated(ref)`; `hoveredRef` is the
+// one under the pointer, with or without Ctrl. Drawing them is the
+// caller's (`runs`).
 import QtQuick
 import ".."
 import "syntax.js" as Syntax
@@ -45,7 +51,11 @@ TextEdit {
     property string content: ""
     // Syntax spans for plain `content`; null for none.
     property var runs: null
+    // Ranges that act on Ctrl+click, and the one under the pointer.
+    property var refs: []
+    readonly property var hoveredRef: pointer.hovered && refs.length > 0 ? refAt(pointer.point.position.x, pointer.point.position.y) : null
     signal escaped
+    signal refActivated(var ref)
 
     // Markup that is only strata-core's tags, without attributes: b, i, s,
     // code, br, Markdown.qml's `<font color="#...">` for code, and links as
@@ -152,6 +162,14 @@ TextEdit {
         return Links.at(found.addresses, c);
     }
 
+    // The range of `refs` at a point, or null.
+    function refAt(x, y) {
+        const c = charAt(x, y);
+        if (c < 0)
+            return null;
+        return refs.find(r => c >= r.start && c < r.end) ?? null;
+    }
+
     // Opens an address in the browser. strata-core only links these, and
     // links.js only finds http and https; check again all the same.
     function open(address) {
@@ -201,7 +219,7 @@ TextEdit {
     HoverHandler {
         id: pointer
 
-        cursorShape: edit.hoveredAddress !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
+        cursorShape: edit.hoveredAddress !== "" || (Modifiers.ctrl && edit.hoveredRef !== null) ? Qt.PointingHandCursor : Qt.IBeamCursor
         onPointChanged: edit.noteModifiers(point.modifiers)
     }
 
@@ -212,8 +230,16 @@ TextEdit {
         acceptedModifiers: Qt.ControlModifier
         gesturePolicy: TapHandler.DragThreshold
         onTapped: point => {
-            if (tapCount === 1)
-                edit.open(edit.addressAt(point.position.x, point.position.y));
+            if (tapCount !== 1)
+                return;
+            const address = edit.addressAt(point.position.x, point.position.y);
+            if (address !== "") {
+                edit.open(address);
+                return;
+            }
+            const ref = edit.refAt(point.position.x, point.position.y);
+            if (ref !== null)
+                edit.refActivated(ref);
         }
     }
 }

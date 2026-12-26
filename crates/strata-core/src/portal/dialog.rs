@@ -154,6 +154,17 @@ impl Dialogs {
     /// As [`Self::ask`], calling `listed` with the dialog's id once it is in
     /// the part, so the caller can [`Self::update`] it meanwhile.
     pub async fn ask_with(&self, ask: Ask, listed: impl FnOnce(u64) + Send) -> Answer {
+        self.ask_watched(ask, listed, || {}).await
+    }
+
+    /// As [`Self::ask_with`], calling `on_shown` once a shell says it shows
+    /// the dialog (not when it never does).
+    pub async fn ask_watched(
+        &self,
+        ask: Ask,
+        listed: impl FnOnce(u64) + Send,
+        on_shown: impl FnOnce() + Send,
+    ) -> Answer {
         let monitor = self.placer.monitor(&ask.app_id).await;
         let (shown_tx, mut shown_rx) = oneshot::channel();
         let (answer_tx, mut answer_rx) = oneshot::channel();
@@ -192,6 +203,7 @@ impl Dialogs {
                     tracing::warn!("portal: no shell showed dialog {id}; answering 2");
                     return Answer::other();
                 }
+                on_shown();
             }
         }
         answer_rx.await.unwrap_or_else(|_| Answer::other())

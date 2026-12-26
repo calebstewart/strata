@@ -116,6 +116,25 @@ let
   // lib.optionalAttrs isLua {
     "org.freedesktop.impl.portal.GlobalShortcuts" = [ "strata" ];
   };
+
+  # Backends strata's routes never pick (#446): wlr has nothing xdph lacks,
+  # and gnome's and kde's want their own shell. One named in a route (or a
+  # `*` route) was asked for, and is left alone.
+  strayNames = {
+    xdg-desktop-portal-wlr = "wlr";
+    xdg-desktop-portal-gnome = "gnome";
+    xdg-desktop-portal-kde = "kde";
+  };
+  routed = lib.concatMap (lib.splitString ";") (
+    lib.attrValues (config.xdg.portal.config.strata or { })
+  );
+  strays = lib.filter (
+    p:
+    let
+      name = strayNames.${lib.getName p} or null;
+    in
+    name != null && !lib.elem name routed && !lib.elem "*" routed
+  ) config.xdg.portal.extraPortals;
 in
 {
   options.programs.strata.portals = {
@@ -169,8 +188,8 @@ in
         Backends per portal interface, in order of preference, merged over
         strata's own (`default` is `hyprland`, `gtk`; `Wallpaper` is
         `none`; `Settings`, `Access`, `Notification`, `AppChooser` and
-        `FileChooser` are `strata`, `gtk`; `Inhibit` and
-        `Screenshot` are `strata`, and so is `GlobalShortcuts` with
+        `FileChooser` are `strata`, `gtk`; `Inhibit`, `Screenshot` and
+        `Background` are `strata`, and so is `GlobalShortcuts` with
         Hyprland's Lua config; `Secret` is `gnome-keyring` with
         `portals.secret.enable`). A key is an interface's implementation name
         (`org.freedesktop.impl.portal.<Name>`) or `default`; a value lists
@@ -183,6 +202,14 @@ in
   config = lib.mkIf (cfg.enable && portals.enable) (
     lib.mkMerge [
       {
+        warnings = lib.optional (strays != [ ]) ''
+          xdg.portal.extraPortals holds ${lib.concatMapStringsSep ", " lib.getName strays}, which
+          strata's portal routing never uses: xdg-desktop-portal-hyprland, -gtk
+          and strata's own backend serve every interface it routes. Remove it,
+          or name it in programs.strata.portals.routes for the interfaces it
+          should serve.
+        '';
+
         xdg.portal = {
           enable = true;
           extraPortals = [

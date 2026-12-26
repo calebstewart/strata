@@ -12,9 +12,10 @@ var segmentsMax = 4;
 
 // The dialogs the card shows, oldest first (the part's order): Access
 // dialogs, apps' global shortcuts (#293, shortcuts.js) and apps running in
-// the background (#297, background.js).
+// the background (#297, background.js), and Hyprland's own dialogs (#456,
+// hyprdialog.js).
 function queue(dialogs) {
-    return (dialogs ?? []).filter(d => d.kind === "access" || d.kind === "shortcuts" || d.kind === "background");
+    return (dialogs ?? []).filter(d => d.kind === "access" || d.kind === "shortcuts" || d.kind === "background" || d.kind === "hyprland");
 }
 
 function kindOf(choice) {
