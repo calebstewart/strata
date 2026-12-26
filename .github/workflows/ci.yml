@@ -43,18 +43,20 @@ jobs:
           name: calebstewart
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-      # The one QML check that is timing-sensitive under load (CLAUDE.md,
-      # "Flaky under load"), built before the rest so that nothing runs
-      # beside it, and tried twice. The flake check below then finds it
+      # The QML checks that are timing-sensitive under load (CLAUDE.md,
+      # "Flaky under load"), each built before the rest so that nothing runs
+      # beside it, and tried twice. The flake check below then finds them
       # built. Nothing else is retried: any other check fails the first
       # time it fails. (The two timed Rust tests retry in nextest.)
-      - name: The conversation check, alone
+      - name: The timing-sensitive checks, alone
         run: |
-          check=.#checks.x86_64-linux.conversation
-          nix build --no-link -L "$check" || {
-            echo "::warning title=conversation check retried::Its first attempt failed; see the log."
-            nix build --no-link -L "$check"
-          }
+          for name in conversation design-page; do
+            check=.#checks.x86_64-linux.$name
+            nix build --no-link -L "$check" || {
+              echo "::warning title=$name check retried::Its first attempt failed; see the log."
+              nix build --no-link -L "$check"
+            }
+          done
 
       - name: nix flake check
         run: nix flake check --keep-going -L

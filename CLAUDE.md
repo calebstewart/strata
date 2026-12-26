@@ -103,9 +103,9 @@ cache, saved from main only.
 It has no path filters, so the required check always reports. The docs
 workflow (`pages.yml`) keeps its filters: it only deploys, from main.
 
-The `conversation` check is built first, alone, and tried twice; a
-"conversation check retried" warning on the run means its first attempt
-failed. No other check is retried.
+The `conversation` and `design-page` checks are built first, each alone,
+and tried twice; a "… check retried" warning on the run means a first
+attempt failed. No other check is retried.
 
 ### Flaky under load
 
@@ -114,6 +114,8 @@ one at the same time. A few timing-sensitive tests can fail then and pass
 alone:
 
 - the `conversation` QML check (scroll and follow);
+- the `design-page` QML check (its waits of 3 s for a pick in the page;
+  seen on a CI runner, in `test_7_text_index_edges`);
 - `notifications::markup::tests::many_script_tags_stay_fast` and
   `agents::messages::highlight::tests::hostile_input_is_quick` (time limits).
 
