@@ -33,13 +33,61 @@ programs.strata = {
 
 | Option | Default | |
 |---|---|---|
-| `palette` | Catppuccin Mocha | base16 palette (`base00`–`base0F`, hex without `#`). Every colour comes from it: the shell, lock screen, Hyprland borders and Alacritty |
+| `palette` | Catppuccin Mocha | base16 palette (`base00`–`base0F`, hex without `#`). Every colour comes from it: the shell, lock screen, Hyprland borders, Alacritty, and GTK and Qt apps ([Other apps' theme](#other-apps-theme)) |
 | `fonts.sans.family` / `.package` | `"Inter"` / `pkgs.inter` | UI font. A `package` of `null` installs nothing |
 | `fonts.mono.family` / `.package` | `"JetBrains Mono"` / `pkgs.jetbrains-mono` | Monospace font |
 
 Apps follow the palette through the Settings portal ([Portals](design.md#portals)): light or dark (light when `base00` is brighter than `base05`) and the accent (`base0D`). A home-manager switch tells open apps, without restarting them.
 
 With `programs.alacritty.enable`, strata sets Alacritty's colours and font as defaults. Your own `colors.*` and `font.*` settings win. strata does not turn Alacritty on itself.
+
+### Other apps' theme
+
+GTK 3 and 4, Qt, hyprtoolkit, the cursor and the icon theme follow the palette too, so other apps' windows are drawn in strata's colours. This is on by default, and it turns home-manager's `gtk.enable` and `qt.enable` on.
+
+**When you update to it:** home-manager now writes `~/.config/gtk-3.0/gtk.css` and `settings.ini`, the same two under `gtk-4.0`, `~/.gtkrc-2.0`, `~/.config/qt6ct/qt6ct.conf`, `~/.config/hypr/hyprtoolkit.conf` and, for the cursor, `default/index.theme` and `Adwaita` under both `~/.icons` and `~/.local/share/icons` (with `theme.qt.qt5`, `~/.config/qt5ct/qt5ct.conf` too; with hyprqt6engine, `~/.config/hypr/hyprqt6engine.conf` in place of qt6ct's). If you keep one of these by hand, the switch stops ("would be clobbered") until you move it away, or turn that part off. With another theming module (Stylix, catppuccin/nix), turn one of the two off. `theme.enable = false` sets none of this, as before.
+
+| Option | Default | |
+|---|---|---|
+| `theme.enable` | `true` | Everything in this section |
+| `theme.gtk.enable` | `true` | GTK 3 uses the adw-gtk3 theme (`adw-gtk3-dark` on a dark palette). GTK 4 and libadwaita use no theme. Both get libadwaita's named colours from the palette in `gtk.css`: the window, views, sidebars, cards, popovers, the accent, and the destructive, success, warning and error colours. dconf's `org/gnome/desktop/interface` gets `color-scheme`, `gtk-theme`, `icon-theme`, `cursor-theme` and `cursor-size`; writing dconf needs the dconf service, as for [sounds](#sounds) |
+| `theme.qt.enable` | `true` | A Qt platform theme with the Fusion style and a colour scheme from the palette. Sets `QT_QPA_PLATFORMTHEME` for the session, in Hyprland's `env` too. Qt's fonts are left as they were |
+| `theme.qt.engine` | `"qt6ct"` | The platform theme. `"hyprqt6engine"` is Hyprland's own, for Qt 6 only; it is not in nixpkgs, so it needs `theme.qt.package`. Its settings go to `~/.config/hypr/hyprqt6engine.conf` |
+| `theme.qt.package` | `null` | The hyprqt6engine package, as its own flake builds it |
+| `theme.qt.qt5` | `false` | Theme Qt 5 apps too, through qt5ct, which brings Qt 5's libraries along. With `engine = "qt6ct"` only |
+| `theme.hyprtoolkit.enable` | `true` | `hypr/hyprtoolkit.conf` from the palette and `fonts`, for Hyprland's own dialogs and hyprtoolkit apps |
+| `theme.cursor` | `{ package = pkgs.adwaita-icon-theme; name = "Adwaita"; size = 24; }` | The cursor theme, set through `home.pointerCursor`, and in Hyprland's `env` and systemd's user environment. `null` leaves the cursor alone |
+| `theme.icons` | `{ package = pkgs.papirus-icon-theme; name = { dark = "Papirus-Dark"; light = "Papirus-Light"; }; }` | The icon theme, for GTK, Qt and hyprtoolkit. `null` leaves icons alone |
+
+A `name` is a string, or `{ dark = …; light = …; }` to pick by the palette. Neither the cursor nor the icons are recoloured from the palette.
+
+Every setting is a default, so home-manager's own options win where you set them: `gtk.theme` or `gtk.gtk3.theme`, `gtk.iconTheme`, `gtk.gtk3.extraCss` and `gtk.gtk4.extraCss` (yours replaces strata's colours), `home.pointerCursor.*`, `qt.platformTheme`. An icon theme or a cursor you set there also reaches Qt, hyprtoolkit, dconf and Hyprland. A `qt.qt6ctSettings` key of your own joins strata's. With a `qt.platformTheme` or a `qt.style.name` of your own, strata writes no Qt settings.
+
+The cursor is read from `home.pointerCursor` alone, and a cursor you name there keeps home-manager's size (32) unless you set one. If you set yours elsewhere (`gtk.cursorTheme`, or `XCURSOR_THEME` in Hyprland's `env`), move it to `home.pointerCursor` or set `theme.cursor = null`, or the two will disagree.
+
+```nix
+programs.strata.theme = {
+  icons = {
+    package = pkgs.adwaita-icon-theme;
+    name = "Adwaita";
+  };
+  qt.qt5 = true;
+};
+```
+
+What a palette change reaches without restarting apps:
+
+| | After a home-manager switch |
+|---|---|
+| Light or dark and the accent, through the portal and dconf | Open apps |
+| GTK's colours (`gtk.css`) | Apps started afterwards: GTK reads its stylesheet once |
+| Qt's colours with qt6ct | Open apps, a few seconds later: qt6ct watches its settings |
+| Qt's colours with hyprqt6engine, hyprtoolkit, icons | Apps started afterwards |
+| The cursor | The next login |
+
+So after going from a dark palette to a light one, a GTK app that was open is light with the old colours until it is restarted.
+
+Not covered: KDE apps (Dolphin, Okular) take some colours from `kdeglobals`, which qt6ct does not set, so parts of them keep Breeze's. Chromium and Electron apps follow only the portal's light or dark and accent.
 
 ## Keys
 

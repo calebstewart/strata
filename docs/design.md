@@ -45,7 +45,7 @@ The shell reads and drives PipeWire, NetworkManager, BlueZ and UPower directly t
 | **Quickshell (QML) for every surface** | Layer-shell panels, session lock, PAM and Wayland clients in one toolkit, themed from one place |
 | **The lock screen and design viewer are separate processes** | A crash in the shell cannot unlock the session, and Chromium never runs inside the shell |
 | **Packaged as a flake with a home-manager module** | Both machines get the same build. Per-host settings (layout, scale, modifier) are module options |
-| **One palette drives every theme** | Shell, lock screen, Hyprland borders, Alacritty and design pages all derive from one base16 palette, and apps take its light or dark and its accent through the Settings portal, and the tokens in `nix/theme.nix`. A flake check (`qml-tokens`) fails on hard-coded sizes, fonts, radii and durations in QML |
+| **One palette drives every theme** | Shell, lock screen, Hyprland borders, Alacritty and design pages all derive from one base16 palette, and the tokens in `nix/theme.nix`. Apps take its light or dark and its accent through the Settings portal, and GTK, Qt and hyprtoolkit apps their colours from it too ([configuration](configuration.md#other-apps-theme)). A flake check (`qml-tokens`) fails on hard-coded sizes, fonts, radii and durations in QML |
 | **The CLI is a thin JSON-RPC client** | Every command is one protocol call, so scripts and agents can do what the UI does |
 
 ## Shell
