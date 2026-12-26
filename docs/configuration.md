@@ -370,6 +370,10 @@ Options under `programs.strata.sharePicker`; see [sharing the screen](usage.md#s
 | `rememberByDefault` | `false` | "Let the app share this again without asking" starts on (xdph's `screencopy:allow_token_by_default`) |
 | `extraConfig` | `""` | More xdph settings, in its syntax, after strata's; a value set here wins. Put them here rather than writing `xdph.conf` yourself, which would collide |
 
+## Hyprland's dialogs
+
+`programs.strata.dialogs.enable` (default `true`) shows Hyprland's own dialogs, "Application Not Responding" and permission requests, on a strata card ([usage](usage.md#an-app-not-responding)). It puts a `hyprland-dialog` in your profile, which Hyprland finds on its `PATH` before hyprland-guiutils' (nixpkgs' Hyprland only appends that one to `PATH`). It runs `strata dialog`, and hyprland-guiutils' dialog whenever the card can't be shown. Off: Hyprland's own dialog, as without strata.
+
 ## Portals
 
 Options under `programs.strata.portals`; see [Portals](design.md#portals). They set `xdg.portal`, write `~/.config/xdg-desktop-portal/strata-portals.conf`, and set the session's `XDG_CURRENT_DESKTOP` to `strata:Hyprland` (through Hyprland's `env`, and for the frontend's own unit in `~/.config/systemd/user/xdg-desktop-portal.service.d/strata.conf`; with Hyprland's `misc:disable_xdg_env_checks`, so it does not warn about it). The portal frontend reads its configuration when it starts: a change applies from the next login, or `systemctl --user restart xdg-desktop-portal`. Installs xdg-desktop-portal-gtk and strata's backend; xdg-desktop-portal-hyprland comes with home-manager's Hyprland module.

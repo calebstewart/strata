@@ -55,7 +55,7 @@ Request (daemon → client): only to a client that asked for it, the [agent host
 | -32004 | No agent host is attached, so hosted agents cannot be spawned, prompted, interrupted, stopped or (in its first 30 seconds away) handed off. Also while strata-core restarts an out-of-date host (spawns, prompts and model and mode switches, until the new one attaches). |
 | -32005 | Merging or rebasing an agent's branch was refused: a checkout with uncommitted changes, a conflict, a checkout not on a branch, an agent still working. Nothing was changed; the message says why. |
 | -32006 | GitHub could not be read or written (the intake orchestrator's `github_get`, `github_search` and GitHub writes, `project.intake.github.approve`, and `project.issues`, `project.pulls` and `project.issue.card`): the checkout has no `origin` on github.com, strata-core has no token or GitHub refused it, the rate limit is used up, or GitHub could not be reached. The message says which, for the orchestrator; `data.reason` says which for a UI: `no_origin`, `not_github`, `no_token`, `refused`, `no_access`, `read_only` (the token can read the repository but GitHub refused a write: it needs write access to issues and pull requests, e.g. `gh auth refresh -s repo`), `rate_limited` (with `data.until`, when it resets in unix milliseconds, if GitHub said), `unreachable` or `other`. |
-| -32007 | The shell could not show what was asked for: no strata shell said it showed the [share picker](#sharing-the-screen) in time, or another share is being picked. |
+| -32007 | The shell could not show what was asked for: no strata shell said it showed the [share picker](#sharing-the-screen) or a [Hyprland dialog](#hyprlands-dialogs) in time, or another share is being picked. |
 
 Codes -32000 to -32099 are strata's; new ones are added here.
 
@@ -233,6 +233,12 @@ xdg-desktop-portal-hyprland (xdph) captures; when an app asks to share, it runs 
 - **`share.choose`**: params `{"id": int, "remember"?: bool}` and exactly one of `"screen": string`, `"window": int` (xdph's handle), `"workspace": int` (xdph's workspace id) or `"region": true`. The target must be one the pick offered. A region is drawn with slurp (the daemon config's `share.slurp`) once the palette has had time to close; Esc there, or a region on a monitor xdph did not offer, cancels the share. `remember` lets xdph give the app a restore token. Returns `null`; -32001 for a pick that is not waiting or already answered, -32602 for no target, two, or one not offered.
 - **`share.cancel`**: params `{"id": int}`. The picker closed without a choice; the share is cancelled. Returns `null`; -32001 for a pick that is not waiting or already answered.
 
+### Hyprland's dialogs
+
+Hyprland asks the user things (an app not responding, a permission) by running `hyprland-dialog --title T --text D --buttons "A;B"` and reading the chosen button's label from its stdout. The home-manager module puts a `hyprland-dialog` first on Hyprland's `PATH` that runs `strata dialog`, which calls this and prints the label. Whenever the call fails, `strata dialog` runs the real hyprland-dialog with the same arguments instead (see `crates/strata/src/dialog.rs`).
+
+- **`dialog.ask`**: params `{"title": string, "appTitle"?: string, "text": string, "buttons": [string]}`, hyprland-dialog's arguments (`text` with its line breaks; `buttons` split on `;`). Lists a [`hyprland` dialog](#portals) in the `portalDialogs` part, sends the caller a `dialog.shown` notification (no params) once a shell says it shows it, and **answers only once the user has chosen**: `{"label": string | null}`, the chosen button's label as given, or `null` when the card was closed without one. -32007 when no shell shows it within 2 seconds; -32602 with no buttons. The caller disconnecting (Hyprland kills the dialog with SIGKILL when the window recovers) takes the dialog down.
+
 ### Portals
 
 strata-core's portal backend ([design.md](design.md#portals)) asks the user through the shell: each dialog is in the [`portalDialogs` part](#parts) from the call until it is answered or the call ends.
@@ -247,6 +253,8 @@ The kinds of dialog, each with its `body` and its `results` on a 0 answer:
 - **`shortcuts`** (GlobalShortcuts, #293: an app asks for keys that work everywhere; shown on the same card): `body` is `{"persistent": bool, "shortcuts": [{"id": string, "description": string, "preferred": string, "key": string, "display": string, "problem"?: "taken" | "bare" | "modifier" | "unreadable", "takenBy"?: string}]}`. Only the shortcuts the app was not allowed before are listed. `key` is the preferred key as a Hyprland combo (`"CTRL + SHIFT + M"`, `""` for none), `display` as people read it (`"Ctrl+Shift+M"`); `problem` says why the app cannot have it: `taken` by a bind (`takenBy`: a keymap bind's name, `"<app>: <description>"` for another app's shortcut, or a hand-written bind's description), `bare` (a key that types, without Ctrl, Alt or Super), `modifier` or `unreadable`. `persistent` is false for an app with no id, whose shortcuts last only for its session. `description`, `preferred` and `id` come from the app: plain text. Answer 0 with `results` `{"shortcuts": {id: combo, …}}`, the allowed ones (`""` for no key), or 1 to deny all. strata-core checks each key again; one that is taken or unreadable by then is allowed with no key.
 
 - **`background`** (Background, #297: an app the frontend found running with no window; shown on the same card): `body` is `{"name": string}`, the app's display name from the frontend, plain text. Answer 0 with `results` `{"result": 0 | 1 | 2}`: 0 stops the app and forbids it from running in the background (the frontend stores "no" and kills the instance), 1 always allows it, 2 allows this instance only. Any other answer, or none, is 2.
+
+- **`hyprland`** (Hyprland's own dialogs, #456, asked with [`dialog.ask`](#hyprlands-dialogs); shown on the same card): `body` is `{"title": string, "appTitle": string, "text": string, "buttons": [string], "window": {"address": string, "class": string, "title": string, "pid": int} | null}`. `text` is Hyprland's, which may hold `<b>`, `<i>` and `<br/>`: show those, and the rest as plain text. `window` is set for a not-responding dialog, the window whose "title - class" the text holds (two buttons: Terminate, then Wait); `appId` is then its class. Answer 0 with `results` `{"button": int}`, the index of the chosen one in `buttons`, or 1 for none. Never 2: that is "not shown", and the real hyprland-dialog runs.
 
 Apps running in the background are listed in the [`background` part](#parts) and stopped with:
 
@@ -1353,7 +1361,7 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 
 | Field | Meaning |
 |---|---|
-| `kind` | Which dialog, named by the interface that asks it; `body` is per kind: `access`, `shortcuts` or `background`. |
+| `kind` | Which dialog, named by the interface that asks it; `body` is per kind: `access`, `shortcuts`, `background` or `hyprland`. |
 | `appId` | The asking app's id as the portal frontend gives it; empty for most unsandboxed apps. From the app: show it as plain text. |
 | `parent` | The frontend's `parent_window` (`wayland:<handle>`, or empty). Informational: a layer surface cannot be transient for it. |
 | `monitor` | The monitor to centre the dialog on: the one showing the app's most recently focused window, else the focused one; `null` when Hyprland cannot say (use the focused screen). |

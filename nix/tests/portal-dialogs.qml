@@ -9,6 +9,7 @@ import "../portal/dialogs.js" as Dialogs
 import "../portal/access.js" as Access
 import "../portal/shortcuts.js" as Shortcuts
 import "../portal/background.js" as Background
+import "../portal/hyprdialog.js" as HyprDialog
 
 TestCase {
     name: "PortalDialogs"
@@ -89,8 +90,51 @@ TestCase {
     }
 
     function test_the_card_queues_access_shortcuts_and_background() {
-        const q = Access.queue([dialog(1, "shortcuts"), dialog(2, "files"), dialog(3, "access"), dialog(4, "background")]);
-        compare(q.map(d => d.id), [1, 3, 4]);
+        const q = Access.queue([dialog(1, "shortcuts"), dialog(2, "files"), dialog(3, "access"), dialog(4, "background"), dialog(5, "hyprland")]);
+        compare(q.map(d => d.id), [1, 3, 4, 5]);
+    }
+
+    // Hyprland's dialogs (#456).
+    readonly property var frozenBody: ({ title: "Application Not Responding", text: "x", buttons: ["Terminate", "Wait"], window: { class: "gimp", title: "untitled-1.xcf" } })
+    readonly property var otherBody: ({ title: "Permission request", text: "x", buttons: ["Deny", "Allow"], window: null })
+
+    function test_hyprland_frozen_buttons_map_to_hyprlands() {
+        compare(HyprDialog.buttons(frozenBody).map(b => [b.label, b.index]), [["Force quit", 0], ["Wait", 1]]);
+        compare(HyprDialog.firstFocus(frozenBody), 1);
+        compare(HyprDialog.buttons(otherBody).map(b => [b.label, b.index]), [["Deny", 0], ["Allow", 1]]);
+        compare(HyprDialog.firstFocus(otherBody), -1);
+    }
+
+    function test_hyprland_keys() {
+        // Esc waits on a frozen window, closes anything else.
+        compare(HyprDialog.key(frozenBody, "escape", 0, true, false).result, HyprDialog.wait);
+        compare(HyprDialog.key(otherBody, "escape", 1, true, false).result, "close");
+        // Enter needs a focused button, an armed card and no auto-repeat.
+        compare(HyprDialog.key(otherBody, "enter", -1, true, false).result, null);
+        compare(HyprDialog.key(otherBody, "enter", 1, false, false).result, null);
+        compare(HyprDialog.key(otherBody, "enter", 1, true, true).result, null);
+        compare(HyprDialog.key(otherBody, "enter", 1, true, false).result, 1);
+        compare(HyprDialog.key(frozenBody, "space", 0, false, false).result, HyprDialog.terminate);
+        // Tab from nothing lands on the first, Shift+Tab on the last.
+        compare(HyprDialog.key(otherBody, "tab", -1, true, false).focus, 0);
+        compare(HyprDialog.key(otherBody, "backtab", -1, true, false).focus, 1);
+        compare(HyprDialog.key(otherBody, "tab", 1, true, false).focus, 0);
+    }
+
+    function test_hyprland_markup_keeps_only_bold_italics_and_breaks() {
+        compare(HyprDialog.markup("An app <b>obs</b>\n<br/><i>hint</i>"), "An app <b>obs</b><br><br><i>hint</i>");
+        compare(HyprDialog.markup("<img src=x> & <a href='y'>z</a>"), "&lt;img src=x&gt; &amp; &lt;a href='y'&gt;z&lt;/a&gt;");
+    }
+
+    function test_hyprland_words() {
+        compare(HyprDialog.title(frozenBody, "GIMP"), "GIMP isn't responding");
+        compare(HyprDialog.bodyText(frozenBody), "");
+        compare(HyprDialog.title(otherBody, "Hyprland"), "Permission request");
+        compare(HyprDialog.subtitle(otherBody), "");
+        compare(HyprDialog.header(frozenBody, "GNU Image Manipulation Program"), { name: "GNU Image Manipulation Program", known: true, appId: "gimp" });
+        compare(HyprDialog.header(otherBody, ""), { name: "Hyprland", known: true, appId: "" });
+        compare(HyprDialog.answer(3, 1), { id: 3, response: 0, results: { button: 1 } });
+        compare(HyprDialog.closed(3), { id: 3, response: 1 });
     }
 
     // Background (#297): nothing but a deliberate choice stops an app.
