@@ -117,7 +117,7 @@ let
   # with everything a string literal must escape (both quotes, a backslash,
   # a `$` and a newline), which must reach ShellConfig.qml as exactly this
   # command, no lock on idle, the lock screen's footer status off and its
-  # desktop fade on, the keyring left unlocked over sleep, the share picker
+  # desktop fade on, the lock agenda with titles, the keyring left unlocked over sleep, the share picker
   # remembering by default with an xdph
   # setting of the user's own, the overlay with two tiles, reordered, and
   # no sliders, and the overlay's key and delay as before they were options
@@ -131,6 +131,10 @@ let
           programs.strata.idle.lockAfter = null;
           programs.strata.lock.systemStatus.enable = false;
           programs.strata.lock.desktopFade.enable = true;
+          programs.strata.lock.agenda = {
+            enable = true;
+            show = "titles";
+          };
           programs.strata.lock.gnomeKeyring.lockOnSleep = false;
           programs.strata.overlay.tiles = [
             "spend"
@@ -903,6 +907,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .nightLight == {"enable": true, "temperature": 4000, "schedule": null}
     and .location == null
     and .weather == {"enable": false, "units": "metric"}
+    and .calendar == {"lock": "off"}
     and .tiles == {"approved": []}
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
   # The cursor reaches Hyprland's own environment, in either format.
@@ -1159,6 +1164,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # viewer.
   ${pkgs.lib.getExe pkgs.jq} -e '.design.approve == {"pullRequest": false, "message": "Ship it."} and (.design.viewer | length == 1)' "$altCore" >/dev/null \
     || { echo "design.approve is not in strata-core's config as set:"; cat "$altCore"; exit 1; }
+  ${pkgs.lib.getExe pkgs.jq} -e '.calendar == {"lock": "titles"}' "$altCore" >/dev/null \
+    || { echo "lock.agenda does not reach strata-core's config:"; cat "$altCore"; exit 1; }
 
   # The wallpaper (#448): no unit until an image is set; then swaybg under
   # strata.target, with the path as one argument that systemd leaves as
@@ -1798,6 +1805,10 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   altLock=$(grep -o '/nix/store/[^ ]*/share/strata/lock' "$altStart" | head -n1)
   grep -qx 'readonly property bool systemStatus: false' <(sed 's/^ *//' "$altLock/LockConfig.qml") \
     || { echo "lock.systemStatus.enable = false does not reach LockConfig.qml"; exit 1; }
+  grep -qx 'readonly property string agenda: "off"' <(sed 's/^ *//' "$lock/LockConfig.qml") \
+    || { echo "the lock screen's agenda is on by default"; cat "$lock/LockConfig.qml"; exit 1; }
+  grep -qx 'readonly property string agenda: "titles"' <(sed 's/^ *//' "$altLock/LockConfig.qml") \
+    || { echo "lock.agenda does not reach LockConfig.qml"; exit 1; }
   # The desktop fade: off by default. On, it needs Hyprland to keep drawing
   # the desktop under the lock.
   grep -qx 'readonly property bool desktopFade: false' <(sed 's/^ *//' "$lock/LockConfig.qml") \

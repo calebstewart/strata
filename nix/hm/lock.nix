@@ -41,6 +41,7 @@ let
           null;
       systemStatus = lockCfg.systemStatus.enable;
       desktopFade = lockCfg.desktopFade.enable;
+      lockAgenda = if lockCfg.agenda.enable then lockCfg.agenda.show else "off";
     }
   }/share/strata/lock";
 

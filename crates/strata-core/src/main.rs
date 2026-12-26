@@ -383,6 +383,7 @@ async fn run(config: Config) -> Result<(), String> {
     // Weather is opt-in twice over: enabled, and a location set.
     let weather_location = config.location.filter(|_| config.weather.enable);
     let weather_units = config.weather.units;
+    let lock_agenda = config.calendar.lock;
     let night_config = config.night_light.clone();
     let tiles_config = config.tiles.clone();
     let projects = project::ProjectService::new(
@@ -635,7 +636,7 @@ async fn run(config: Config) -> Result<(), String> {
     if let Some(night_light) = night_light {
         nightlight::rpc::register(&mut registry, night_light);
     }
-    calendar::rpc::register(&mut registry, calendar.clone());
+    calendar::rpc::register(&mut registry, calendar.clone(), lock_agenda);
     weather::rpc::register(&mut registry, weather);
     // The system monitor popup (#397): samples only while it watches.
     sysmon::register(&mut registry, sysmon::Sysmon::new(), about_sources);

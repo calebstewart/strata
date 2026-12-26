@@ -907,3 +907,161 @@ async fn remove_and_forget_go_through_when_the_keyring_refuses() {
     r.service.forget().await.unwrap();
     assert!(r.secrets.items.lock().unwrap().is_empty());
 }
+
+// ---- The lock screen's view (#377) ----
+
+/// Noon on the 24th in London (UTC in December): a morning event that has
+/// ended, one under way, three still to come, an all-day one, and
+/// tomorrow's first, each with a location the lock must never see.
+fn lock_rig() -> Rig {
+    let fetcher = Arc::new(FakeFetcher::default());
+    let lines = [
+        "UID:allday\nSUMMARY:Christmas Eve\nLOCATION:Home\nDTSTART;VALUE=DATE:20261224\nDTEND;VALUE=DATE:20261225",
+        "UID:past\nSUMMARY:Breakfast\nLOCATION:Cafe\nDTSTART:20261224T080000Z\nDTEND:20261224T090000Z",
+        "UID:now\nSUMMARY:Standup\nLOCATION:Room 2\nDTSTART:20261224T113000Z\nDTEND:20261224T123000Z",
+        "UID:a\nSUMMARY:Dentist\nLOCATION:Clinic\nDTSTART:20261224T140000Z\nDTEND:20261224T143000Z",
+        "UID:b\nSUMMARY:Dinner with Sam\nLOCATION:Sam's\nDTSTART:20261224T180000Z\nDTEND:20261224T200000Z",
+        "UID:night\nSUMMARY:Night shift\nLOCATION:Ward\nDTSTART:20261224T220000Z\nDTEND:20261225T020000Z",
+        "UID:c\nSUMMARY:Planning\nLOCATION:Room 3\nDTSTART:20261225T090000Z\nDTEND:20261225T100000Z",
+    ];
+    let body: String = lines.iter().map(|l| event(l)).collect();
+    fetcher
+        .feeds
+        .lock()
+        .unwrap()
+        .insert(URL.into(), Ok(feed(&body)));
+    rig_with(
+        Store::open_in_memory().unwrap(),
+        Arc::new(FakeSecrets::default()),
+        fetcher,
+    )
+}
+
+fn at_utc(day: i8, hour: i8, minute: i8) -> i64 {
+    date(2026, 12, day)
+        .at(hour, minute, 0, 0)
+        .to_zoned(TimeZone::UTC)
+        .unwrap()
+        .timestamp()
+        .as_millisecond()
+}
+
+fn lock_events(view: &Value) -> Vec<Value> {
+    view["events"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn the_busy_lock_view_has_times_and_calendars_and_never_a_title() {
+    let r = lock_rig();
+    r.service.add(URL).await.unwrap();
+    let view = r.service.lock_view(LockAgenda::Busy).await;
+    let events = lock_events(&view);
+    // The one under way, then the next two; no all-day event, none ended.
+    let starts: Vec<i64> = events
+        .iter()
+        .map(|e| e["start"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        starts,
+        vec![at_utc(24, 11, 30), at_utc(24, 14, 0), at_utc(24, 18, 0)]
+    );
+    assert_eq!(events[0]["end"], at_utc(24, 12, 30));
+    for e in &events {
+        assert_eq!(e["calendar"], "Work");
+        assert_eq!(e["day"], "today");
+        assert_eq!(e["allDay"], false);
+        let keys: Vec<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut keys = keys;
+        keys.sort_unstable();
+        assert_eq!(keys, ["allDay", "calendar", "color", "day", "end", "start"]);
+    }
+    let text = view.to_string();
+    for private in [
+        "Standup",
+        "Dentist",
+        "Dinner",
+        "Christmas",
+        "Room",
+        "Clinic",
+        "Cafe",
+        "Home",
+    ] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn the_titles_lock_view_has_titles_all_day_first_and_no_locations() {
+    let r = lock_rig();
+    r.service.add(URL).await.unwrap();
+    let view = r.service.lock_view(LockAgenda::Titles).await;
+    let events = lock_events(&view);
+    let titles: Vec<&str> = events
+        .iter()
+        .map(|e| e["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Christmas Eve", "Standup", "Dentist"]);
+    assert_eq!(events[0]["allDay"], true);
+    assert!(events[0].get("start").is_none());
+    assert!(events.iter().all(|e| e.get("calendar").is_none()));
+    let text = view.to_string();
+    for private in ["Room", "Clinic", "Home", "Breakfast"] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn late_in_the_day_the_lock_view_goes_on_to_tomorrow_once_per_event() {
+    let r = lock_rig();
+    r.service.add(URL).await.unwrap();
+    r.now.store(at_utc(24, 23, 0), Ordering::SeqCst);
+    let events = lock_events(&r.service.lock_view(LockAgenda::Busy).await);
+    // The night shift under way, once (not again as tomorrow's), then
+    // tomorrow's first.
+    let seen: Vec<(String, i64)> = events
+        .iter()
+        .map(|e| {
+            (
+                e["day"].as_str().unwrap().to_owned(),
+                e["start"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("today".to_owned(), at_utc(24, 22, 0)),
+            ("tomorrow".to_owned(), at_utc(25, 9, 0)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_lock_view_is_empty_with_nothing_read_or_with_it_off() {
+    let r = lock_rig();
+    assert_eq!(
+        r.service.lock_view(LockAgenda::Titles).await,
+        serde_json::json!({"events": []})
+    );
+    r.service.add(URL).await.unwrap();
+    assert_eq!(
+        r.service.lock_view(LockAgenda::Off).await,
+        serde_json::json!({"events": []})
+    );
+}
+
+#[tokio::test]
+async fn calendar_lock_exists_only_when_the_option_is_on() {
+    use crate::rpc::Registry;
+    for (level, there) in [
+        (LockAgenda::Off, false),
+        (LockAgenda::Busy, true),
+        (LockAgenda::Titles, true),
+    ] {
+        let r = lock_rig();
+        let mut registry = Registry::new();
+        rpc::register(&mut registry, r.service.clone(), level);
+        let reply = registry.call("calendar.lock", serde_json::json!({})).await;
+        assert_eq!(reply.is_ok(), there, "{level:?}");
+    }
+}

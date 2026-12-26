@@ -132,6 +132,10 @@ let
         weather = {
           inherit (cfg.weather) enable units;
         };
+        # The lock screen's agenda (#377; crates/strata-core/src/calendar):
+        # strata-core cuts calendar.lock down to this level, and with "off"
+        # there is no such method. The lock gets the same (hm/lock.nix).
+        calendar.lock = if cfg.lock.enable && cfg.lock.agenda.enable then cfg.lock.agenda.show else "off";
         # The system monitor's About view (crates/strata-core/src/sysmon/about.rs):
         # strata's commit, from the package, and hwdata's pci.ids to name
         # the GPUs from.
