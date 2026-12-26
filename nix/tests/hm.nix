@@ -206,13 +206,29 @@ let
         }
       ];
     }).config;
+  # A stand-in for hyprqt6engine, laid out as its own flake builds it:
+  # plugins in lib/qt-6, one level above where Qt looks in a profile.
+  hyprQtEngine = pkgs.runCommand "hyprqt6engine-stand-in" { } ''
+    mkdir -p $out/lib/qt-6/platformthemes $out/lib/qt-6/styles
+    touch $out/lib/qt-6/platformthemes/libhyprqt6engine.so $out/lib/qt-6/styles/libhypr-style.so
+  '';
+  hyprQtPlugins = pkgs.lib.findFirst (
+    p: pkgs.lib.hasInfix "hyprqt6engine-plugins" (p.name or "")
+  ) null themeHyprQtHm.home.packages;
+  # A Qt style, or a qt6ct setting, of the user's own; and GTK off.
+  themeQtStyleHm = (hm.extendModules { modules = [ { qt.style.name = "adwaita-dark"; } ]; }).config;
+  themeQtFontHm =
+    (hm.extendModules {
+      modules = [ { qt.qt6ctSettings.Fonts.general = "\"Inter,11\""; } ];
+    }).config;
+  themeNoGtkHm = (hm.extendModules { modules = [ { gtk.enable = false; } ]; }).config;
   themeHyprQtHm =
     (hm.extendModules {
       modules = [
         {
           programs.strata.theme.qt = {
             engine = "hyprqt6engine";
-            package = pkgs.hello;
+            package = hyprQtEngine;
           };
         }
       ];
@@ -840,6 +856,30 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       })
     } = false \
       || { echo "hyprqt6engine without a package evaluates"; exit 1; }
+
+    # The plugins end up where Qt looks in a profile.
+    test -e ${hyprQtPlugins}/lib/qt-6/plugins/platformthemes/libhyprqt6engine.so \
+      && test -e ${hyprQtPlugins}/lib/qt-6/plugins/styles/libhypr-style.so \
+      || { echo "hyprqt6engine's plugins are not under lib/qt-6/plugins"; exit 1; }
+
+    # A Qt style of the user's own: no platform theme, no qt6ct.conf.
+    test -z ${builtins.toJSON (themeQtVar themeQtStyleHm)} \
+      && ! test -e ${themeQtStyleHm.home-files}/.config/qt6ct \
+      || { echo "strata's platform theme is set beside the user's Qt style"; exit 1; }
+    # A qt6ct setting of the user's own joins strata's.
+    grep -qx 'style=Fusion' ${themeQtFontHm.home-files}/.config/qt6ct/qt6ct.conf \
+      && grep -q '^general=' ${themeQtFontHm.home-files}/.config/qt6ct/qt6ct.conf \
+      || { echo "a qt6ct setting of the user's own replaces strata's"; cat ${themeQtFontHm.home-files}/.config/qt6ct/qt6ct.conf; exit 1; }
+    # With GTK off, Qt is still told Papirus, so strata installs it; with
+    # GTK on, home-manager's GTK module does.
+    grep -qx 'icon_theme=Papirus-Dark' ${themeNoGtkHm.home-files}/.config/qt6ct/qt6ct.conf \
+      && test ${
+        pkgs.lib.boolToString (
+          builtins.elem pkgs.papirus-icon-theme themeNoGtkHm.home.packages
+          && builtins.elem pkgs.papirus-icon-theme hm.config.home.packages
+        )
+      } = true \
+      || { echo "the icon theme is not installed"; exit 1; }
 
     # Qt 5 beside Qt 6: qt5ct's file too, under the name both answer to.
     cmp ${themeQt5Hm.home-files}/.config/qt5ct/qt5ct.conf ${themeQt5Hm.home-files}/.config/qt6ct/qt6ct.conf \

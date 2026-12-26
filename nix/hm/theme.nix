@@ -72,6 +72,28 @@ let
   cursor = config.home.pointerCursor;
   hasCursor = t.cursor != null && cursor.enable;
 
+  # hyprqt6engine's plugins where Qt looks in a profile. Its own build
+  # installs them one level up (lib/qt-6/platformthemes), which
+  # home-manager's QT_PLUGIN_PATH does not reach, and Qt would then fall
+  # back to no theme without a word. Either layout is taken; a package with
+  # no platform theme plugin fails the build.
+  hyprQtPlugins =
+    let
+      plugins = "$out/${pkgs.qt6.qtbase.qtPluginPrefix}";
+    in
+    pkgs.runCommand "strata-hyprqt6engine-plugins" { } ''
+      mkdir -p ${plugins}
+      for dir in ${t.qt.package}/${pkgs.qt6.qtbase.qtPluginPrefix} ${t.qt.package}/lib/qt-6; do
+        for kind in platformthemes styles; do
+          if [ -d $dir/$kind ] && [ ! -e ${plugins}/$kind ]; then
+            ln -s $dir/$kind ${plugins}/$kind
+          fi
+        done
+      done
+      ls ${plugins}/platformthemes/*.so >/dev/null \
+        || { echo "programs.strata.theme.qt.package (${t.qt.package}) has no Qt 6 platform theme plugin"; exit 1; }
+    '';
+
   # home-manager's name for each engine: "qtct" is qt5ct and qt6ct together
   # (QT_QPA_PLATFORMTHEME=qt5ct, which both answer to), anything else is
   # the variable's own value.
@@ -79,7 +101,7 @@ let
     if t.qt.engine == "hyprqt6engine" then
       {
         name = "hyprqt6engine";
-        package = t.qt.package;
+        package = hyprQtPlugins;
       }
     else if t.qt.qt5 then
       { name = "qtct"; }
@@ -88,11 +110,16 @@ let
         name = "qt6ct";
         package = pkgs.qt6Packages.qt6ct;
       };
+  # A Qt style of the user's own (`qt.style.name`, which becomes
+  # QT_STYLE_OVERRIDE) is their theme for Qt: strata's palette under another
+  # style's drawing is neither.
+  qtStyled = config.qt.style.name != null;
   # Whether the platform theme in use is the one strata chose. With another
   # (the user's own `qt.platformTheme`), strata's files for its engine would
   # be read by nothing.
   qtIsOurs =
     config.qt.enable
+    && !qtStyled
     && config.qt.platformTheme != null
     && config.qt.platformTheme.name == platformTheme.name;
   qtctSettings.Appearance = {
@@ -101,6 +128,11 @@ let
     color_scheme_path = "${qtColors}";
   }
   // lib.optionalAttrs (iconTheme != null) { icon_theme = iconTheme; };
+  # Key by key, so a qt6ct setting of the user's own (a font) joins these.
+  qtctDefaults = lib.mapAttrs (_: lib.mapAttrs (_: lib.mkDefault)) qtctSettings;
+  # Whether the icon theme in use is strata's and nothing installs it:
+  # home-manager's GTK module installs `gtk.iconTheme`'s package, when on.
+  iconsUninstalled = t.icons != null && !(config.gtk.enable && config.gtk.iconTheme != null);
 in
 {
   options.programs.strata.theme = {
@@ -156,8 +188,9 @@ in
         type = lib.types.nullOr lib.types.package;
         default = null;
         description = ''
-          The hyprqt6engine package, for `engine = "hyprqt6engine"`. Its
-          plugins must be where Qt looks in a profile (`lib/qt-6/plugins`).
+          The hyprqt6engine package, for `engine = "hyprqt6engine"`, as its
+          own flake builds it (plugins in `lib/qt-6`) or with them in
+          `lib/qt-6/plugins`.
         '';
       };
 
@@ -295,8 +328,9 @@ in
       );
     })
 
-    # Without GTK's part nothing else installs the icons.
-    (lib.mkIf (on && t.icons != null && !t.gtk.enable) {
+    # Qt and hyprtoolkit are told the icon theme whether or not GTK's part
+    # (or `gtk.enable` itself) is on.
+    (lib.mkIf (on && iconsUninstalled) {
       home.packages = [ t.icons.package ];
     })
 
@@ -315,11 +349,9 @@ in
         enable = lib.mkDefault true;
         # As a whole, so a platform theme of the user's own does not keep
         # strata's package.
-        platformTheme = lib.mkDefault platformTheme;
-        qt6ctSettings = lib.mkIf (qtIsOurs && t.qt.engine == "qt6ct") (lib.mkDefault qtctSettings);
-        qt5ctSettings = lib.mkIf (qtIsOurs && t.qt.engine == "qt6ct" && t.qt.qt5) (
-          lib.mkDefault qtctSettings
-        );
+        platformTheme = lib.mkIf (!qtStyled) (lib.mkDefault platformTheme);
+        qt6ctSettings = lib.mkIf (qtIsOurs && t.qt.engine == "qt6ct") qtctDefaults;
+        qt5ctSettings = lib.mkIf (qtIsOurs && t.qt.engine == "qt6ct" && t.qt.qt5) qtctDefaults;
       };
 
       xdg.configFile."hypr/hyprqt6engine.conf" = lib.mkIf (qtIsOurs && t.qt.engine == "hyprqt6engine") {

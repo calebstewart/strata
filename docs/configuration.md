@@ -45,7 +45,7 @@ With `programs.alacritty.enable`, strata sets Alacritty's colours and font as de
 
 GTK 3 and 4, Qt, hyprtoolkit, the cursor and the icon theme follow the palette too, so other apps' windows are drawn in strata's colours. This is on by default, and it turns home-manager's `gtk.enable` and `qt.enable` on.
 
-**When you update to it:** home-manager now writes `~/.config/gtk-3.0/gtk.css` and `settings.ini`, the same two under `gtk-4.0`, `~/.gtkrc-2.0`, `~/.config/qt6ct/qt6ct.conf` and `~/.config/hypr/hyprtoolkit.conf`. If you keep one of these by hand, the switch stops ("would be clobbered") until you move it away, or turn that part off. With another theming module (Stylix, catppuccin/nix), turn one of the two off. `theme.enable = false` sets none of this, as before.
+**When you update to it:** home-manager now writes `~/.config/gtk-3.0/gtk.css` and `settings.ini`, the same two under `gtk-4.0`, `~/.gtkrc-2.0`, `~/.config/qt6ct/qt6ct.conf`, `~/.config/hypr/hyprtoolkit.conf` and, for the cursor, `default/index.theme` and `Adwaita` under both `~/.icons` and `~/.local/share/icons` (with `theme.qt.qt5`, `~/.config/qt5ct/qt5ct.conf` too; with hyprqt6engine, `~/.config/hypr/hyprqt6engine.conf` in place of qt6ct's). If you keep one of these by hand, the switch stops ("would be clobbered") until you move it away, or turn that part off. With another theming module (Stylix, catppuccin/nix), turn one of the two off. `theme.enable = false` sets none of this, as before.
 
 | Option | Default | |
 |---|---|---|
@@ -53,7 +53,7 @@ GTK 3 and 4, Qt, hyprtoolkit, the cursor and the icon theme follow the palette t
 | `theme.gtk.enable` | `true` | GTK 3 uses the adw-gtk3 theme (`adw-gtk3-dark` on a dark palette). GTK 4 and libadwaita use no theme. Both get libadwaita's named colours from the palette in `gtk.css`: the window, views, sidebars, cards, popovers, the accent, and the destructive, success, warning and error colours. dconf's `org/gnome/desktop/interface` gets `color-scheme`, `gtk-theme`, `icon-theme`, `cursor-theme` and `cursor-size`; writing dconf needs the dconf service, as for [sounds](#sounds) |
 | `theme.qt.enable` | `true` | A Qt platform theme with the Fusion style and a colour scheme from the palette. Sets `QT_QPA_PLATFORMTHEME` for the session |
 | `theme.qt.engine` | `"qt6ct"` | The platform theme. `"hyprqt6engine"` is Hyprland's own, for Qt 6 only; it is not in nixpkgs, so it needs `theme.qt.package`. Its settings go to `~/.config/hypr/hyprqt6engine.conf` |
-| `theme.qt.package` | `null` | The hyprqt6engine package, with its plugins under `lib/qt-6/plugins` |
+| `theme.qt.package` | `null` | The hyprqt6engine package, as its own flake builds it |
 | `theme.qt.qt5` | `false` | Theme Qt 5 apps too, through qt5ct, which brings Qt 5's libraries along. With `engine = "qt6ct"` only |
 | `theme.hyprtoolkit.enable` | `true` | `hypr/hyprtoolkit.conf` from the palette and `fonts`, for Hyprland's own dialogs and hyprtoolkit apps |
 | `theme.cursor` | `{ package = pkgs.adwaita-icon-theme; name = "Adwaita"; size = 24; }` | The cursor theme, set through `home.pointerCursor` and in Hyprland's environment. `null` leaves the cursor alone |
@@ -61,7 +61,9 @@ GTK 3 and 4, Qt, hyprtoolkit, the cursor and the icon theme follow the palette t
 
 A `name` is a string, or `{ dark = …; light = …; }` to pick by the palette. Neither the cursor nor the icons are recoloured from the palette.
 
-Every setting is a default, so home-manager's own options win where you set them: `gtk.theme` or `gtk.gtk3.theme`, `gtk.iconTheme`, `gtk.gtk3.extraCss` and `gtk.gtk4.extraCss` (yours replaces strata's colours), `home.pointerCursor.*`, `qt.platformTheme`. An icon theme or a cursor you set there also reaches Qt, hyprtoolkit, dconf and Hyprland. With a `qt.platformTheme` of your own, strata writes no Qt settings.
+Every setting is a default, so home-manager's own options win where you set them: `gtk.theme` or `gtk.gtk3.theme`, `gtk.iconTheme`, `gtk.gtk3.extraCss` and `gtk.gtk4.extraCss` (yours replaces strata's colours), `home.pointerCursor.*`, `qt.platformTheme`. An icon theme or a cursor you set there also reaches Qt, hyprtoolkit, dconf and Hyprland. A `qt.qt6ctSettings` key of your own joins strata's. With a `qt.platformTheme` or a `qt.style.name` of your own, strata writes no Qt settings.
+
+The cursor is read from `home.pointerCursor` alone. If you set yours elsewhere (`gtk.cursorTheme`, or `XCURSOR_THEME` in Hyprland's `env`), move it to `home.pointerCursor` or set `theme.cursor = null`, or the two will disagree.
 
 ```nix
 programs.strata.theme = {
