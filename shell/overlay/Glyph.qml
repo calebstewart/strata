@@ -11,7 +11,7 @@ Canvas {
     // headphones, mouse, sun, coin, chevron, check, lock, cup, moon,
     // moon-off, clock, window,
     // play, pause, prev, next, note, close, bolt, leaf, gauge, battery,
-    // battery-full, battery-limit, plug, shield, shield-off, sunset,
+    // battery-full, battery-limit, plug, shield, shield-off, sunset, pin,
     // and the weather's (#406): cloud, partly, partly-night, fog, rain,
     // snow, storm, drop, cloud-off.
     // Anything else draws `path` instead, if set: SVG path data on the same
@@ -73,6 +73,8 @@ Canvas {
             // Night light (#252): the sun half under the horizon, its rays
             // above. Not the moon, which is focus mode's.
             "sunset": [{ d: "M6 17a6 6 0 0 1 12 0M2.5 20.5h19M12 3.5v3M4.2 8.7l2 1.6M19.8 8.7l-2 1.6" }],
+            // Location (#431): a map pin.
+            "pin": [{ d: "M12 21s-6.5-6.2-6.5-11.5a6.5 6.5 0 0 1 13 0C18.5 14.8 12 21 12 21z" }, { d: "M10 9.5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z", fill: true }],
             "clock": [{ d: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0 -17zM12 7.5V12l3 2" }],
             // A window holding idle off (keep awake's "Held by", #433).
             "window": [{ d: "M5 4.5h14a2 2 0 0 1 2 2v11a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2zM3 9h18" }],

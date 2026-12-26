@@ -93,6 +93,15 @@ fn setup(
     answers: Vec<Result<String, String>>,
     store: Option<Store>,
 ) -> Setup {
+    setup_with(location, false, answers, store)
+}
+
+fn setup_with(
+    location: Option<LocationConfig>,
+    geoclue: bool,
+    answers: Vec<Result<String, String>>,
+    store: Option<Store>,
+) -> Setup {
     let hub = Arc::new(StateHub::new());
     let fake = Fake::new(answers);
     let now = Arc::new(AtomicI64::new(DAY0 * 1000 + 9 * H + 42 * MIN));
@@ -100,6 +109,7 @@ fn setup(
     let weather = Weather::new(
         hub.clone(),
         location,
+        geoclue,
         Units::Metric,
         Parts {
             fetcher: Box::new(Shared(fake.clone())),
@@ -441,4 +451,105 @@ async fn refresh_fetches_whatever_the_age() {
     assert_eq!(s.fake.calls(), 2);
     assert_eq!(p["now"]["code"], json!(2));
     assert_eq!(part(&s), p);
+}
+
+// ---- From GeoClue (#431) ----
+
+#[tokio::test]
+async fn from_geoclue_nothing_is_fetched_before_a_place() {
+    let s = setup_with(None, true, vec![Ok(answer())], None);
+    assert_eq!(part(&s), Value::Null);
+    s.weather
+        .shown(live_peer(), vec!["DP-1".into()])
+        .await
+        .unwrap();
+    assert!(!s.weather.due().await);
+    assert!(s.weather.refresh().await.is_err());
+    s.weather.locate(51.5072, -0.1276).await;
+    assert!(s.weather.due().await);
+    s.weather.fetch().await;
+    assert!(s.fake.urls.lock().unwrap()[0].contains("latitude=51.5&longitude=-0.1&"));
+}
+
+#[tokio::test]
+async fn a_fixed_location_ignores_geoclue() {
+    let s = setup(Some(LONDON), vec![Ok(answer())], None);
+    s.weather.locate(48.85, 2.35).await;
+    s.weather.refresh().await.unwrap();
+    assert!(s.fake.urls.lock().unwrap()[0].contains("latitude=51.5&longitude=-0.1&"));
+}
+
+#[tokio::test]
+async fn from_geoclue_the_last_place_stands_until_it_answers() {
+    let store = Store::open_in_memory().unwrap();
+    let s = setup_with(None, true, vec![Ok(answer())], Some(store.clone()));
+    s.weather.locate(51.5072, -0.1276).await;
+    s.weather.refresh().await.unwrap();
+
+    // A restart shows the reading, for the place it was for.
+    let again = setup_with(None, true, vec![], Some(store.clone()));
+    assert_eq!(part(&again)["now"]["temp"], json!(4.1));
+    // The same place keeps it; another drops it, and fetches.
+    again.weather.locate(51.48, -0.14).await;
+    assert_eq!(part(&again)["now"]["temp"], json!(4.1));
+    again.weather.locate(48.85, 2.35).await;
+    assert_eq!(again.weather.get().await["now"], Value::Null);
+    again
+        .weather
+        .shown(live_peer(), vec!["DP-1".into()])
+        .await
+        .unwrap();
+    assert!(again.weather.due().await);
+}
+
+/// Answers once let go, so a test can act while a fetch is asked.
+struct Gate {
+    open: tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl Fetcher for Gate {
+    fn get<'a>(
+        &'a self,
+        _url: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            if let Some(rx) = self.open.lock().await.take() {
+                let _ = rx.await;
+            }
+            Ok(answer())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_fetch_for_a_place_geoclue_moved_from_is_dropped() {
+    let (let_go, rx) = tokio::sync::oneshot::channel();
+    let weather = Weather::new(
+        Arc::new(StateHub::new()),
+        None,
+        true,
+        Units::Metric,
+        Parts {
+            fetcher: Box::new(Gate {
+                open: tokio::sync::Mutex::new(Some(rx)),
+            }),
+            store: None,
+            clock: Arc::new(|| DAY0 * 1000 + 9 * H + 42 * MIN),
+        },
+    );
+    weather.locate(48.85, 2.35).await;
+    let w = weather.clone();
+    let asked = tokio::spawn(async move { w.fetch().await });
+    tokio::task::yield_now().await;
+    // GeoClue answers London while Paris is being asked.
+    weather.locate(51.5072, -0.1276).await;
+    let_go.send(()).unwrap();
+    asked.await.unwrap();
+    assert_eq!(weather.get().await["now"], Value::Null, "no Paris reading");
+    weather
+        .shown(live_peer(), vec!["DP-1".into()])
+        .await
+        .unwrap();
+    assert!(weather.due().await, "London is fetched next");
 }

@@ -86,7 +86,8 @@ in
         When night light comes on and goes off by itself. `null` makes it a
         plain switch. Turning it on or off against the schedule lasts until
         the schedule's next change. Sunset and sunrise are worked out for
-        {option}`programs.strata.location`, or without one, for the main
+        {option}`programs.strata.location` (GeoClue's answer with
+        `"geoclue"`), or without one, for the main
         city of the system's time zone (tzdata's zone1970.tab), which in a
         wide zone can put them up to about an hour out.
       '';

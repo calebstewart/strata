@@ -425,6 +425,19 @@ The desktop's weather card (#406), in the [`weather` part](#parts), from Open-Me
 - **`weather.refresh`**: no params. Fetches now, whatever the forecast's age and whether a desktop shows, and returns the part once it is done (with `error` set if it failed). -32602 without both. `strata weather --refresh` calls it.
 - **`weather.get`**: no params. Returns the part.
 
+With `location` set to `"geoclue"` (#431), the place comes from GeoClue instead (see [Location](#location)): until the first answer, the last forecast's place stands, and a new place drops a forecast for another one. `weather.refresh` is -32602 before any place.
+
+### Location
+
+Apps asking where you are (#431), through GeoClue, in the [`location` part](#parts). strata-core is GeoClue's agent (`strata`, at `/org/freedesktop/GeoClue2/Agent` on the system bus), registered again whenever GeoClue starts.
+
+- **`location.set`**: params `{"enabled": bool}`. The one switch over every app: the agent's `MaxAccuracyLevel`, EXACT (8) when on and NONE (0) when off, which GeoClue applies to clients already running. Kept in the store; on until first set. Returns the part. `strata location on | off`.
+- **`location.get`**: no params. Returns the part.
+
+A Flatpak asks through the Location portal, whose frontend asks on the Access card (`AccessDialog`, kind `access`) and keeps the answer in the permission store's `location` table. GeoClue lets an unsandboxed app through without asking. Its agent's `AuthorizeApp`, which GeoClue calls only for a Flatpak that talks to GeoClue itself, shows the same card with strata's own words (title "Allow access to your location?"), nothing remembered; off, or no shell, refuses.
+
+With `location = "geoclue"`, strata-core asks GeoClue for one fix at city accuracy (4) as client `strata`, every hour (5 minutes after a failure), and gives it to night light and the weather.
+
 ### Clipboard history
 
 strata-core keeps what is copied, in memory only, while the session is unlocked (crates/strata-core/src/clipboard; [design](design.md#clipboard-history)). No clip is in the state stream.
@@ -989,6 +1002,14 @@ The rule, with the threshold `battery.powerSaver` (default 20, 0 off), follows U
 
 `at` is when the forecast was fetched (unix ms), `null` before any has been; `now`, `today` and `offset` are `null` then too, and `error` says why. `units` is `metric` (°C) or `imperial` (°F). `offset` is the place's UTC offset in seconds, from Open-Meteo. `now.code` and each hour's `code` are WMO weather codes (0 clear, 1 to 3 cloud, 45 and 48 fog, 51 to 57 drizzle, 61 to 67 rain, 71 to 77 snow, 80 to 86 showers, 95 to 99 thunderstorms); temperatures are to a tenth of a degree. `today` is the day `now` falls in at the place, from the forecast; `null` once the forecast has no such day. `hours` start at the hour now is in and run to the forecast's end (up to two days); the part is rebuilt every minute, so past hours drop off without the network. An hour's `rain` is a 50 % chance of precipitation or more, or a rain, snow, shower or storm code (drizzle alone is not). `rainFrom` is the first rainy hour in the next 12 (at or before now: it is raining), else `null`. `error` is why the last fetch failed, kept with the previous forecast until one succeeds; `null` after a success. A forecast is kept across restarts for the same rounded coordinates and units, and deleted at start when they no longer match (or no location is set).
 
+**`location`**: GeoClue and its agent (#431; [Location](#location)). Always present while the daemon runs.
+
+```json
+{"installed": true, "available": true, "enabled": true, "inUse": false, "error": null}
+```
+
+`installed`: the system bus has a GeoClue to start (false once it says there is none: the overlay's tile drops out). `available`: strata-core is registered as GeoClue's agent. `enabled`: the switch ([`location.set`](#location)). `inUse`: GeoClue's Manager says a client other than a system component is reading the location. `error`: why the agent is not registered (`GeoClue is not installed`, GeoClue's refusal when `strata` is not a whitelisted agent), else `null`. Who reads it is in the `capture` part.
+
 **`notifications`**: notification history, unread count, focus mode and app rules.
 
 ```json
@@ -1067,7 +1088,7 @@ Text is plain text, never markup (UIs must render it as such), except `bodyMarku
 
 A D-Bus notification's `project` is that of the window its sender runs in: the sender's PID, or one of its ancestors, is a window's PID on a project's workspace (`notify-send` in a project terminal, a build tool, an editor). Others belong to no project. The focused project at arrival is not used: a chat message arriving while you work is not about your work.
 
-**`capture`**: apps reading a microphone or a camera, or sharing the screen, for the status line's privacy mark (#288). Always present while the daemon runs.
+**`capture`**: apps reading a microphone or a camera, sharing the screen, or reading the location, for the status line's privacy mark (#288, #431). Always present while the daemon runs.
 
 ```json
 {"uses": [{"kind": "screen", "app": "Firefox", "class": "firefox", "project": null, "device": null, "muted": false, "target": {"project": 1}},
@@ -1077,14 +1098,15 @@ A D-Bus notification's `project` is that of the window its sender runs in: the s
 
 | Field | Meaning |
 |---|---|
-| `uses` | Screen first, then camera, then mic; by `app` within each. One entry per kind, app and project. `[]` when nothing is captured. |
-| `uses[].kind` | `screen` (a screencast is read, or Hyprland reports one running), `camera` or `mic`. |
+| `uses` | Screen first, then camera, then mic, then location; by `app` within each. One entry per kind, app and project. `[]` when nothing is captured. |
+| `uses[].kind` | `screen` (a screencast is read, or Hyprland reports one running), `camera`, `mic` or `location` (GeoClue says it is in use). |
 | `uses[].app` | For people, from the window of the capturing process or its nearest parent with one (a terminal's program by its binary), else PipeWire's `application.name` or the binary. `null` when nothing names it: a share Hyprland reports that PipeWire shows no reader of, with no single pick to guess from. |
 | `uses[].class`, `project` | The class of that window, and the project it is in; `null` without one. For an unnamed share, `class` is the share picker's guess. |
 | `uses[].device` | The source read, for people (`Laptop Webcam Module`, a filter's `Noise Canceling Source`), or `null`. |
 | `uses[].muted` | A mic only: every source it reads is muted in PipeWire, on the way through filters too. An app's own mute is not seen. |
 | `uses[].target` | A screen only, when the share picker chose it and it is the only share running: `{"project": id}`, `{"window": title, "class": class, "project": id \| null}`, `{"screen": name}` or `{"region": output}`; else `null`. strata's own recording has its own, always. |
 | `uses[].recording` | strata's own [screen recording](#screen-recordings), when it started (Unix milliseconds), for a timer; `null` for every other use. Its app is `strata`: gpu-screen-recorder has no window. While it runs, a share Hyprland reports that PipeWire does not name is taken to be the recording, not listed beside it. |
+| location uses | One per app named, or one with `app` `null` when none could be. A Flatpak is named when the portal's `location` table gives it a new last-use time up to 30 s before the location came into use, or while it is: its app id is the `class`, and `app` its last part (`org.gnome.Maps` → `Maps`). An unsandboxed app is named from its GeoClue client's self-declared `DesktopId` (`firefox`), when GeoClue lets strata-core read its clients; the portal's own client is left out. strata-core's own fix is `strata`. Names stay until GeoClue says nothing is in use. |
 | `sources` | Whether each input is being read: `pipewire` (`pw-dump --monitor` runs; restarted with backoff when it exits) and `cameras` (inotify on `/dev/video*`). Without one, its captures are not listed. |
 
 A mic is a running `Stream/Input/Audio` node reading an `Audio/Source`, looking through filter chains (nodes with a `node.link-group`, such as rnnoise), which never count themselves. Streams that read a sink (desktop audio) or are `stream.monitor` (level meters) do not count. A camera is a running `Stream/Input/Video` node reading a camera source (`media.role` Camera, or `device.api` v4l2 or libcamera), or any process but PipeWire's own holding `/dev/video*` open (found from `/proc/*/fd` on each inotify open or close). A screen use is a running `Stream/Input/Video` node reading any other video source (xdg-desktop-portal-hyprland's screencast), or the `notifications` part's `sharing`.

@@ -31,6 +31,7 @@
     "power-mode"
     "charge-limit"
     "night-light"
+    "location"
     "external"
   ],
   overlaySliders ? [

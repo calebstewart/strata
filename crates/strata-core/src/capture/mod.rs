@@ -2,7 +2,7 @@
 //! or sharing the screen, published as the `capture` part for the status
 //! line's privacy mark and the overlay.
 //!
-//! Four inputs, each its own task, feed [`run`]:
+//! These inputs, each its own task, feed [`run`]:
 //!
 //! - PipeWire's graph, from `pw-dump --monitor` ([`follow_pipewire`],
 //!   [`graph`]): mic, PipeWire cameras and screencast consumers.
@@ -18,6 +18,8 @@
 //!   has no window (nor has strata-core, its parent), so PipeWire's
 //!   consumer would go unnamed: it is named "strata" and carries the
 //!   recording's start, for the segment's timer.
+//! - The location in use (#431, [`Input::Location`]): GeoClue's `InUse`,
+//!   with the ids of the apps crate::location could name.
 //!
 //! An app is named from the window it belongs to: its process, or the
 //! nearest parent with a window (Discord's audio runs in a child of the
@@ -65,6 +67,10 @@ pub enum Input {
     Windows,
     /// strata's recording, while one runs.
     Recording(Option<Recording>),
+    /// While GeoClue says the location is in use, the ids of the apps
+    /// reading it (a Flatpak's app id, a host app's GeoClue desktop id),
+    /// empty when none could be named; `None` while it is not in use.
+    Location(Option<Vec<String>>),
 }
 
 /// strata's own screen recording (crate::recording).
@@ -254,6 +260,7 @@ struct Inputs {
     /// The picker's choices since sharing last stopped.
     picks: Vec<(Value, Option<String>)>,
     recording: Option<Recording>,
+    location: Option<Vec<String>>,
 }
 
 impl Inputs {
@@ -294,6 +301,11 @@ impl Inputs {
             Input::Recording(recording) => {
                 let changed = self.recording != recording;
                 self.recording = recording;
+                changed
+            }
+            Input::Location(apps) => {
+                let changed = self.location != apps;
+                self.location = apps;
                 changed
             }
         }
@@ -385,8 +397,46 @@ fn uses(
             screen.target = Some(target.clone());
         }
     }
+    uses.extend(location_uses(inputs.location.as_deref()));
     uses.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.app.cmp(&b.app)));
     uses
+}
+
+/// The location's uses: one per app named, or one unnamed when GeoClue
+/// says it is in use and nothing said by whom. An id is named as a class
+/// is (`org.gnome.Maps` → "Maps"), strata's own as "strata".
+fn location_uses(apps: Option<&[String]>) -> Vec<Use> {
+    let Some(apps) = apps else {
+        return Vec::new();
+    };
+    let one = |id: Option<&String>| Use {
+        kind: Kind::Location,
+        app: id.and_then(|id| {
+            if id == STRATA {
+                Some(STRATA.to_owned())
+            } else {
+                class_name(id)
+            }
+        }),
+        class: id.filter(|id| *id != STRATA).cloned(),
+        project: None,
+        device: None,
+        muted: false,
+        target: None,
+        recording: None,
+    };
+    if apps.is_empty() {
+        return vec![one(None)];
+    }
+    let mut seen = Vec::new();
+    apps.iter()
+        .filter(|id| {
+            let new = !seen.contains(id);
+            seen.push(*id);
+            new
+        })
+        .map(|id| one(Some(id)))
+        .collect()
 }
 
 fn part(inputs: &Inputs, uses: &[Use]) -> Value {
@@ -419,7 +469,11 @@ pub async fn run(
             continue;
         }
         let raw = state.raw();
-        let list = if raw.is_empty() && !state.sharing && state.recording.is_none() {
+        let list = if raw.is_empty()
+            && !state.sharing
+            && state.recording.is_none()
+            && state.location.is_none()
+        {
             Vec::new()
         } else {
             let all = windows().await;

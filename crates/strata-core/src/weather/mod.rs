@@ -17,6 +17,11 @@
 //! fetches early nor shows nothing while offline; it is deleted at start
 //! when the location or unit no longer match it.
 //!
+//! With `location = "geoclue"` (#431) the place comes from GeoClue
+//! ([`Weather::locate`], crate::location), hourly. Until the first answer
+//! the last reading's place stands, so a restart shows the forecast it
+//! had; a new place drops a reading for another one.
+//!
 //! The part is rebuilt every [`TICK`] from the reading, so past hours drop
 //! off and a new day's high and low show without the network.
 
@@ -93,7 +98,9 @@ pub struct Weather {
     hub: Arc<StateHub>,
     parts: Parts,
     /// The rounded coordinates; `None` without a location.
-    place: Option<(f64, f64)>,
+    place: std::sync::Mutex<Option<(f64, f64)>>,
+    /// The place comes from GeoClue ([`Self::locate`]).
+    geoclue: bool,
     units: Units,
     inner: Mutex<Inner>,
     /// One fetch at a time.
@@ -105,10 +112,11 @@ impl Weather {
     pub fn new(
         hub: Arc<StateHub>,
         location: Option<LocationConfig>,
+        geoclue: bool,
         units: Units,
         parts: Parts,
     ) -> Arc<Self> {
-        let place = location.and_then(|l| {
+        let mut place = location.and_then(|l| {
             let place = forecast::round(l.latitude, l.longitude);
             if place.is_none() {
                 tracing::warn!("location is out of range: no weather");
@@ -118,16 +126,24 @@ impl Weather {
         // A forecast for no place, another place or another unit is
         // deleted, so coordinates no longer set don't stay on disk.
         let reading = parts.store.as_ref().and_then(|store| {
-            let kept = load(store).filter(|r| Some(r.place) == place && r.units == units.as_str());
+            let kept = load(store).filter(|r| {
+                // From GeoClue, the last place stands until it answers.
+                (Some(r.place) == place || (geoclue && place.is_none()))
+                    && r.units == units.as_str()
+            });
             if kept.is_none() {
                 forget(store);
             }
             kept
         });
+        if geoclue && place.is_none() {
+            place = reading.as_ref().map(|r| r.place);
+        }
         let service = Arc::new(Self {
             hub,
             parts,
-            place,
+            place: std::sync::Mutex::new(place),
+            geoclue,
             units,
             inner: Mutex::new(Inner {
                 reading,
@@ -155,10 +171,42 @@ impl Weather {
         }
     }
 
+    fn place(&self) -> Option<(f64, f64)> {
+        *self.place.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// GeoClue's place (only with `location = "geoclue"`): a reading for
+    /// another place is dropped, and the new one fetched when due.
+    pub async fn locate(&self, latitude: f64, longitude: f64) {
+        if !self.geoclue {
+            return;
+        }
+        let Some(new) = forecast::round(latitude, longitude) else {
+            return;
+        };
+        {
+            let mut place = self.place.lock().unwrap_or_else(|e| e.into_inner());
+            if *place == Some(new) {
+                return;
+            }
+            *place = Some(new);
+        }
+        let mut inner = self.inner.lock().await;
+        if inner.reading.as_ref().is_some_and(|r| r.place != new) {
+            inner.reading = None;
+            inner.attempted = None;
+            if let Some(store) = &self.parts.store {
+                forget(store);
+            }
+        }
+        drop(inner);
+        self.wake.notify_one();
+    }
+
     /// A desktop shows, a location is set, the reading is [`EVERY`] old
     /// and no fetch started in the last [`RETRY`].
     async fn due(&self) -> bool {
-        if self.place.is_none() {
+        if self.place().is_none() {
             return false;
         }
         let now = (self.parts.clock)();
@@ -172,7 +220,7 @@ impl Weather {
 
     /// Fetches once for the location, keeping the last reading on failure.
     async fn fetch(&self) {
-        let Some(place) = self.place else {
+        let Some(place) = self.place() else {
             return;
         };
         let _one = self.fetching.lock().await;
@@ -185,6 +233,14 @@ impl Weather {
             .await
             .and_then(|text| forecast::parse(&text, started, place, self.units));
         let mut inner = self.inner.lock().await;
+        // GeoClue moved the place while this was asked: the answer is for
+        // somewhere else, and the new place is fetched next.
+        if self.place() != Some(place) {
+            inner.attempted = None;
+            drop(inner);
+            self.wake.notify_one();
+            return;
+        }
         match result {
             Ok(reading) => {
                 if let Some(store) = &self.parts.store {
@@ -236,8 +292,12 @@ impl Weather {
     /// `weather.refresh`: fetches now, whatever the reading's age and
     /// whether a desktop shows. Returns the part after.
     pub async fn refresh(&self) -> Result<Value, RpcError> {
-        if self.place.is_none() {
-            return Err(no_location());
+        if self.place().is_none() {
+            return Err(if self.geoclue {
+                RpcError::invalid_params("no place from GeoClue yet")
+            } else {
+                no_location()
+            });
         }
         self.fetch().await;
         Ok(self.publish().await)
@@ -256,7 +316,7 @@ impl Weather {
     }
 
     fn render(&self, inner: &Inner) -> Value {
-        if self.place.is_none() {
+        if self.place().is_none() {
             return Value::Null;
         }
         forecast::render(

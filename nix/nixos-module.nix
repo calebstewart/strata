@@ -2,8 +2,18 @@
 # cannot do as the user: the battery's charge limit (#244), polkit for
 # strata's authentication agent (#359), dconf (#418), Wayland for nixpkgs'
 # Electron and Chromium apps (#450), gnome-keyring's secrets component for
-# the lock screen (#444), what the portals need of the system (#446), and
-# fwupd for the firmware update notices (#437).
+# the lock screen (#444), what the portals need of the system (#446),
+# fwupd for the firmware update notices (#437), and GeoClue for apps that
+# ask where you are (#431).
+#
+# GeoClue (geolocation.enable, off by default): strata-core is its agent,
+# `strata` (crates/strata-core/src/location), so it joins the whitelist
+# (nixpkgs' default list kept) and the demo agent's GTK prompt goes. The
+# Location portal asks on strata's Access card; host apps are not asked
+# by GeoClue at all, only switched off together. Source "static" (the
+# default) is nixpkgs' static source: the NixOS option `location.latitude`
+# and `.longitude`, nothing sent anywhere, and every other source off (as
+# nixpkgs does). "wifi" sends nearby access points to BeaconDB.
 #
 # Portals: the routing and the backends are the home's (nix/hm/portals.nix).
 # What home-manager's xdg.portal needs of the system, as a NixOS module with
@@ -79,6 +89,7 @@
 {
   lib,
   config,
+  options,
   pkgs,
   ...
 }:
@@ -213,6 +224,36 @@ in
       '';
     };
 
+    geolocation.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        GeoClue (`services.geoclue2`), with strata as its agent, so apps
+        that ask where you are get an answer. A Flatpak asks through the
+        Location portal, on strata's Access card; an unsandboxed app is let
+        through by GeoClue without asking (it cannot tell those apps
+        apart). The overlay's Location tile, the palette and
+        `strata location off` refuse every app at once, and a location in
+        use shows in the status line's privacy mark.
+      '';
+    };
+
+    geolocation.source = lib.mkOption {
+      type = lib.types.enum [
+        "static"
+        "wifi"
+      ];
+      default = "static";
+      description = ''
+        Where GeoClue finds you. `"static"`: the NixOS options
+        `location.latitude` and `location.longitude`, given to every app
+        that asks; nothing is sent anywhere. `"wifi"`: the Wi-Fi networks
+        around you are sent to BeaconDB (nixpkgs'
+        `services.geoclue2.geoProviderUrl`) for a position, with GeoClue's
+        other sources (modem GPS, 3G) where there is hardware.
+      '';
+    };
+
     chargeLimit = lib.mkOption {
       type = lib.types.nullOr (lib.types.ints.between 20 100);
       default = null;
@@ -289,6 +330,37 @@ in
     })
     (lib.mkIf cfg.firmware.enable {
       services.fwupd.enable = lib.mkDefault true;
+    })
+    (lib.mkIf cfg.geolocation.enable {
+      services.geoclue2 = {
+        enable = lib.mkDefault true;
+        whitelistedAgents = [ "strata" ] ++ options.services.geoclue2.whitelistedAgents.default;
+        enableDemoAgent = lib.mkDefault false;
+        # strata-core's own client, for night light and the weather with
+        # programs.strata.location = "geoclue": not a system component,
+        # so it shows in the privacy mark while it asks.
+        appConfig.strata = {
+          isAllowed = true;
+          isSystem = false;
+        };
+      };
+    })
+    (lib.mkIf (cfg.geolocation.enable && cfg.geolocation.source == "static") {
+      services.geoclue2 = {
+        enableStatic = true;
+        staticAltitude = lib.mkDefault 0;
+        staticAccuracy = lib.mkDefault 1000;
+      };
+      assertions = [
+        {
+          assertion = options.location.latitude.isDefined && options.location.longitude.isDefined;
+          message = ''
+            programs.strata.geolocation.source = "static" gives apps the
+            NixOS options location.latitude and location.longitude: set
+            them, or use source = "wifi".
+          '';
+        }
+      ];
     })
     (lib.mkIf (cfg.chargeLimit != null) {
       services.upower.enable = lib.mkDefault true;

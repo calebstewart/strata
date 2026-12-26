@@ -15,6 +15,9 @@
 # the user's ~/.config/strata/session and fails without it. fwupd (#437)
 # is on by default, with its refresh timer; firmware.enable = false
 # leaves it off, and a host's own `services.fwupd.enable = false` wins.
+# geolocation (#431) is off by default; on, GeoClue whitelists the `strata`
+# agent beside nixpkgs' own, without the demo agent, from the static source
+# (NixOS's location.*, refused without it) or from Wi-Fi.
 {
   pkgs,
   nixpkgs,
@@ -62,6 +65,21 @@ let
     pkgs.lib.findFirst providesStrata null
       session.services.displayManager.sessionPackages;
   sessionCommand = session.programs.strata.session.command;
+  here = {
+    location = {
+      latitude = 51.5;
+      longitude = -0.1;
+    };
+  };
+  geoStatic = evalWith { geolocation.enable = true; } here;
+  geoWifi = evalWith {
+    geolocation = {
+      enable = true;
+      source = "wifi";
+    };
+  } { };
+  geoNowhere = eval { geolocation.enable = true; };
+  geoclueConf = c: c.environment.etc."geoclue/geoclue.conf".text;
 in
 assert limited.services.upower.enable;
 assert pkgs.lib.hasInfix "battery:*:*:dmi:*\n CHARGE_LIMIT=75,85\n" limited.services.udev.extraHwdb;
@@ -110,6 +128,28 @@ assert sessionPackage != null;
 # With the portals (#446) and the rest of the module beside it, nothing of
 # NixOS's own is refused.
 assert pkgs.lib.all (a: a.assertion) session.assertions;
+assert !plain.services.geoclue2.enable;
+assert geoStatic.services.geoclue2.enable;
+assert
+  geoStatic.services.geoclue2.whitelistedAgents == [
+    "strata"
+    "gnome-shell"
+    "io.elementary.desktop.agent-geoclue2"
+  ];
+assert !geoStatic.services.geoclue2.enableDemoAgent;
+assert !(geoStatic.systemd.user.services ? "geoclue-agent");
+assert pkgs.lib.hasInfix "whitelist=strata;gnome-shell;" (geoclueConf geoStatic);
+assert pkgs.lib.hasInfix "[strata]" (geoclueConf geoStatic);
+assert geoStatic.services.geoclue2.enableStatic;
+assert !geoStatic.services.geoclue2.enableWifi;
+assert geoStatic.environment.etc.geolocation.text == "51.500000\n-0.100000\n0\n1000\n";
+assert pkgs.lib.all (a: a.assertion) geoStatic.assertions;
+assert !geoWifi.services.geoclue2.enableStatic;
+assert geoWifi.services.geoclue2.enableWifi;
+assert pkgs.lib.all (a: a.assertion) geoWifi.assertions;
+assert pkgs.lib.any (
+  a: !a.assertion && pkgs.lib.hasInfix "location.latitude and location.longitude" a.message
+) geoNowhere.assertions;
 pkgs.runCommand "strata-nixos-module" { } ''
   entry=${sessionPackage}/share/wayland-sessions/strata.desktop
   grep -qxF 'Exec=${sessionCommand}' "$entry" \

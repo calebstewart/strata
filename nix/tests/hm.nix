@@ -373,6 +373,19 @@ let
         }
       ];
     }).config.home-files;
+  # The place from GeoClue (#431): written as "geoclue", and no warning.
+  geoclueHm = hm.extendModules {
+    modules = [
+      {
+        programs.strata = {
+          location = "geoclue";
+          weather.enable = true;
+        };
+      }
+    ];
+  };
+  geoclueFiles = geoclueHm.config.home-files;
+  geoclueWarns = pkgs.lib.any (pkgs.lib.hasInfix "programs.strata.location") geoclueHm.config.warnings;
   weatherNoPlaceWarns = pkgs.lib.any (pkgs.lib.hasInfix "programs.strata.location is\nnot set") (
     (hm.extendModules { modules = [ { programs.strata.weather.enable = true; } ]; }).config.warnings
   );
@@ -1256,13 +1269,22 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     ${pkgs.lib.getExe pkgs.jq} -e '
       .location == {"latitude": 48.85, "longitude": 2.35} and .weather == {"enable": true, "units": "imperial"}
     ' "$weatherCore" >/dev/null || { echo "the location and units do not reach strata-core:"; cat "$weatherCore"; exit 1; }
+    geoclueCore=$(grep -o -- '--config /nix/store/[^ ]*' ${geoclueFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+    ${pkgs.lib.getExe pkgs.jq} -e '.location == "geoclue"' "$geoclueCore" >/dev/null \
+      || { echo "location = \"geoclue\" does not reach strata-core:"; cat "$geoclueCore"; exit 1; }
+    ${
+      if geoclueWarns then
+        ''echo "location = \"geoclue\" warns about a missing location"; exit 1''
+      else
+        ""
+    }
     test ! -e ${noNightFiles}/.config/systemd/user/strata-hyprsunset.service \
       || { echo "strata-hyprsunset.service with night light off"; exit 1; }
     noNightCore=$(grep -o -- '--config /nix/store/[^ ]*' ${noNightFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
     ${pkgs.lib.getExe pkgs.jq} -e '.nightLight.enable == false' "$noNightCore" >/dev/null \
       || { echo "strata-core is not told night light is off"; cat "$noNightCore"; exit 1; }
     noNightShell=$(grep -o '/nix/store/[^ ]*/share/strata/shell' ${noNightFiles}/.config/systemd/user/strata-shell.service | head -n1)
-    grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","timers","spend","power-mode","charge-limit","external"]' "$noNightShell/ShellConfig.qml" \
+    grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","timers","spend","power-mode","charge-limit","location","external"]' "$noNightShell/ShellConfig.qml" \
       || { echo "night light's tile stays with night light off"; cat "$noNightShell/ShellConfig.qml"; exit 1; }
   ''}
 
@@ -1762,7 +1784,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   fi
   # The overlay's tiles and sliders (#249): today's set by default, and the
   # home's own, in its order.
-  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","timers","spend","power-mode","charge-limit","night-light","external"]' "$shell/ShellConfig.qml" \
+  grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","timers","spend","power-mode","charge-limit","night-light","location","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay tiles"; cat "$shell/ShellConfig.qml"; exit 1; }
   grep -qF 'overlaySliders: ["volume","sounds","mic","brightness","external"]' "$shell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the default overlay sliders"; cat "$shell/ShellConfig.qml"; exit 1; }
