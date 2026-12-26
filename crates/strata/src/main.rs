@@ -71,6 +71,12 @@ enum Command {
         #[command(subcommand)]
         command: Option<AwakeCommand>,
     },
+    /// strata's own sound level and mute (#425): how loud the sounds strata
+    /// plays are, under the system volume. Without a subcommand, shows them.
+    Sound {
+        #[command(subcommand)]
+        command: Option<SoundCommand>,
+    },
     /// Apps' global shortcuts: the keys apps were allowed (through the
     /// portal), which work in every project.
     #[command(subcommand)]
@@ -687,6 +693,29 @@ enum TrayCommand {
         /// them (case-insensitive, and it must match one item).
         item: String,
     },
+}
+
+#[derive(Subcommand)]
+enum SoundCommand {
+    /// Set the level: `60` (percent), or a step, `+5` or `-5`. A new level
+    /// unmutes, and plays one preview at it.
+    Level {
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Mute strata's sounds (toasts carry on; not focus mode), unmute them,
+    /// or toggle (the default).
+    Mute {
+        #[arg(value_enum, default_value = "toggle")]
+        to: MuteTo,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum MuteTo {
+    On,
+    Off,
+    Toggle,
 }
 
 #[derive(Subcommand)]
@@ -1757,6 +1786,23 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             });
         }
+        Command::Sound { command } => {
+            let reply = match command {
+                None => call(&mut client, "sound.get", Value::Null)?,
+                Some(SoundCommand::Level { value }) => {
+                    call(&mut client, "sound.level", sound_level_params(&value)?)?
+                }
+                Some(SoundCommand::Mute { to }) => {
+                    let params = match to {
+                        MuteTo::On => json!({ "muted": true }),
+                        MuteTo::Off => json!({ "muted": false }),
+                        MuteTo::Toggle => json!({ "toggleMute": true }),
+                    };
+                    call(&mut client, "sound.level", params)?
+                }
+            };
+            print_or(json_out, &reply, || describe_sound(&reply));
+        }
         Command::Awake { command } => {
             let reply = match command {
                 None | Some(AwakeCommand::Check) => call(&mut client, "awake.get", Value::Null)?,
@@ -1864,6 +1910,34 @@ fn focus_minutes(text: &str) -> Result<u64, String> {
 
 /// `90`, `90m`, `2h`, `1h30m` or `30m1h` (any case) as minutes. The
 /// palette's "for…" list reads them the same way (shell/palette/entries.js).
+/// `sound.level`'s params for `strata sound level VALUE`: a percent
+/// (`60`, `60%`) sets the level, a signed one (`+5`, `-5`) steps it.
+fn sound_level_params(text: &str) -> Result<Value, String> {
+    let t = text.trim();
+    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let number = unsigned.strip_suffix('%').unwrap_or(unsigned);
+    let bad = || format!("{text:?}: give a percent (60) or a step (+5, -5)");
+    let percent: f64 = number.parse().map_err(|_| bad())?;
+    if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+        return Err(bad());
+    }
+    let amount = percent / 100.0;
+    Ok(match t.chars().next() {
+        Some('+') => json!({ "step": amount }),
+        Some('-') => json!({ "step": -amount }),
+        _ => json!({ "level": amount }),
+    })
+}
+
+fn describe_sound(reply: &Value) -> String {
+    let percent = (reply["level"].as_f64().unwrap_or(0.0) * 100.0).round();
+    if reply["muted"] == json!(true) {
+        format!("sounds muted (level {percent}%)")
+    } else {
+        format!("sounds at {percent}%")
+    }
+}
+
 fn parse_minutes(text: &str) -> Result<u64, String> {
     let bad = || format!("cannot read {text:?} as a duration: try 90, 90m or 2h");
     let lower = text.trim().to_ascii_lowercase();
@@ -2857,6 +2931,17 @@ mod tests {
 
     #[test]
     fn awake_durations() {
+        assert_eq!(sound_level_params("60"), Ok(json!({ "level": 0.6 })));
+        assert_eq!(sound_level_params("60%"), Ok(json!({ "level": 0.6 })));
+        assert_eq!(sound_level_params("+5"), Ok(json!({ "step": 0.05 })));
+        assert_eq!(sound_level_params("-5"), Ok(json!({ "step": -0.05 })));
+        assert!(sound_level_params("loud").is_err());
+        assert!(sound_level_params("150").is_err());
+        assert!(sound_level_params("+-5").is_err());
+        assert_eq!(
+            describe_sound(&json!({ "level": 0.65, "muted": true })),
+            "sounds muted (level 65%)"
+        );
         assert_eq!(parse_minutes("90"), Ok(90));
         assert_eq!(parse_minutes("90m"), Ok(90));
         assert_eq!(parse_minutes("2h"), Ok(120));

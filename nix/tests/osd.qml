@@ -123,6 +123,23 @@ Rectangle {
             tryCompare(find("fill"), "width", find("track").width * 0.4);
         }
 
+        // strata's own sound level (#425): the bell, the bar, the percent.
+        function test_sounds_is_a_bell() {
+            verify(state.show("sounds"));
+            compare(state.kind, "sounds");
+            pill.kind = "sounds";
+            pill.percent = 65;
+            pill.muted = false;
+            compare(find("glyph").name, "bell");
+            compare(find("value").text, "65%");
+            compare(find("track").visible, true);
+            compare(pill.width, Theme.osdWidth);
+            pill.muted = true;
+            compare(find("glyph").name, "bell-off");
+            compare(find("value").text, "Muted");
+            tryCompare(find("fill"), "width", find("track").width * 0.65);
+        }
+
         function test_brightness() {
             pill.kind = "brightness";
             pill.percent = 100;

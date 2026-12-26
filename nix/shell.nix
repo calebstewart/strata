@@ -42,6 +42,7 @@
   ],
   overlaySliders ? [
     "volume"
+    "sounds"
     "mic"
     "brightness"
     "external"

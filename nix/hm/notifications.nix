@@ -144,7 +144,12 @@ in
       volume = lib.mkOption {
         type = lib.types.numbers.between 0 1;
         default = 0.8;
-        description = "The sound stream's volume, 0 to 1, under the system volume.";
+        description = ''
+          The starting level of strata's sounds, 0 to 1 (a stream volume,
+          under the system volume). The overlay's Sounds slider and
+          Shift with the volume keys change it while running; strata keeps
+          that level, and its mute, from then on.
+        '';
       };
       selfSounding = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -185,6 +190,7 @@ in
         powerUnplug = eventSound "power-unplug" "Power unplugged (feedback). Not on the first reading after starting, nor for the first change after waking (a cable changed while asleep).";
         batteryLow = eventSound "battery-low" "The low battery warning (a notification sound; falls back to `normal`'s). Off: no sound at all.";
         batteryCritical = eventSound "battery-caution" "The critical battery warning (a notification sound; falls back to `critical`'s). Off: no sound at all.";
+        preview = eventSound "audio-volume-change" "Feedback at the new level, once, after the Sounds slider or Shift+volume keys stop changing it.";
       };
     };
   };

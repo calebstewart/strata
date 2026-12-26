@@ -133,6 +133,7 @@ The status line is the 3px line along the top of each monitor:
 
 - **The clock and date**, with today's and tomorrow's events under them once you [add a calendar](#calendar).
 - **Volume.** Drag or scroll the slider (5% a step) and click the icon to mute. Moving a muted slider unmutes it. With two or more outputs, a chevron at the right end opens a list for choosing the output.
+- **Sounds.** The level of the sounds strata plays (notifications, agents, feedback), under the volume: lowering or muting the output quiets them too. Moving it plays one short sound at the new level once you stop. The bell mutes strata's sounds only: toasts carry on, and it isn't focus mode. Moving a muted slider unmutes it. It's absent with [sounds](configuration.md#sounds) turned off. `Shift` with the volume keys does the same from the keyboard, on the lock screen too: `Shift+VolumeUp` and `Shift+VolumeDown` step it 5% (held, they repeat, and the sound plays once you let go), `Shift+Mute` mutes or unmutes it. So does `strata sound level 60` (or `+5`, `-5`) and `strata sound mute [on|off|toggle]`.
 - **Mic.** A slider like volume for the default input, shown when there is one. The icon mutes it, the same as the mic-mute key, and with two or more inputs the chevron opens a list for choosing the input. While an app is listening, its name follows the input's in red and the icon is tinted red.
 - **Brightness.** A slider like volume, shown only when there is a backlight. It names the display it dims, such as "Built-in display · eDP-1".
 - **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
@@ -312,6 +313,8 @@ Many chat apps play their own sounds, and strata can't tell when they do. So str
 6. Everything else plays the sound for its urgency. A transient notification (an on-screen display, say) plays none unless it's critical.
 
 If an app you use doubles up (Discord in a browser tab, say), set it to silent with `m` or `strata notifications rule`. If the app's own sound is off and you want strata's, take it off the built-in list ([`selfSounding`](configuration.md#sounds)).
+
+The overlay's **Sounds** slider and `Shift` with the volume keys set how loud strata's sounds are, and mute them, while running; strata keeps the setting across restarts and starts from [`sound.volume`](configuration.md#sounds) until you first change it. It covers only the sounds strata plays. An app on the built-in list plays its own, at its own level: for it to follow the slider, turn the app's own sounds off and take it off the list.
 
 Bursts play once: one sound at a time, at most one every 1.5 seconds. A critical sound cuts in, but critical ones too play at most once every 1.5 seconds. Sounds play through PipeWire as a notification stream, so the volume mixer shows them, and they need PipeWire running.
 
@@ -535,6 +538,7 @@ The package installs completions for bash, zsh and fish, so `strata <Tab>` compl
 | `strata screenshot region \| screen \| window` | [Screenshots](#screenshots) |
 | `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
 | `strata shortcuts list \| remove <app> [<id>]` | [App shortcuts](#app-shortcuts): list them, or take one (or all of an app's) back |
+| `strata sound [level 60 \| +5 \| -5]`, `strata sound mute [on \| off \| toggle]` | strata's own [sound level](#sounds) and mute |
 | `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle), and the apps holding the machine up; `strata awake check` exits 1 while it is on or an app holds off suspend |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |

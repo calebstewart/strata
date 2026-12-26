@@ -321,12 +321,18 @@ Rectangle {
         return find(block, SliderTile, []);
     }
 
-    function micTile() {
+    // In declaration order: volume, sounds, the mic, brightness, then
+    // external ones.
+    function soundsTile() {
         return sliders()[1];
     }
 
-    function brightnessTile() {
+    function micTile() {
         return sliders()[2];
+    }
+
+    function brightnessTile() {
+        return sliders()[3];
     }
 
     function tiles() {
@@ -394,6 +400,7 @@ Rectangle {
             block.power = { profiles: null, charge: null };
             block.nightLight = null;
             block.nightLightOff = false;
+            block.sound = null;
             block.battery = null;
             block.vpn = null;
             block.external = null;
@@ -459,7 +466,7 @@ Rectangle {
         function test_two_rows_beside_the_clock() {
             // The column lays out on the next polish.
             tryCompare(block, "height", Theme.sliderHeight + Theme.spaceS + Theme.tileHeight);
-            const [volume, mic, brightness] = sliders();
+            const [volume, , mic, brightness] = sliders();
             compare(volume.width, (block.width - 2 * Theme.spaceS) / 3);
             compare(mic.width, volume.width);
             compare(brightness.width, volume.width);
@@ -775,6 +782,45 @@ Rectangle {
             verify(!knobOf(v).visible);
         }
 
+        // strata's own sounds (#425): the `sound` part's level, its round
+        // button and its drag go to strata-core as sound.level calls.
+        function test_sounds_slider_follows_the_part_and_calls_core() {
+            block.sliderNames = ["volume", "sounds", "mic", "brightness"];
+            const s = soundsTile();
+            verify(s.visible);
+            // strata-core down: dimmed, as "--".
+            compare(texts(s, []), ["Sounds", " · no strata-core", "--"]);
+            compare(s.iconKind, "disabled");
+
+            block.sound = { enabled: true, level: 0.8, muted: false };
+            compare(texts(s, []), ["Sounds", " · alerts", "80%"]);
+            compare(s.glyph, "bell");
+            compare(s.width, (block.width - 3 * Theme.spaceS) / 4);
+            fuzzyCompare(s.fillWidth, s.width * 0.8, 0.01);
+
+            mouseClick(find(s, TileIcon, [])[0]);
+            compare(daemon.calls, [["sound.level", { toggleMute: true }]]);
+            daemon.calls = [];
+            mousePress(s, s.trackStart + 0.5 * s.trackLength, s.height / 2);
+            mouseRelease(s, s.trackStart + 0.5 * s.trackLength, s.height / 2);
+            compare(daemon.calls, [["sound.level", { level: 0.5 }]]);
+
+            block.sound = { enabled: true, level: 0.5, muted: true };
+            compare(texts(s, []).slice(2), ["Muted", "50%"]);
+            compare(s.glyph, "bell-off");
+            compare(s.iconKind, "off");
+
+            // Nothing heard with the output muted.
+            block.sound = { enabled: true, level: 0.5, muted: false };
+            sys.muted = true;
+            compare(texts(s, [])[1], " · volume muted");
+
+            // Sounds turned off: it drops out and the rest share the row.
+            block.sound = { enabled: false, level: 0.5, muted: false };
+            verify(!s.visible);
+            compare(block.shownSliders, ["volume", "mic", "brightness"]);
+        }
+
         function test_the_round_button_mutes_and_dragging_unmutes() {
             const v = sliders()[0];
             const icon = find(v, TileIcon, [])[0];
@@ -956,7 +1002,8 @@ Rectangle {
             sys.hasMic = false;
             sys.sources = [];
             verify(!micTile().visible);
-            const [volume, , brightness] = sliders();
+            const volume = sliders()[0];
+            const brightness = brightnessTile();
             compare(volume.width, (block.width - Theme.spaceS) / 2);
             compare(brightness.width, volume.width);
         }

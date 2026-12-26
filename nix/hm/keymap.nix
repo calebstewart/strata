@@ -93,6 +93,20 @@ let
       ${osdCalls ''brightness "$percent"''}
     ''} ${step}";
 
+  # strata's own sound level and mute (#425): `strata sound` changes it in
+  # strata-core (which plays one preview shortly after the last press) and
+  # reports the result, which goes to the "sounds" pill as a percent and
+  # the mute, as brightness does: the lock process has no strata-core
+  # connection to read it from.
+  soundsWithOsd =
+    name: args:
+    "${pkgs.writeShellScript "strata-key-sounds-${name}" ''
+      out=$(${strata} --json sound "$@") || exit
+      read -r percent muted <<<"$(${jq} -r '"\(.level * 100 | round) \(.muted)"' <<<"$out")"
+      [ -n "$percent" ] || exit 0
+      ${osdCalls ''sounds "$percent" "$muted"''}
+    ''} ${args}";
+
   # A terminal in the focused project's directory, or in $HOME when the
   # workspace is no project's. In its own scope like the terminals strata-core
   # starts, named the same way (`app-strata-<terminal id>-<random>.scope`,
@@ -121,9 +135,9 @@ let
       }
       // attrs
     );
-  # Hardware keys: no modifier, work on the lock screen. The volume, mute and
-  # brightness keys also show the level briefly (withOsd, brightnessWithOsd),
-  # but not on the lock screen.
+  # Hardware keys: no modifier (strata's sound keys add Shift), work on the
+  # lock screen. The volume, mute, sound and brightness keys also show the
+  # level briefly (withOsd, soundsWithOsd, brightnessWithOsd).
   hardware =
     {
       repeat ? false,
@@ -204,6 +218,29 @@ let
         key = "XF86AudioMute";
       }
       // exec (withOsd "volume" "${wpctl} set-mute @DEFAULT_AUDIO_SINK@ toggle")
+    );
+    # strata's own sounds: Shift with the volume keys. Hyprland matches
+    # modifiers exactly, so these leave the plain volume keys alone.
+    sounds-up = hardware { repeat = true; } (
+      {
+        mods = [ "SHIFT" ];
+        key = "XF86AudioRaiseVolume";
+      }
+      // exec (soundsWithOsd "up" "level +5")
+    );
+    sounds-down = hardware { repeat = true; } (
+      {
+        mods = [ "SHIFT" ];
+        key = "XF86AudioLowerVolume";
+      }
+      // exec (soundsWithOsd "down" "level -5")
+    );
+    sounds-mute = hardware { } (
+      {
+        mods = [ "SHIFT" ];
+        key = "XF86AudioMute";
+      }
+      // exec (soundsWithOsd "mute" "mute toggle")
     );
     mic-mute = hardware { } (
       {

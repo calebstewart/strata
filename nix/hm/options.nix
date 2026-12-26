@@ -526,6 +526,7 @@ in
       type = lib.types.listOf (
         lib.types.either (lib.types.enum [
           "volume"
+          "sounds"
           "mic"
           "brightness"
           "external"
@@ -533,6 +534,7 @@ in
       );
       default = [
         "volume"
+        "sounds"
         "mic"
         "brightness"
         "external"
@@ -542,8 +544,11 @@ in
         "volume"
       ];
       description = ''
-        The overlay's sliders, in order, in one row of at most 4. Mic drops
-        out with no input device, and brightness with no backlight. An
+        The overlay's sliders, in order, in one row of at most 4. `sounds`
+        is strata's own sound level and mute (under the volume; see
+        {option}`notifications.sound.volume`), and drops out with
+        {option}`notifications.sound.enable` off. Mic drops out with no
+        input device, and brightness with no backlight. An
         empty list leaves out the row. Each name once. External slider
         tiles are named as in {option}`overlay.tiles`
         (`external:<app-id>/<tile-id>`, which also approves it, and

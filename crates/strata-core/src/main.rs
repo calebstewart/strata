@@ -199,11 +199,27 @@ async fn run(config: Config) -> Result<(), String> {
     // with the lid shut.
     let sound = &config.notifications.sound;
     notifications.set_sound(notifications::sound::Settings::from_config(sound));
+    // The sound level and mute (#425), set while running; the player reads
+    // it at each sound, and a change plays one preview through the
+    // feedback checks.
+    let sound_level = notifications::level::Level::new(
+        Some(store.clone()),
+        hub.clone(),
+        sound.volume,
+        sound.enable,
+    );
     if sound.enable {
         notifications.set_chime(Arc::new(notifications::sound::Player::start(
             notifications::sound::PlayerConfig::from_config(sound),
             Arc::new(logind::Lid::default()).into_away(),
+            sound_level.subscribe(),
         )));
+        let notes = Arc::downgrade(&notifications);
+        sound_level.on_preview(Arc::new(move || {
+            if let Some(notes) = notes.upgrade() {
+                notes.feedback(notifications::sound::Event::Preview);
+            }
+        }));
     }
     let battery = config.battery;
     // Hyprland's events pass the screencast watch on their way to the
@@ -580,6 +596,7 @@ async fn run(config: Config) -> Result<(), String> {
     project::rpc::register(&mut registry, projects.clone());
     palette::register(&mut registry, palette);
     notifications::rpc::register(&mut registry, notifications.clone());
+    notifications::level::register(&mut registry, sound_level);
     let remote_lock = logind::remote(agents.clone());
     agents::rpc::register(&mut registry, agents);
     if let Some(screenshots) = screenshots {

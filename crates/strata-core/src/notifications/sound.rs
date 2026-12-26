@@ -187,6 +187,7 @@ impl Settings {
             Event::PowerUnplug => &e.power_unplug,
             Event::BatteryLow => &e.battery_low,
             Event::BatteryCritical => &e.battery_critical,
+            Event::Preview => &e.preview,
         }
     }
 
@@ -219,6 +220,9 @@ pub enum Event {
     /// The battery warnings: notification sounds, named ([`Settings::named`]).
     BatteryLow,
     BatteryCritical,
+    /// The sound level changed (#425): one sound at the new level, shortly
+    /// after the last change (feedback; [`super::level`]).
+    Preview,
 }
 
 /// What a sound is for, for the burst rules ([`Limiter`]).
@@ -322,9 +326,9 @@ pub type Away = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Sen
 /// How the player runs.
 #[derive(Debug, Clone)]
 pub struct PlayerConfig {
-    /// The program (`pw-play`), given the sound on stdin.
+    /// The program (`pw-play`), given the sound on stdin and
+    /// [`pw_play_args`] at the level of the moment.
     pub program: String,
-    pub args: Vec<String>,
     pub theme: String,
     /// Sound theme directories, searched in order.
     pub dirs: Vec<PathBuf>,
@@ -334,7 +338,6 @@ impl PlayerConfig {
     pub fn from_config(c: &crate::config::SoundConfig) -> Self {
         Self {
             program: c.player.clone(),
-            args: pw_play_args(c.volume),
             theme: c.theme.clone(),
             dirs: theme_dirs(
                 std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
@@ -685,9 +688,15 @@ impl Drop for Player {
 }
 
 impl Player {
-    pub fn start(config: PlayerConfig, away: Away) -> Self {
+    /// A player at `level`'s level of the moment, silent while it is
+    /// muted.
+    pub fn start(
+        config: PlayerConfig,
+        away: Away,
+        level: tokio::sync::watch::Receiver<super::level::Setting>,
+    ) -> Self {
         let shared = Arc::new(Shared::default());
-        tokio::spawn(run(shared.clone(), Arc::new(config), away));
+        tokio::spawn(run(shared.clone(), Arc::new(config), away, level));
         Self { shared }
     }
 }
@@ -741,7 +750,12 @@ fn resolve(request: &Request, config: &PlayerConfig) -> (Option<File>, Option<St
     }
 }
 
-async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
+async fn run(
+    shared: Arc<Shared>,
+    config: Arc<PlayerConfig>,
+    away: Away,
+    level: tokio::sync::watch::Receiver<super::level::Setting>,
+) {
     let mut limiter = Limiter::default();
     let mut playing: Option<Playing> = None;
     let mut warned = false;
@@ -753,7 +767,8 @@ async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
     while let Some(request) = shared.next().await {
         let running = playing.as_ref().filter(|p| p.running()).map(|p| p.kind);
         let admit = limiter.admit(Instant::now(), request.kind, running);
-        if admit == Admit::Drop || away().await {
+        // Muted: strata's sounds only; the toasts are not this task's.
+        if admit == Admit::Drop || level.borrow().muted || away().await {
             continue;
         }
         if stuck.as_ref().is_some_and(|j| !j.is_finished()) {
@@ -811,8 +826,10 @@ async fn run(shared: Arc<Shared>, config: Arc<PlayerConfig>, away: Away) {
                 let _ = p.done.await;
             }
         }
+        // Read as it starts, so a change since the request counts.
+        let volume = level.borrow().level;
         let child = tokio::process::Command::new(&config.program)
-            .args(&config.args)
+            .args(pw_play_args(volume))
             .stdin(Stdio::from(input))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1124,7 +1141,6 @@ mod tests {
         // The resolver says when an installed theme had none of the names.
         let config = |theme: &str| PlayerConfig {
             program: "true".into(),
-            args: Vec::new(),
             theme: theme.into(),
             dirs: dirs.clone(),
         };
@@ -1393,7 +1409,6 @@ mod tests {
         );
         PlayerConfig {
             program: program.to_string_lossy().into_owned(),
-            args: Vec::new(),
             theme: "freedesktop".into(),
             dirs: vec![dir.join("sounds")],
         }
@@ -1443,6 +1458,15 @@ mod tests {
         }
     }
 
+    /// A level of `level`, unmuted, for a player.
+    fn at(level: f64) -> tokio::sync::watch::Receiver<super::super::level::Setting> {
+        tokio::sync::watch::channel(super::super::level::Setting {
+            level,
+            muted: false,
+        })
+        .1
+    }
+
     fn here() -> Away {
         Arc::new(|| Box::pin(async { false }))
     }
@@ -1451,7 +1475,7 @@ mod tests {
     async fn the_player_plays_one_at_a_time_and_critical_cuts_in() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("log");
-        let player = Player::start(script(tmp.path(), &log, "30"), here());
+        let player = Player::start(script(tmp.path(), &log, "30"), here(), at(0.8));
         player.chime(request("message-new-instant", false));
         assert_eq!(played(&log, 1).await, ["normal"]);
         // Still playing: dropped.
@@ -1473,7 +1497,7 @@ mod tests {
                 .join("sounds/freedesktop/stereo/screen-capture.oga"),
             "shot",
         );
-        let player = Player::start(config, here());
+        let player = Player::start(config, here(), at(0.8));
         player.chime(request("dialog-warning", true));
         assert_eq!(played(&log, 1).await, ["critical"]);
         player.chime(feedback_request("screen-capture"));
@@ -1484,7 +1508,7 @@ mod tests {
 
         // Feedback first, then a normal sound cuts it short.
         let log = tmp.path().join("log2");
-        let player = Player::start(script(tmp.path(), &log, "30"), here());
+        let player = Player::start(script(tmp.path(), &log, "30"), here(), at(0.8));
         player.chime(feedback_request("screen-capture"));
         assert_eq!(played(&log, 1).await, ["shot"]);
         player.chime(request("message-new-instant", false));
@@ -1495,7 +1519,7 @@ mod tests {
     async fn a_burst_cannot_crowd_out_a_critical_sound() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("log");
-        let player = Player::start(script(tmp.path(), &log, "30"), here());
+        let player = Player::start(script(tmp.path(), &log, "30"), here(), at(0.8));
         // All before the player task runs: the normal ones share one slot.
         for _ in 0..20 {
             player.chime(request("message-new-instant", false));
@@ -1511,12 +1535,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("log");
         let away: Away = Arc::new(|| Box::pin(async { true }));
-        let player = Player::start(script(tmp.path(), &log, "0"), away);
+        let player = Player::start(script(tmp.path(), &log, "0"), away, at(0.8));
         player.chime(request("dialog-warning", true));
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!log.exists());
 
-        let player = Player::start(script(tmp.path(), &log, "0"), here());
+        let player = Player::start(script(tmp.path(), &log, "0"), here(), at(0.8));
         player.chime(request("camera-shutter", true));
         // Missing, so nothing started: the next critical one is not held off.
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1527,6 +1551,53 @@ mod tests {
             ..Request::default()
         });
         assert_eq!(played(&log, 1).await, ["critical"]);
+    }
+
+    #[tokio::test]
+    async fn the_player_plays_at_the_level_of_the_moment_and_not_while_muted() {
+        use crate::notifications::level::Setting;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        // Logs its arguments instead of the sound.
+        let mut config = script(tmp.path(), &log, "0");
+        let program = tmp.path().join("args.sh");
+        crate::test_support::write_executable(
+            &program,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                log.display()
+            ),
+        );
+        config.program = program.to_string_lossy().into_owned();
+        let (tx, rx) = tokio::sync::watch::channel(Setting {
+            level: 0.8,
+            muted: false,
+        });
+        let player = Player::start(config, here(), rx);
+        player.chime(request("dialog-warning", true));
+        assert_eq!(
+            played(&log, 1).await,
+            ["--media-role Notification --volume 0.80 -"]
+        );
+
+        tx.send_replace(Setting {
+            level: 0.8,
+            muted: true,
+        });
+        player.chime(request("dialog-warning", true));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(played_now(&log).len(), 1);
+
+        tx.send_replace(Setting {
+            level: 0.35,
+            muted: false,
+        });
+        // Feedback: a second critical sound this soon would be a burst.
+        player.chime(feedback_request("dialog-warning"));
+        assert_eq!(
+            played(&log, 2).await[1],
+            "--media-role Notification --volume 0.35 -"
+        );
     }
 
     #[tokio::test(start_paused = true)]

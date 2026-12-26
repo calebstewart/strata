@@ -6,7 +6,9 @@
 // `notifications` part, and when night light turns on or off (#252,
 // NightLightState), watched from its `nightLight` part, and when strata
 // switches to power saver at low battery and back (#412, PowerSaverState),
-// watched from its `power` part.
+// watched from its `power` part. Shift+Volume sets strata's own sound
+// level (#425) and shows it as the "sounds" pill, a bell, with the level the
+// key's `strata sound` command reported.
 //
 // The key binds ask for it (nix/hm/keymap.nix): each runs its wpctl or
 // brightnessctl command, then `quickshell ipc call osd volume` (or `mic`), or
@@ -50,6 +52,10 @@ Scope {
 
     // Brightness in percent, as the brightness key reported it.
     property int brightnessPercent: -1
+    // strata's sound level in percent and its mute, as the Shift+Volume
+    // key's `strata sound` command reported them.
+    property int soundsPercent: -1
+    property bool soundsMuted: false
     // The screen the pill is (or was last) shown on.
     property var screen: null
 
@@ -139,6 +145,16 @@ Scope {
             root.brightnessPercent = percent;
             state.show("brightness");
         }
+
+        // strata's own sound level and mute (#425), from the `strata
+        // sound` command the key ran.
+        function sounds(percent: int, muted: bool): void {
+            if (percent < 0)
+                return;
+            root.soundsPercent = percent;
+            root.soundsMuted = muted;
+            state.show("sounds");
+        }
     }
 
     PanelWindow {
@@ -171,8 +187,8 @@ Scope {
             kind: state.kind || "volume"
             // -1 (unknown) until PipeWire has the device's state: the mic
             // then reads "Mic --" rather than guess.
-            percent: state.kind === "power" ? powerState.percent : state.kind === "brightness" ? root.brightnessPercent : root.nodeReady ? Math.round(root.node.audio.volume * 100) : -1
-            muted: root.nodeReady && root.node.audio.muted
+            percent: state.kind === "power" ? powerState.percent : state.kind === "brightness" ? root.brightnessPercent : state.kind === "sounds" ? root.soundsPercent : root.nodeReady ? Math.round(root.node.audio.volume * 100) : -1
+            muted: state.kind === "sounds" ? root.soundsMuted : root.nodeReady && root.node.audio.muted
             powerWord: powerState.word
             plugged: powerState.plugged
             focusWord: focusState.word
