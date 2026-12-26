@@ -115,7 +115,7 @@ programs.strata.overlay = {
 |---|---|---|
 | `overlay.key` | `"SUPER"` | `SUPER`, `ALT`, `CTRL` or `SHIFT`: the key held for the shade (the left one, bound as `binds.overlay`). Apart from `modifier`: by default shortcuts are on Alt and the overlay on Super |
 | `overlay.holdDelay` | `0` | Milliseconds the key is held before the shade shows; 0 shows it at once |
-| `overlay.sliders` | `[ "volume" "sounds" "mic" "brightness" "external" ]` | The sliders, in order, in one row of at most 4. `sounds` is strata's own sound level. `[ ]` leaves out the row |
+| `overlay.sliders` | `[ "volume" "sounds" "mic" "brightness" "external" ]` | The sliders, in order, in one row of at most 4. `sounds` is strata's own sound level. With a mic and a backlight the first four fill the row, so an external slider shows only if one of them is left out. `[ ]` leaves out the row |
 | `overlay.tiles` | `[ "network" "bluetooth" "keep-awake" "spend" "power-mode" "charge-limit" "night-light" "external" ]` | The toggle tiles, in order. `[ ]` leaves only the sliders |
 
 The key still reaches apps and binds while it is held, so with no delay any chord on it (a Hyprland bind, a launcher) shows the shade for as long as the key is down. A delay of about 300 ms keeps quick chords from showing it. Set one when `overlay.key` is the same key as `modifier` (`modifier = "SUPER"` with the default key), or every strata shortcut shows the shade, and a screenshot taken with `Mod+Shift+P` or `Mod+Shift+W` can catch it.

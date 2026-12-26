@@ -754,7 +754,7 @@ async fn run(
     shared: Arc<Shared>,
     config: Arc<PlayerConfig>,
     away: Away,
-    level: tokio::sync::watch::Receiver<super::level::Setting>,
+    mut level: tokio::sync::watch::Receiver<super::level::Setting>,
 ) {
     let mut limiter = Limiter::default();
     let mut playing: Option<Playing> = None;
@@ -764,7 +764,20 @@ async fn run(
     // A lookup that ran over [`RESOLVE_MAX`] (a hung mount): none starts
     // until it returns, so at most one thread is ever stuck.
     let mut stuck: Option<tokio::task::JoinHandle<(Option<File>, Option<String>)>> = None;
-    while let Some(request) = shared.next().await {
+    loop {
+        // Muting cuts short the sound that is playing, as well as the next.
+        let request = tokio::select! {
+            request = shared.next() => request,
+            Ok(()) = level.changed() => {
+                if level.borrow_and_update().muted {
+                    if let Some(kill) = playing.as_mut().and_then(|p| p.kill.take()) {
+                        let _ = kill.send(());
+                    }
+                }
+                continue;
+            }
+        };
+        let Some(request) = request else { break };
         let running = playing.as_ref().filter(|p| p.running()).map(|p| p.kind);
         let admit = limiter.admit(Instant::now(), request.kind, running);
         // Muted: strata's sounds only; the toasts are not this task's.
@@ -1598,6 +1611,33 @@ mod tests {
             played(&log, 2).await[1],
             "--media-role Notification --volume 0.35 -"
         );
+    }
+
+    #[tokio::test]
+    async fn muting_cuts_the_playing_sound_short() {
+        use crate::notifications::level::Setting;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        let (tx, rx) = tokio::sync::watch::channel(Setting {
+            level: 0.8,
+            muted: false,
+        });
+        let player = Player::start(script(tmp.path(), &log, "30"), here(), rx);
+        player.chime(request("dialog-warning", true));
+        assert_eq!(played(&log, 1).await, ["critical"]);
+        tx.send_replace(Setting {
+            level: 0.8,
+            muted: true,
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tx.send_replace(Setting {
+            level: 0.8,
+            muted: false,
+        });
+        // Feedback never cuts a critical sound: it plays only because the
+        // critical one is gone.
+        player.chime(feedback_request("dialog-warning"));
+        assert_eq!(played(&log, 2).await, ["critical", "critical"]);
     }
 
     #[tokio::test(start_paused = true)]
