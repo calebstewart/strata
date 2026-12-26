@@ -226,7 +226,7 @@ The status line is the 3px line along the top of each monitor:
 - **Sounds.** The level of the sounds strata plays (notifications, agents, feedback), under the volume: lowering or muting the output quiets them too. Dragging it plays one short sound at the new level once you stop. The bell mutes strata's sounds only: toasts carry on, and it isn't focus mode. Moving a muted slider unmutes it. It's absent with [sounds](configuration.md#sounds) turned off. `Shift` with the volume keys does the same from the keyboard, on the lock screen too: `Shift+VolumeUp` and `Shift+VolumeDown` step it 5% and play the sound at each press, at the new level, as the volume keys do (held, they repeat: about five sounds a second, and one more after you let go), `Shift+Mute` mutes or unmutes it. So does `strata sound level 60` (or `+5`, `-5`) and `strata sound mute [on|off|toggle]`.
 - **Mic.** A slider like volume for the default input, shown when there is one. The icon mutes it, the same as the mic-mute key, and with two or more inputs the chevron opens a list for choosing the input. While an app is listening, its name follows the input's in red and the icon is tinted red.
 - **Brightness.** A slider like volume, shown only when there is a backlight. It names the display it dims, such as "Built-in display · eDP-1".
-- **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list saved networks and join one. On a wired connection the tile shows that instead.
+- **Wi-Fi.** The round button turns the radio on or off. Click the rest of the tile to list the networks nearby: a saved or open one joins with a click, one with a password opens the palette to ask for it, and "Other network…" takes a hidden one's name there ([Joining a Wi-Fi network](#joining-a-wi-fi-network)). An enterprise (802.1x) network is dimmed: set it up with `nmcli`. On a wired connection the tile shows that instead.
 - **Bluetooth.** Shown only when there is an adapter. The button turns the adapter on or off, and the tile lists paired devices to connect or disconnect. Its last row, "Pair a new device…", opens [pairing](#pairing-a-bluetooth-device) in the palette.
 - **Keep awake.** The button holds off the [idle chain](#lock-and-idle) until you turn it off. The tile lists 30 minutes, 1, 2 and 4 hours, and counts down the one running. While off, it says what idling does next ("locks after 3 min idle"). When an app is keeping the machine up instead (a copy, a video), the tile is outlined and reads **Held**, naming the app and why ("by Files: copying 3 files"); its list shows each one under **Held by**, with what it stops. The button still turns your own keep awake on; the apps let go when they are done.
 - **Timers.** Shown only while a [timer or alarm](#timers-and-alarms) runs: the soonest one counts down ("9:41", or "1 h 42 min"), with its label and when it rings. Click it to list them all; a click on one cancels it.
@@ -324,12 +324,26 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 - "Search conversations…": find a session by what was said in it ([below](#searching-conversations));
 - "App shortcuts…": the keys apps were allowed ([App shortcuts](#app-shortcuts));
 - "Permissions…": what apps were allowed or refused through the portals ([Permissions](#permissions));
+- "Join Wi-Fi network…", while Wi-Fi is on ([below](#joining-a-wi-fi-network));
 - "Pair a Bluetooth device…", while Bluetooth is on ([below](#pairing-a-bluetooth-device));
 - the overlay's toggles, each named for what it will do: "Turn focus mode on for …" (the focused project; while off, also "… for 1 hour" and "… for…", see [focus mode](#notifications)), "Turn Wi-Fi off", "Turn Bluetooth on", "Mute output", "Unmute mic". A toggle is absent while there is nothing to switch (no adapter, no device), while it is already switching, and, for Bluetooth, while rfkill blocks it. All but focus mode work with strata-core down.
 
 With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
 
 Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`, and first ask your apps: if one wants to finish (a download running), the row says so, "Chromium asked to finish first: 2 downloads", and a second `Enter` goes ahead anyway. Lock runs at once, and so does suspend unless an app is holding it off, when it asks the same way. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name, a project's new name or a design's path. `Esc` or a click outside closes the palette.
+
+### Joining a Wi-Fi network
+
+"Join Wi-Fi network…" (or a network not saved yet in the overlay's Wi-Fi list) lists the networks nearby, scanning while it is open: the one in use, the saved ones, then the rest, each by signal, and "Other network…" last. Type to filter. `Enter` joins the one selected.
+
+- **A saved or open network** joins at once, and the palette closes.
+- **A network with a password**: the input becomes a password field, masked. Type it and press `Enter`; `Tab` shows what you typed (not while the screen is shared). A wrong password asks again, saying so. Once connected, the network is saved and the palette closes; a join that fails or is cancelled saves nothing, and its row says why.
+- **A hidden network**: choose "Other network…", type its name exactly, and press `Enter`; the password follows.
+- **An enterprise network** (802.1x: eduroam, a workplace's) is not set up here: its row says to use `nmcli`. Once set up, its password is asked for here like any other.
+
+Any password NetworkManager needs is asked for the same way, also when the palette is closed: a saved network whose password changed, a VPN set to ask every time (a VPN with several fields, a user and a code, takes one per `Enter`, `Shift+Tab` going back), an 802.1x login. `Esc` cancels. Locking the screen drops what was typed; the prompt comes back after you unlock.
+
+A network joined here is yours alone: other users of the machine don't see it. NetworkManager keeps its password, so it reconnects by itself. There is no key for it by default: bind `palette wifi` over Quickshell IPC in `programs.strata.binds`. Turning it off is in [configuration](configuration.md#network-secrets).
 
 ### Pairing a Bluetooth device
 

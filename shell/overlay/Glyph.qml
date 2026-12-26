@@ -63,6 +63,7 @@ Canvas {
             "mouse": [{ d: "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1 -12 0v-6a6 6 0 0 1 6 -6zM12 7v3" }],
             "chevron": [{ d: "M6 9l6 6 6-6", width: 3.6 }],
             "check": [{ d: "M5 12.5l4.5 4.5L19 7.5", width: 2.6 }],
+            "plus": [{ d: "M12 5v14M5 12h14" }],
             "lock": [{ d: "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2zM8 11V8a4 4 0 0 1 8 0v3" }],
             // Keep awake: a cup with steam; and idling again.
             "cup": [{ d: "M4.5 9.5h11v4.5a5 5 0 0 1 -5 5h-1a5 5 0 0 1 -5 -5zM15.5 11h1.5a2.5 2.5 0 0 1 0 5h-1.5M8 3.5v2.5M12 3.5v2.5" }],

@@ -18,6 +18,10 @@ The palette also has "Project intake in …", "Open design for …" and "Hand of
 
 Focus mode, Wi-Fi, Bluetooth and muting the output or the mic are in the palette too, each named for what it will do: "Turn Wi-Fi off", "Unmute mic".
 
+## Join a Wi-Fi network
+
+"Join Wi-Fi network…" lists the networks nearby, with "Other network…" for a hidden one. `Enter` joins: when the network needs a password, the palette's input becomes a masked password field. Any other password NetworkManager needs (a changed one, a VPN that asks every time, an 802.1x login) is asked for the same way. See [Joining a Wi-Fi network](../../docs/usage.md#joining-a-wi-fi-network).
+
 ## Pair a Bluetooth device
 
 "Pair a Bluetooth device…" scans for devices nearby and lists the ones not paired yet. `Enter` pairs one: a card shows the code to compare, the code to type on a keyboard, or takes the PIN an older device wants. A paired device is trusted and connected. See [Pairing a Bluetooth device](../../docs/usage.md#pairing-a-bluetooth-device).
