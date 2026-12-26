@@ -413,6 +413,12 @@ Item {
             const short = () => find(list.contentItem, c => c.objectName === "promptMarkdown" && c.visible && c.blocks.length === 1 && c.blocks[0].markup === "short <b>one</b>");
             tryVerify(() => short().length === 1 && short()[0].naturalWidth > 0);
             verify(short()[0].naturalWidth < short()[0].width / 2, short()[0].naturalWidth + " of " + short()[0].width);
+            compare(find(list.contentItem, c => c.objectName === "promptCut" && c.visible).length, 0);
+
+            // A cut one says so.
+            push({ id: "md3", at: 0, kind: "prompt", text: "cut", truncated: true,
+                   blocks: [{ type: "paragraph", markup: "cut" }] });
+            tryVerify(() => find(list.contentItem, c => c.objectName === "promptCut" && c.visible).length === 1);
         }
 
         // An approval (#386) shows a green line over its text, the

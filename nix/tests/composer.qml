@@ -163,6 +163,27 @@ Rectangle {
             tryVerify(() => asked.length === 4, 2000);
             answer(null, {spans: [[[99, "keyword"]]]});
             verify(!c.highlighted.some(r => r[1].startsWith("fence:")), JSON.stringify(c.highlighted));
+            // More blocks than the cache keeps: once all are coloured, no
+            // more calls.
+            let many = "";
+            for (let i = 0; i < 20; i++)
+                many += "```rust\nlet v" + i + " = 1;\n```\n";
+            answer = null;
+            const before = asked.length;
+            c.text = many;
+            // Sixteen, then the other four.
+            for (let round = 0; round < 2; round++) {
+                tryVerify(() => answer !== null && asked.length === before + 1 + round, 2000);
+                const w = asked[asked.length - 1];
+                const done = answer;
+                answer = null;
+                done(null, {spans: w.map(b => [[b.text.length, ""]])});
+            }
+            compare(asked[before].length, 16);
+            compare(asked[before + 1].length, 4);
+            wait(500);
+            compare(asked.length, before + 2);
+            verify(c.highlighted.filter(r => r[1] === "fence").length === 20, JSON.stringify(c.highlighted.filter(r => r[1] === "fence").length));
             c.highlighter = null;
             c.text = "";
         }

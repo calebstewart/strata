@@ -889,17 +889,23 @@ Rectangle {
                 { type: "paragraph", markup: "Goal: <b>group</b> by project.<br>Known: a." },
                 { type: "paragraph", markup: "Watch: b." }
             ];
+            brief.truncated = true;
             brief.open = false;
+            // Folded: its first line, as typed.
+            compare(find(brief, "briefMarkdown"), null);
+            compare(find(brief, "briefText").text, "Goal: **group** by project.");
+            verify(texts(brief, []).indexOf("… 2 more lines") >= 0, texts(brief, []));
+            compare(find(brief, "briefCut"), null);
+            brief.open = true;
             const md = find(brief, "briefMarkdown");
             verify(md !== null);
             compare(find(brief, "briefText"), null);
-            compare(md.blocks.length, 1);
-            verify(texts(brief, []).indexOf("… 2 more lines") >= 0, texts(brief, []));
-            brief.open = true;
             compare(md.blocks.length, 2);
+            verify(find(brief, "briefCut") !== null);
             tryVerify(() => md.naturalWidth > 0);
             verify(brief.width < brief.maxWidth, brief.width);
             brief.blocks = [];
+            brief.truncated = false;
             brief.open = false;
         }
 

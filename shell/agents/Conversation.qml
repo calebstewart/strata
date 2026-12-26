@@ -749,6 +749,16 @@ Item {
                                 onEscaped: root.requestReleased()
                             }
 
+                            // The blocks have no " …" of their own.
+                            Text {
+                                objectName: "promptCut"
+                                visible: bubble.rendered && row.item.truncated === true
+                                textFormat: Text.PlainText
+                                text: "Cut short."
+                                color: Theme.text3
+                                font: Theme.hint
+                            }
+
                             PromptNotes {
                                 visible: bubble.notes !== null
                                 width: bubble.widest

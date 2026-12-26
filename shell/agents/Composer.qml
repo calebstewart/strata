@@ -476,8 +476,17 @@ FocusScope {
                 // fit the code: plain, and not asked again for this code.
                 hl.cache[key] = spans && fits(spans[i], w.text) ? spans[i] : null;
             });
-            while (hl.order.length > hlCacheMax)
-                delete hl.cache[hl.order.shift()];
+            // Keep a few, oldest out first, but never the code shown now:
+            // asked for again, it would push out another, without end.
+            const shown = {};
+            for (const f of hl.fences)
+                shown[hlKey(f.lang, f.text)] = true;
+            for (let k = 0; hl.order.length > hlCacheMax && k < hl.order.length; ) {
+                if (shown[hl.order[k]])
+                    k++;
+                else
+                    delete hl.cache[hl.order.splice(k, 1)[0]];
+            }
             hlRev++;
             // Typed on meanwhile.
             if (hlMissing().length > 0)
