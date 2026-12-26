@@ -11,11 +11,10 @@
 //! frontend answers the app 2). It is not retried: the app can ask again.
 //!
 //! **Locked**, a holder's `idle` inhibitor is let go and taken again on
-//! unlock, as keep awake's is, so the screens may go off behind the lock;
-//! `sleep` and `shutdown` hold throughout. hypridle tries to suspend once per
-//! idle stretch, so a refused suspend would not come back: `strata awake
-//! check` (the suspend step's `condition_cmd`) also says "stay up" while an
-//! app holds `sleep`, and hypridle retries it every minute.
+//! unlock (keep awake swaps its own for a `sleep` one), so the screens may
+//! go off behind the lock;
+//! `sleep` and `shutdown` hold throughout. strata-idled holds suspend off
+//! while an app holds `sleep`, and suspends as soon as it lets go.
 //!
 //! **Released** on the request's `Close` (the frontend sends it when the app
 //! closes it or leaves the bus), when the frontend itself leaves the bus,

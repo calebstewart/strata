@@ -3,7 +3,7 @@
 //! The lock screen (strata-lockd) mirrors its state in logind's
 //! `LockedHint`, so the daemon only has to watch that property: the
 //! notification router hides toasts while locked, and keep awake (`awake`)
-//! lets the screens go off. Keep awake takes its idle inhibitor here, and
+//! lets the screens go off. Keep awake takes its inhibitors here, and
 //! the portal's Inhibit (`inhibit`) its apps' idle, sleep and shutdown ones.
 //! Notification sounds ask about the lid ([`Lid`]), and the plug sounds
 //! hear when the machine sleeps and wakes ([`watch_sleep`]).
@@ -131,17 +131,20 @@ impl Inhibitors {
     }
 }
 
-/// Takes logind `idle` block inhibitors (keep awake). hypridle honours them
-/// (`ignore_systemd_inhibit = false`): it watches the manager's
-/// `BlockInhibited` for `idle`.
+/// Takes keep awake's logind block inhibitors: `idle` while unlocked,
+/// `sleep` while locked. strata-idled honours them: it watches the
+/// manager's `BlockInhibited`.
 #[derive(Default)]
-pub struct IdleInhibitor {
+pub struct AwakeInhibitor {
     inhibitors: Inhibitors,
 }
 
-impl crate::awake::Inhibitor for IdleInhibitor {
-    fn take(&self) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>> {
-        Box::pin(self.inhibitors.take("idle", "strata", "Keep awake"))
+impl crate::awake::Inhibitor for AwakeInhibitor {
+    fn take(
+        &self,
+        kind: crate::awake::Kind,
+    ) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>> {
+        Box::pin(self.inhibitors.take(kind.as_str(), "strata", "Keep awake"))
     }
 }
 

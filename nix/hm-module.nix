@@ -25,8 +25,8 @@
 #                    its own options)
 #   hm/keymap.nix    the keys no single feature owns: windows, columns,
 #                    projects, the session (declares its own option)
-#   hm/idle.nix      the idle chain through hypridle (declares its own
-#                    options)
+#   hm/idle.nix      the idle chain: strata-idled, which also owns
+#                    org.freedesktop.ScreenSaver (declares its own options)
 #   hm/alacritty.nix  Alacritty's colours from the palette
 #   hm/theme.nix     the toolkits' theme: GTK, Qt, hyprtoolkit, the cursor and
 #                    icons from the palette (declares its own options)

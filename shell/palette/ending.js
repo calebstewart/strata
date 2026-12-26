@@ -48,3 +48,68 @@ function hint(key, asking, askers) {
         return "Enter again: " + verb(key) + " anyway";
     return "Enter again to confirm";
 }
+
+// Whether strata holds this holder itself: an app's through the portal, or
+// a window's. One logind names for anything else (`source` "logind": a
+// script under systemd-inhibit) or strata-idled holds for a ScreenSaver
+// caller ("screensaver") is not strata-core's to let go before the action.
+function foreign(h) {
+    return h.source === "logind" || h.source === "screensaver";
+}
+
+// The holders strata-core does not own that hold off logging out, reboot
+// and power off (logind `shutdown`), from the awake part. The portal's own
+// come through query-end.
+function shutdownHolders(awake) {
+    return (awake?.holders ?? []).filter(h => h.held && foreign(h) && (h.what ?? []).includes("shutdown"));
+}
+
+// The query-end askers, then the logind shutdown holders no asker already
+// names (by app, ignoring case).
+function mergeAskers(askers, holders) {
+    const seen = new Set((askers ?? []).map(a => (a.app ?? "").toLowerCase()));
+    const out = (askers ?? []).slice();
+    for (const h of holders ?? []) {
+        const name = (h.app ?? "").toLowerCase();
+        if (seen.has(name))
+            continue;
+        seen.add(name);
+        out.push(h);
+    }
+    return out;
+}
+
+// The command "anyway" runs: with a holder strata-core cannot let go among
+// the askers, logind would refuse a plain systemctl, so it asks logind to
+// ignore inhibitors (`--check-inhibitors=no`; polkit may still say no).
+// Only a plain `systemctl <verb>`, as an argv or through `sh -c`; any other
+// command is left as it is.
+function anywayCommand(command, askers) {
+    if (!(askers ?? []).some(foreign))
+        return command;
+    const flag = "--check-inhibitors=no";
+    if (command.length >= 2 && command[0] === "systemctl" && !command.includes(flag))
+        return command.concat([flag]);
+    if (command.length === 3 && command[0] === "sh" && command[1] === "-c") {
+        const line = command[2].trim();
+        if (/^systemctl [a-z-]+$/.test(line))
+            return ["sh", "-c", line + " " + flag];
+    }
+    return command;
+}
+
+// The "anyway" command, told to say so if logind still refuses it (polkit
+// may not let the user ignore another's inhibitor): a failed run posts a
+// notification ("Reboot refused", "logind refused: held by restic")
+// through busctl, which systemd always has. Unchanged when "anyway" did not
+// rewrite it, since then nothing strata cannot release is in the way.
+function reportingRefusal(command, rewritten, key, askers) {
+    if (rewritten === command || JSON.stringify(rewritten) === JSON.stringify(command))
+        return rewritten;
+    const names = (askers ?? []).filter(foreign).map(h => h.app);
+    const v = verb(key);
+    const title = v.charAt(0).toUpperCase() + v.slice(1) + " refused";
+    const body = "logind refused: held by " + (names.length > 0 ? names.join(", ") : "an app");
+    const script = '"$@" || busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications ' + 'org.freedesktop.Notifications Notify susssasa{sv}i strata 0 "" "$STRATA_TITLE" "$STRATA_BODY" 0 0 -1';
+    return ["env", "STRATA_TITLE=" + title, "STRATA_BODY=" + body, "sh", "-c", script, "sh"].concat(rewritten);
+}

@@ -332,7 +332,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 
 With [two monitors](#two-monitors), a project on the other monitor reads "on DP-2" (its monitor's name): choosing it focuses it there. `Shift+Enter` on a project brings it to the monitor you are on instead. "Move project to other monitor" and "Move window to other monitor" do what `Mod+O` and `Mod+Shift+O` do.
 
-Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`, and first ask your apps: if one wants to finish (a download running), the row says so, "Chromium asked to finish first: 2 downloads", and a second `Enter` goes ahead anyway. Lock runs at once, and so does suspend unless an app is holding it off, when it asks the same way. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name, a project's new name or a design's path. `Esc` or a click outside closes the palette.
+Results are ranked by fuzzy match and by what you pick often and recently. Type an absolute path (`/…` or `~/…`) to open it as a project. Reboot, power off and log out ask for a second `Enter`, and first ask your apps: if one wants to finish (a download running), the row says so, "Chromium asked to finish first: 2 downloads", and a second `Enter` goes ahead anyway. Anything else holding off a shutdown through logind (a script under `systemd-inhibit`) is listed the same way, and going ahead past it asks logind to ignore inhibitors, which polkit may refuse. Lock runs at once, and so does suspend unless something is holding it off, when it asks the same way. `↓` `↑` or `Ctrl+N` `Ctrl+P` move through the results. `Ctrl+U` clears the input, also while typing an agent's prompt or name, a project's new name or a design's path. `Esc` or a click outside closes the palette.
 
 ### Joining a Wi-Fi network
 
@@ -673,7 +673,7 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 
 ## Lock and idle
 
-`Mod+Backspace`, `loginctl lock-session`, hypridle and suspend all lock the session.
+`Mod+Backspace`, `loginctl lock-session`, the idle chain and suspend all lock the session.
 
 - **Lock screen.** It shows the clock, a password field, and counts of agents and unread notifications (never their content).
 - **Unlock.** Unlocking needs PAM. `lock.fingerprint.enable` adds fprintd, and `lock.gnomeKeyring.enable` unlocks the login keyring with the same password.
@@ -682,14 +682,13 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 
 Project time ([time per project](#time-per-project)) stops counting after 2 minutes without input, before the lock, and also while locked.
 
-The idle chain locks the session after 3 minutes, turns the screens off after 5 and suspends after 10. Each step is an `idle.*` option, and `null` skips it. Idle inhibitors are honoured, so a playing video keeps the screen on. Apps that ask through the portal not to be interrupted (a video, a copy, a download) are held for by strata-core: `systemd-inhibit --list` names them, and the [keep awake](#status-line-and-overlay) tile shows who they are. One holding off suspend keeps the machine up until it is done, then it suspends within a minute; one holding off the lock lets the screens go off once you lock by hand.
+The idle chain (`strata-idled`) locks the session after 3 minutes, turns the screens off after 5 and suspends after 10. Each step is an `idle.*` option, and `null` skips it. Idle inhibitors are honoured, so a playing video keeps the screen on. Apps that ask not to be interrupted (a video, a copy, a download), through the portal or `org.freedesktop.ScreenSaver` (Chromium, Electron apps), are held for by strata: `systemd-inhibit --list` names them, and the [keep awake](#status-line-and-overlay) tile shows who they are, along with anything run under `systemd-inhibit` (a backup script). One holding off suspend keeps the machine up until it is done, then it suspends at once if you are still away; one holding off the lock lets the screens go off once you lock by hand. If the tile says "idle is not running", nothing locks or suspends on idle: `systemctl --user status strata-idled`.
 
 **Keep awake** holds the chain off by hand: the overlay's tile, the palette, or `strata awake on`, `off` or `for 2h`. While it is on, nothing locks, blanks or suspends, and `systemd-inhibit --list` shows strata's inhibitor.
 
-- **Locking by hand** leaves keep awake on. Behind the lock the screens still turn off, but the machine does not suspend. If a timed keep awake runs out while locked, the machine suspends within a minute.
+- **Locking by hand** leaves keep awake on. Behind the lock the screens still turn off, but the machine does not suspend. If a timed keep awake runs out while locked, the machine suspends then, if the idle time has passed.
 - **Closing the lid** still suspends, whoever holds it off.
 - **It never sticks.** Keep awake ends when you log out or stop strata-core. An update or a crash restarts strata-core without turning it off: a timed one carries on with the time it had left.
-- **With `idle.enable = false`** it still works while unlocked. To keep the machine up while locked too, add `condition_cmd = strata awake check` and a `condition_retry` to your own suspend listener.
 
 Never start the lock screen's config with `quickshell -p` in your own session: it locks it.
 
@@ -711,7 +710,7 @@ The package installs completions for bash, zsh and fish, so `strata <Tab>` compl
 | `strata shortcuts list \| remove <app> [<id>]` | [App shortcuts](#app-shortcuts): list them, or take one (or all of an app's) back |
 | `strata sound [level 60 \| +5 \| -5]`, `strata sound mute [on \| off \| toggle]` | strata's own [sound level](#sounds) and mute |
 | `strata sound volume-changed` | Play the [volume keys' sound](#sounds), if it is on: for your own volume binds, after they change the volume |
-| `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle), and the apps holding the machine up; `strata awake check` exits 1 while it is on or an app holds off suspend |
+| `strata awake [on \| off \| for 2h]` | [Keep awake](#lock-and-idle), and the apps holding the machine up |
 | `strata agent …`, `strata intake start` | [Agents](agents.md#cli) |
 | `strata state [--watch] [--part <name>]` | The state the UI draws, as JSON |
 | `strata call <method> [<json>]` | Call any [protocol](protocol.md) method |

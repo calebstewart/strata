@@ -129,6 +129,53 @@ pub fn take_passed() -> HashMap<String, Vec<OwnedFd>> {
     passed
 }
 
+/// The most pids kept per daemon in its `.pids` file.
+const MAX_PIDS: usize = 64;
+
+/// Where a daemon's pids since login are kept:
+/// `$XDG_RUNTIME_DIR/strata/<name>.pids`, one per line.
+fn pids_path(name: &str) -> Option<std::path::PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
+    Some(
+        std::path::PathBuf::from(runtime)
+            .join("strata")
+            .join(format!("{name}.pids")),
+    )
+}
+
+/// Notes this process's pid as one of `name`'s, and returns them all (the
+/// latest [`MAX_PIDS`]). logind names an inhibitor by the pid that took
+/// it, and one kept in the store across a restart still carries the pid of
+/// the process before: this is how a daemon still knows it for its own.
+/// The runtime directory goes at logout, and so do the pids.
+pub fn note_pid(name: &str) -> Vec<u32> {
+    let mut pids = read_pids(name);
+    let own = std::process::id();
+    pids.retain(|p| *p != own);
+    pids.push(own);
+    if pids.len() > MAX_PIDS {
+        pids.drain(..pids.len() - MAX_PIDS);
+    }
+    if let Some(path) = pids_path(name) {
+        let text: String = pids.iter().map(|p| format!("{p}\n")).collect();
+        let _ = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .transpose()
+            .and_then(|_| std::fs::write(&path, text));
+    }
+    pids
+}
+
+/// `name`'s pids since login, as [`note_pid`] kept them (none if it never
+/// ran, or the file cannot be read).
+pub fn read_pids(name: &str) -> Vec<u32> {
+    pids_path(name)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| text.lines().filter_map(|l| l.trim().parse().ok()).collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,4 +222,22 @@ mod tests {
     }
 
     use std::os::fd::AsFd;
+
+    #[test]
+    fn pids_are_kept_once_each_and_bounded() {
+        let dir = std::env::temp_dir().join(format!("strata-pids-{}", std::process::id()));
+        let path = dir.join("strata").join("t.pids");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let before: String = (1..=70).map(|p| format!("{p}\n")).collect();
+        std::fs::write(&path, before).unwrap();
+        // SAFETY: only this test reads XDG_RUNTIME_DIR in this process
+        // (nextest runs each test in its own).
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
+        let pids = note_pid("t");
+        assert_eq!(pids.len(), MAX_PIDS);
+        assert_eq!(*pids.last().unwrap(), std::process::id());
+        assert_eq!(note_pid("t"), pids);
+        assert_eq!(read_pids("t"), pids);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1745,13 +1745,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   sed -n 's/^ *readonly property string suspendCommand: //p' "$qshell/ShellConfig.qml" \
     | ${pkgs.lib.getExe pkgs.jq} -e --arg want ${pkgs.lib.escapeShellArg quotedSuspend} '. == $want' >/dev/null \
     || { echo "ShellConfig.qml mangles a quoted suspendCommand"; cat "$qshell/ShellConfig.qml"; exit 1; }
-  # The keep-awake tile says what idling does next, from the idle chain.
-  for want in 'idleManaged: true' 'idleLockAfter: 180' 'idleScreenOffAfter: 300' 'idleSuspendAfter: 600'; do
-    grep -qF "$want" "$shell/ShellConfig.qml" \
-      || { echo "ShellConfig.qml lacks: $want"; cat "$shell/ShellConfig.qml"; exit 1; }
-  done
-  grep -qF 'idleLockAfter: -1' "$qshell/ShellConfig.qml" \
-    || { echo "ShellConfig.qml lacks a skipped lock as -1"; cat "$qshell/ShellConfig.qml"; exit 1; }
+  # The keep-awake tile reads the idle chain from strata-idled (through
+  # strata-core's awake part), not from the config.
+  if grep -qE 'idle(Managed|LockAfter|ScreenOffAfter|SuspendAfter)' "$shell/ShellConfig.qml"; then
+    echo "ShellConfig.qml still carries the idle chain's config"; cat "$shell/ShellConfig.qml"; exit 1
+  fi
   # The overlay's tiles and sliders (#249): today's set by default, and the
   # home's own, in its order.
   grep -qF 'overlayTiles: ["network","bluetooth","keep-awake","timers","spend","power-mode","charge-limit","night-light","external"]' "$shell/ShellConfig.qml" \
@@ -2090,16 +2088,25 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     echo "a bind with enable = false was rendered"; exit 1
   fi
 
-  # The idle chain: lock, screens off, then the configured suspend.
-  idle=${files}/.config/hypr/hypridle.conf
-  test -e "$idle" || { echo "no hypridle.conf"; exit 1; }
-  for want in "on-timeout=loginctl lock-session" "timeout=300" "on-timeout=systemctl suspend-then-hibernate" "ignore_dbus_inhibit=false" "ignore_systemd_inhibit=false" "condition_retry=60"; do
-    grep -qF -- "$want" "$idle" || { echo "hypridle.conf lacks: $want"; cat "$idle"; exit 1; }
-  done
-  # Keep awake holds suspend off while locked (strata awake check).
-  grep -qE -- '^ *condition_cmd=/nix/store/[^ ]*/bin/strata awake check$' "$idle" \
-    || { echo "the suspend listener lacks the keep-awake condition"; cat "$idle"; exit 1; }
-  test -e "$units/hypridle.service" || { echo "hypridle.service is not installed"; exit 1; }
+  # The idle chain: strata-idled, configured by a JSON file, and no hypridle.
+  idled="$units/strata-idled.service"
+  test -e "$idled" || { echo "strata-idled.service is not installed"; exit 1; }
+  grep -qE '^ExecStart=/nix/store/[^ ]*/bin/strata-idled --config /nix/store/[^ ]*-strata-idle.json$' "$idled" \
+    || { echo "strata-idled.service runs something else"; cat "$idled"; exit 1; }
+  grep -qx 'Type=notify' "$idled" && grep -qx 'FileDescriptorStorePreserve=restart' "$idled" \
+    || { echo "strata-idled.service cannot keep its inhibitors across a restart"; cat "$idled"; exit 1; }
+  idlecfg=$(grep -o '/nix/store/[^ ]*-strata-idle.json' "$idled" | head -n1)
+  ${pkgs.lib.getExe pkgs.jq} -e '.lockAfter == 180 and .screenOffAfter == 300 and .suspendAfter == 600
+    and .suspendCommand == "systemctl suspend-then-hibernate"
+    and (.screensOff | length) > 2 and (.screensOn | length) > 2' "$idlecfg" >/dev/null \
+    || { echo "strata-idled's config is not the chain asked for"; cat "$idlecfg"; exit 1; }
+  # A skipped step is null.
+  altidle=$(grep -o '/nix/store/[^ ]*-strata-idle.json' ${altFiles}/.config/systemd/user/strata-idled.service | head -n1)
+  ${pkgs.lib.getExe pkgs.jq} -e '.lockAfter == null' "$altidle" >/dev/null \
+    || { echo "a skipped lock is not null"; cat "$altidle"; exit 1; }
+  if test -e "$units/hypridle.service" || test -e ${files}/.config/hypr/hypridle.conf; then
+    echo "hypridle is still installed"; exit 1
+  fi
 
   ${verifyScript}
 

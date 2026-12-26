@@ -58,7 +58,7 @@ let
   # apps see there is no wallpaper portal instead.
   # Inhibit (#290): strata-core holds apps' idle, sleep and shutdown
   # inhibitors through logind and names them on the keep-awake tile; gtk's
-  # passed only idle on, to hypridle's org.freedesktop.ScreenSaver.
+  # passed only idle on, to org.freedesktop.ScreenSaver (now strata-idled's).
   routes = {
     default = [
       "hyprland"

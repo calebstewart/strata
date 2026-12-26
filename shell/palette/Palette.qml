@@ -712,7 +712,9 @@ PanelWindow {
                 return;
             askTimeout.stop();
             endAsking = false;
-            endAskers = err ? [] : (reply?.askers ?? []);
+            // With the holders logind names that hold off shutting down
+            // (a script under systemd-inhibit), which query-end cannot ask.
+            endAskers = Ending.mergeAskers(err ? [] : (reply?.askers ?? []), Ending.shutdownHolders(StrataState.parts.awake));
         });
     }
 
@@ -737,7 +739,10 @@ PanelWindow {
     // second whatever strata-core does: the power actions must work with
     // it down.
     function goAhead(entry) {
-        const command = entry.power.command;
+        // Past a holder strata-core cannot let go, logind is asked to
+        // ignore inhibitors.
+        const askers = entry.key === endKey ? endAskers : [];
+        const command = Ending.reportingRefusal(entry.power.command, Ending.anywayCommand(entry.power.command, askers), entry.power.key, askers);
         const action = Ending.action(entry.power.key);
         // Going ahead: closing must not tell the apps the session runs on.
         endSeq++;

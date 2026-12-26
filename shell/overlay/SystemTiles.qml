@@ -75,14 +75,6 @@ Column {
     property var daemon: null
     // The time, for keep awake's countdown (the overlay's clock).
     property var now: new Date()
-    // The idle chain (ShellConfig): whether strata runs it, and the seconds
-    // idle before each step, -1 for a skipped one.
-    property var idle: ({
-            managed: true,
-            lockAfter: 180,
-            screenOffAfter: 300,
-            suspendAfter: 600
-        })
     // The overlay (Overlay.qml: pin, close, interact, pointerPressed,
     // pointerReleased), or null.
     property var host: null
@@ -648,11 +640,15 @@ Column {
         return h === 0 ? m + " min" : m === 0 ? h + " h" : h + " h " + m + " min";
     }
 
-    // What idling does next, while keep awake is off.
+    // What idling does next, while keep awake is off: the awake part's
+    // `idle`, which strata-core reads from strata-idled (what is actually
+    // counting), null while strata-idled is not on the bus.
     readonly property string idleNext: {
-        const i = idle ?? {};
-        if (i.managed === false)
-            return "idle as configured";
+        const i = awake?.idle ?? null;
+        if (i === null)
+            return "idle is not running";
+        if (i.suspendWaiting === true)
+            return "suspend waiting";
         if (i.lockAfter > 0)
             return "locks after " + idleSpan(i.lockAfter) + " idle";
         if (i.screenOffAfter > 0)
@@ -661,6 +657,7 @@ Column {
             return "suspends after " + idleSpan(i.suspendAfter) + " idle";
         return "nothing happens on idle";
     }
+    readonly property bool idleRunning: (awake?.idle ?? null) !== null
 
     // Time left on a timed keep awake: "1 h 42 min left".
     function awakeLeft(until) {
@@ -726,7 +723,14 @@ Column {
             };
         }
         if (!a.on)
-            return { iconKind: "off", value: "Off", valueColor: Theme.text3, detail: a.error ? "logind refused: " + a.error : idleNext };
+            return {
+                iconKind: "off",
+                value: "Off",
+                valueColor: Theme.text3,
+                detail: a.error ? "logind refused: " + a.error : idleNext,
+                // Nothing locks or suspends on idle: worth the error colour.
+                detailColor: a.error || !idleRunning ? Theme.error : Theme.text3
+            };
         if (a.error)
             return { iconKind: "on", value: "Awake", connected: true, detail: "logind refused: " + a.error };
         const until = typeof a.until === "number" ? a.until : null;
@@ -1474,6 +1478,7 @@ Column {
             value: block.awakeState.value
             valueColor: block.awakeState.valueColor ?? Theme.foreground
             detail: block.awakeState.detail
+            detailColor: block.awakeState.detailColor ?? Theme.text3
             connected: block.awakeState.connected ?? false
             held: block.awakeState.held ?? false
             chevron: block.hasAwake
