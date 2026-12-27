@@ -344,12 +344,14 @@ impl Agent {
             .get("command_line")
             .cloned()
             .unwrap_or_default();
-        // pkexec is the caller, and its subject the shell that ran it: name
-        // pkexec. Otherwise the subject (the app; its caller is a daemon).
-        let pid = if command_line.is_empty() {
-            pid("polkit.subject-pid").or_else(|| pid("polkit.caller-pid"))
-        } else {
+        // pkexec (which sets `program`) is the caller, and its subject the
+        // shell that ran it: name pkexec. Otherwise the subject: an app whose
+        // caller is a daemon, or a root helper's client. A helper sends
+        // `command_line` too, so that detail does not tell pkexec apart.
+        let pid = if request.details.contains_key("program") {
             pid("polkit.caller-pid").or_else(|| pid("polkit.subject-pid"))
+        } else {
+            pid("polkit.subject-pid").or_else(|| pid("polkit.caller-pid"))
         };
         let program = pid
             .and_then(|p| self.directory.process_name(p))

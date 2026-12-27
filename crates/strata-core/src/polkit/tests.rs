@@ -343,6 +343,25 @@ async fn an_app_request_names_its_subject_and_keeps_other_details() {
 }
 
 #[tokio::test]
+async fn a_helper_request_with_a_command_names_its_subject() {
+    // A root helper (the caller) runs a command for its client (the
+    // subject): it sends `command_line` but, unlike pkexec, no `program`.
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let mut request = pkexec_request(vec![1000]);
+    request.details.remove("program");
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(request).await }
+    });
+    let r = until(&hub, |_| true).await;
+    assert_eq!(r["program"], "zsh");
+    assert_eq!(r["pid"], 20);
+    assert_eq!(r["commandLine"], "/bin/bash -c true");
+    agent.cancel(r["id"].as_u64().unwrap());
+    assert_eq!(run.await.unwrap(), Outcome::Cancelled);
+}
+
+#[tokio::test]
 async fn a_wrong_password_counts_a_failure_and_asks_again() {
     let fake = Fake::new(Script::Password);
     let (hub, agent) = agent(fake.clone(), 3);
