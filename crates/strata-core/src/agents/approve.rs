@@ -74,6 +74,38 @@ pub fn message(
     out
 }
 
+/// The config's own message, which replaces [`message`], trimmed; `None`
+/// without one.
+pub fn custom_message(config: &ApproveConfig) -> Option<&str> {
+    config
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+}
+
+/// Where the user's own words start in an approved plan's tool result
+/// (`text`), after the approval's message (`custom`, the config's, else
+/// [`message`]'s); `None` if no message is found. The message is the last
+/// one in `text`: the plan comes before it.
+pub fn after_message(text: &str, custom: Option<&str>) -> Option<usize> {
+    if let Some(m) = custom {
+        if let Some(at) = text.rfind(&format!("\n\n{m}")) {
+            return Some(at + 2 + m.len());
+        }
+    }
+    // [`message`] is one paragraph.
+    let at = [
+        "\n\nThe user approved your plan. Begin implementation",
+        "\n\nThe user approved the design (",
+    ]
+    .iter()
+    .filter_map(|opening| text.rfind(opening))
+    .max()?
+        + 2;
+    Some(text[at..].find("\n\n").map_or(text.len(), |end| at + end))
+}
+
 /// The follow-ups Approve asks for by default: the project's own
 /// settings, else the config's, else whether its origin is on GitHub.
 pub fn follow_ups(project: ProjectFollowUps, config: &ApproveConfig, github: bool) -> (bool, bool) {
@@ -175,7 +207,11 @@ impl AgentService {
     /// Approves with `config` instead of the defaults (`design.approve` in
     /// the daemon's config). Only the first call counts.
     pub fn use_approve(&self, config: ApproveConfig) {
-        let _ = self.approve.set(config);
+        let message = custom_message(&config).map(str::to_owned);
+        if self.approve.set(config).is_ok() {
+            // The conversation finds the user's words after it (#530).
+            self.messages.use_approve_message(message);
+        }
     }
 
     fn approve_config(&self) -> ApproveConfig {
@@ -190,9 +226,9 @@ impl AgentService {
         design: Option<&Approved>,
         notes: bool,
     ) -> String {
-        match self.approve_config().message {
-            Some(m) if !m.trim().is_empty() => m.trim().to_owned(),
-            _ => message(pull_request, code_review, design, notes),
+        match custom_message(&self.approve_config()) {
+            Some(m) => m.to_owned(),
+            None => message(pull_request, code_review, design, notes),
         }
     }
 
@@ -238,10 +274,7 @@ impl AgentService {
     /// starts its chips from.
     pub async fn approval(&self, id: &str) -> Result<Approval, RpcError> {
         let (pull_request, code_review) = self.default_follow_ups(id).await?;
-        let custom = self
-            .approve_config()
-            .message
-            .is_some_and(|m| !m.trim().is_empty());
+        let custom = custom_message(&self.approve_config()).is_some();
         let shown = {
             let inner = self.lock();
             shown_design(&inner, id)

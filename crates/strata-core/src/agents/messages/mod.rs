@@ -426,6 +426,10 @@ pub struct Streams {
     /// By connection and agent: the subscription's generation, and its task.
     subs: Mutex<HashMap<(usize, String), (u64, AbortHandle)>>,
     next: AtomicU64,
+    /// The config's approve message, if it has one, to read the user's
+    /// words back from after it in an approved plan
+    /// ([`code::Calls::approve_message`]).
+    approve_message: Mutex<Option<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -440,6 +444,7 @@ impl Default for Streams {
             config_dirs: Mutex::new(transcript::config_dirs()),
             subs: Mutex::default(),
             next: AtomicU64::new(1),
+            approve_message: Mutex::default(),
         }
     }
 }
@@ -456,6 +461,11 @@ impl Streams {
     #[cfg(test)]
     pub fn following(&self, agent: &str) -> bool {
         lock(&self.followers).contains_key(agent)
+    }
+
+    /// The config's approve message (`design.approve.message`), trimmed.
+    pub fn use_approve_message(&self, message: Option<String>) {
+        *lock(&self.approve_message) = message;
     }
 
     /// A hook named the agent's transcript.
@@ -522,7 +532,7 @@ impl Streams {
             self.clone(),
             agent.to_owned(),
             generation,
-            Follow::new(locator),
+            Follow::new(locator, lock(&self.approve_message).clone()),
             cmds,
         ));
         rx
@@ -553,13 +563,15 @@ struct Follow {
 }
 
 impl Follow {
-    fn new(locator: Locator) -> Self {
+    fn new(locator: Locator, approve_message: Option<String>) -> Self {
+        let mut calls = code::Calls::default();
+        calls.approve_message = approve_message;
         Self {
             locator,
             path: None,
             offset: 0,
             searched: None,
-            calls: code::Calls::default(),
+            calls,
         }
     }
 

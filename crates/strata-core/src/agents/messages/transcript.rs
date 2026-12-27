@@ -32,6 +32,10 @@
 //! before it; with no marker, the first user entry after a boundary is the
 //! summary if it opens with Claude Code's sentence for one.
 //!
+//! Also read: what the user answered to a plan, from its `ExitPlanMode`
+//! result (#530): strata answers the call for them, so no prompt of
+//! theirs is written ([`plan_reply`]).
+//!
 //! Read: `type`, `uuid`, `timestamp`, `isSidechain`, `isMeta`, and
 //! `message.content`: a string, or blocks of type `text`, `tool_use` (`id`,
 //! `name`, `input`) and `tool_result` (`tool_use_id`, `content`,
@@ -44,11 +48,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::super::approve::after_message;
 use super::super::archive::split_strata;
 use super::super::attachment::{self, Sent};
 use super::super::claude_code::describe_tool;
 use super::super::design::split_block;
 use super::super::receipts;
+use super::super::requests::KEEP_PLANNING;
 use super::super::review_notes::split_block as split_review_block;
 use super::super::spend::transcript::parse_timestamp;
 use super::code::{self, Call, Calls};
@@ -626,6 +632,9 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
             }
         }
         Some(Value::Array(blocks)) => {
+            // What the user said in answer to a plan, each after its
+            // result.
+            let mut replies = Vec::new();
             // Only your prompts carry attachments.
             let (found, taken) = if user && origin.is_none() && !meta {
                 attachments_in(blocks)
@@ -650,8 +659,10 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
                         let mut is_error =
                             block.get("is_error").and_then(Value::as_bool) == Some(true);
                         let mut lang = None;
+                        let mut plan = false;
                         match calls.take_call(field("tool_use_id").unwrap_or("")) {
                             Some(Call::Read(l)) => lang = Some(l),
+                            Some(Call::Plan) => plan = true,
                             // A sub-agent's id, to name it in messages.
                             Some(Call::Agent(description)) => {
                                 if let Some(id) = peer::launched_agent(&text) {
@@ -680,6 +691,14 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
                                 lang: lang.filter(|_| !is_error),
                             },
                         );
+                        let approve = calls.approve_message.as_deref();
+                        if let Some(body) = plan_reply(&text, is_error, plan, approve) {
+                            replies.push(Item {
+                                id: format!("{uuid}:{i}:reply"),
+                                at,
+                                body,
+                            });
+                        }
                     }
                     (false, Some("text")) => {
                         let text = field("text").unwrap_or("");
@@ -728,10 +747,51 @@ fn parse(line: &str, fallback_id: &str, now: i64, calls: &mut Calls) -> Vec<Item
                     *sent = Some(clean_id(Some(uuid)));
                 }
             }
+            // Each reply after its result. It was sent with no prompt of
+            // its own: it has no uuid.
+            for reply in replies {
+                let result = reply.id.strip_suffix(":reply").unwrap_or_default();
+                let at = out
+                    .iter()
+                    .position(|i| i.id == result)
+                    .map_or(out.len(), |a| a + 1);
+                out.insert(at, reply);
+            }
         }
         _ => {}
     }
     out
+}
+
+/// What the user said in answer to a plan (#530), as their prompt, from
+/// the plan's tool result: strata answers `ExitPlanMode` (`plan`, as far
+/// as the calls read tell) for them, and no prompt of theirs is in the
+/// transcript. Keep planning denies it with their reply after
+/// [`KEEP_PLANNING`]; Approve adds their words to the plan after the
+/// approval's message (`approve`, the config's, else the one strata
+/// builds: [`after_message`]). Either may carry the design's notes and
+/// an approval's marker, split off as a prompt's are. `None` when it
+/// carried nothing of the user's.
+fn plan_reply(text: &str, is_error: bool, plan: bool, approve: Option<&str>) -> Option<Body> {
+    let words = if is_error {
+        text.strip_prefix(KEEP_PLANNING)
+            .filter(|rest| rest.is_empty() || rest.starts_with("\n\n"))?
+    } else if plan || text.starts_with("User has approved your plan") {
+        &text[after_message(text, approve)?..]
+    } else {
+        return None;
+    };
+    match prompt(words.trim())? {
+        // An approval's marker alone: the user said nothing.
+        Body::Prompt {
+            ref text,
+            ref design_notes,
+            ..
+        } if text.is_empty() && design_notes.is_none() => None,
+        body @ Body::Prompt { .. } => Some(body),
+        // Text that reads as Claude Code's own (an interruption).
+        _ => None,
+    }
 }
 
 /// A queued prompt a turn took in (a `queued_command` attachment): a

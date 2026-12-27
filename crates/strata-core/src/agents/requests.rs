@@ -497,11 +497,15 @@ fn check_request(r: &HostRequest) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// How [`keep_planning`]'s message opens: the conversation reads the
+/// user's reply back from after it (`messages::transcript`, #530).
+pub const KEEP_PLANNING: &str = "The user wants to keep planning and has not approved the plan.";
+
 /// What the agent reads when the user keeps planning: that the plan is
 /// not approved, the user's reply if any, and the plan's notes (a
 /// `<design-notes>` block) if any.
 pub(super) fn keep_planning(reason: Option<&str>, notes: Option<&str>) -> String {
-    let mut message = "The user wants to keep planning and has not approved the plan.".to_owned();
+    let mut message = KEEP_PLANNING.to_owned();
     if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
         message.push_str("\n\n");
         message.push_str(reason);
