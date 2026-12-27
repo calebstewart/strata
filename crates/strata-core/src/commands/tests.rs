@@ -362,6 +362,27 @@ async fn limits() {
         Ok(Approval::Pending)
     );
 
+    // Pending apps' commands never keep an approved app out: eight waiting
+    // apps hold 128 commands, more than the 64 in all.
+    let r = rig();
+    for n in 0..3 {
+        let app = format!("org.example.A{n}");
+        r.allow(&app);
+        r.set(&format!(":1.{n}"), &app, &many(16)).await.unwrap();
+    }
+    for n in 0..PENDING_APPS_MAX {
+        let app = format!("org.example.P{n}");
+        assert_eq!(
+            r.set(&format!(":2.{n}"), &app, &many(16)).await,
+            Ok(Approval::Pending)
+        );
+    }
+    r.allow("org.example.Fourth");
+    assert_eq!(
+        r.set(":1.9", "org.example.Fourth", &many(16)).await,
+        Ok(Approval::Approved)
+    );
+
     // An app that is allowed later is cut to what the total leaves.
     let r = rig();
     for n in 0..4 {
