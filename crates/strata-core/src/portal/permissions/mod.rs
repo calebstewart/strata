@@ -306,7 +306,7 @@ pub fn nix_grants(
     }
     for p in config.iter().filter(|p| p.table != crate::tiles::TABLE) {
         if !NIX_TABLES.contains(&p.table.as_str())
-            || !crate::tiles::valid_app_id(&p.app)
+            || !crate::extapp::valid_app_id(&p.app)
             || !yes_or_no(&p.values)
         {
             tracing::warn!(
