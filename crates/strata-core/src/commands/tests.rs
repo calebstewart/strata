@@ -1754,7 +1754,7 @@ mod bus {
         };
         let hub = Arc::new(StateHub::new());
         let dialogs = Dialogs::new(hub.clone(), Arc::new(NoPlace));
-        let commands = Commands::new(hub.clone(), dialogs, ["org.example.App".to_owned()]);
+        let commands = Commands::new(hub.clone(), dialogs, [("org.example.App".to_owned(), true)]);
         tokio::spawn(commands.clone().run());
         let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
         let _server = start(
