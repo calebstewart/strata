@@ -698,6 +698,10 @@ struct TileArgs {
     /// the tile; below 0, none. Not for a slider.
     #[arg(long, allow_negative_numbers = true)]
     progress: Option<f64>,
+    /// The tile starts busy: a band sweeps across it while there is no
+    /// progress. Not for a slider.
+    #[arg(long)]
+    busy: bool,
     /// Menu rows, as a JSON array of {id, label, meta, current, glyph}.
     #[arg(long)]
     items: Option<String>,
@@ -742,6 +746,9 @@ impl TileArgs {
         }
         if self.on {
             keys.push(("on".to_owned(), "true".to_owned()));
+        }
+        if self.busy {
+            keys.push(("busy".to_owned(), "true".to_owned()));
         }
         tile::Args {
             app: self.app,

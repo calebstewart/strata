@@ -302,6 +302,48 @@ fn progress_is_clamped_and_cleared() {
     assert_eq!(sl.progress, -1.0);
 }
 
+#[test]
+fn busy_is_a_bool_and_not_for_sliders() {
+    let mut p = Props::default();
+    assert!(!p.busy);
+    p.apply(Kind::Text, &dict(&[("busy", Val::Bool(true))]))
+        .unwrap();
+    assert!(p.busy);
+    // Independent of progress: the shell shows the band only without one.
+    p.apply(Kind::Text, &dict(&[("progress", Val::Num(0.5))]))
+        .unwrap();
+    assert!(p.busy);
+    p.apply(Kind::Button, &dict(&[("busy", Val::Bool(false))]))
+        .unwrap();
+    assert!(!p.busy);
+    // A wrong type fails the whole change.
+    assert!(p
+        .apply(Kind::Menu, &dict(&[("value", s("x")), ("busy", s("yes"))]))
+        .is_err());
+    assert!(!p.busy);
+    assert_eq!(p.value, "");
+    // A slider shows its level: busy is ignored.
+    let mut sl = Props::default();
+    sl.apply(Kind::Slider, &dict(&[("busy", Val::Bool(true))]))
+        .unwrap();
+    assert!(!sl.busy);
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_is_in_the_part() {
+    let r = rig();
+    r.allow(KEY, APP);
+    r.tiles
+        .register(":1.1", APP, "sync", &toggle())
+        .await
+        .unwrap();
+    assert_eq!(r.part().await["tiles"][0]["busy"], false);
+    r.tiles
+        .update(":1.1", "sync", &dict(&[("busy", Val::Bool(true))]))
+        .unwrap();
+    assert_eq!(r.part().await["tiles"][0]["busy"], true);
+}
+
 #[tokio::test(start_paused = true)]
 async fn progress_is_in_the_part() {
     let r = rig();

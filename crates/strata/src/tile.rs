@@ -8,8 +8,8 @@
 //! - stdout gets one line per event: `approval approved`, `action toggle
 //!   true`, `action select music`, `action level 0.4`, `action press`,
 //!   `action open true`.
-//! - stdin takes one update per line, `key=value`: `on`, `enabled` are
-//!   `true` or `false`; `level`, `step`, `progress` numbers; `items` a JSON array of
+//! - stdin takes one update per line, `key=value`: `on`, `enabled`,
+//!   `busy` are `true` or `false`; `level`, `step`, `progress` numbers; `items` a JSON array of
 //!   rows; anything else a string. An update strata refuses is reported on
 //!   stderr and the command goes on. The end of stdin ends nothing.
 //! - Only signals from the service's own connection are believed.
@@ -40,7 +40,7 @@ pub struct Args {
 /// A `key=value` as the value D-Bus takes for that key.
 pub fn value(key: &str, raw: &str) -> Result<OwnedValue, String> {
     let v = match key {
-        "on" | "enabled" => match raw {
+        "on" | "enabled" | "busy" => match raw {
             "true" => Value::from(true),
             "false" => Value::from(false),
             _ => return Err(format!("{key} must be true or false")),
@@ -282,6 +282,8 @@ mod tests {
             0.44
         );
         assert!(value("progress", "44%").is_err());
+        assert!(!bool::try_from(value("busy", "false").unwrap()).unwrap());
+        assert!(value("busy", "1").is_err());
         assert_eq!(
             String::try_from(value("value", "Up to date").unwrap()).unwrap(),
             "Up to date"

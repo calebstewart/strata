@@ -33,7 +33,9 @@ pkgs.runCommand "strata-system-tiles-test"
     export QML_IMPORT_PATH=${pkgs.qt6.qtdeclarative}/lib/qt-6/qml
     export QT_PLUGIN_PATH=${pkgs.qt6.qtbase}/lib/qt-6/plugins
     mkdir -p t/overlay t/tests
+    # reducedMotion is writable here, so a test can turn it on.
     sed -e 's/^import Quickshell$//' -e 's/^Singleton {/QtObject {/' \
+      -e 's/readonly property bool reducedMotion:/property bool reducedMotion:/' \
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     echo 'singleton Theme 1.0 Theme.qml' > t/qmldir
     cp ${shell}/share/strata/shell/overlay/{BacklightWriter,SystemTiles,Tile,SliderTile,TileIcon,TileRequest,Glyph,ChevronButton,ListPanel,BluetoothRequests,MediaCard}.qml ${shell}/share/strata/shell/overlay/{MediaSelection,backlight}.js t/overlay/

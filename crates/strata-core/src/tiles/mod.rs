@@ -201,6 +201,9 @@ pub struct Props {
     /// How far along the tile's work is, 0 to 1, shown as a fill across
     /// the tile (#522); below 0, none. Every kind but slider.
     pub progress: f64,
+    /// Working, with no figure to show (#532): a band sweeps across the
+    /// tile while there is no `progress`. Every kind but slider.
+    pub busy: bool,
     pub items: Vec<Item>,
     pub items_title: String,
 }
@@ -219,6 +222,7 @@ impl Default for Props {
             level: -1.0,
             step: 0.05,
             progress: -1.0,
+            busy: false,
             items: Vec::new(),
             items_title: String::new(),
         }
@@ -386,6 +390,7 @@ impl Props {
                     let p = want_num(k, v)?;
                     next.progress = if p < 0.0 { -1.0 } else { p.min(1.0) };
                 }
+                "busy" if kind != Kind::Slider => next.busy = want_bool(k, v)?,
                 "items" if kind.has_items() => {
                     let Val::Dicts(rows) = v else {
                         return Err(Invalid("items must be an array of dictionaries".into()));
@@ -991,6 +996,7 @@ impl Tiles {
                     "level": p.level,
                     "step": p.step,
                     "progress": p.progress,
+                    "busy": p.busy,
                     "items": p.items.iter().map(|i| json!({
                         "id": i.id,
                         "label": i.label,

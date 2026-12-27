@@ -75,6 +75,7 @@ A tile named in Nix (`programs.strata.overlay.tiles` or `.sliders`, below) is ap
 | `level` | d | slider | 0 to 1; below 0 shows `--` | clamped |
 | `step` | d | slider | the wheel's step | 0.01 to 0.5 |
 | `progress` | d | all but slider | how far along the tile's work is: the tile fills with the accent from the left, behind its text, and glides to each new value. Below 0 (`-1`) is none, and clears it. Keep a written figure in `value` too ("Building 44%") | clamped to 1 |
+| `busy` | b | all but slider | working, with no figure to show: a soft band of the accent sweeps across the tile from the left, behind its text, while the shade is open. `progress` wins: the band shows only while there is none. Under `ui.reducedMotion` the band stands still in the middle of the tile. Keep what is happening in `value` too ("Evaluating…") | |
 | `items` | aa{sv} | toggle, menu | the rows of the tile's list: `id` (s, `[a-z0-9-]`), `label` (s), `meta` (s, small at the right), `current` (b), `glyph` (s) | 12 rows; label 48, meta 24 |
 | `items-title` | s | toggle, menu | the list's title | 40 |
 
@@ -125,7 +126,7 @@ while read -r kind what value; do
 done
 ```
 
-Events: `approval approved|pending|denied`, `action toggle true`, `action select <row-id>`, `action level 0.4`, `action press`, `action open true`. Updates are `key=value`: `on=true`, `level=0.5`, `progress=0.44` (`-1` clears it), `items=[{"id":"a","label":"A"}]` (JSON), and any other key as a string (`value=Running…`). An update strata refuses is reported on stderr.
+Events: `approval approved|pending|denied`, `action toggle true`, `action select <row-id>`, `action level 0.4`, `action press`, `action open true`. Updates are `key=value`: `on=true`, `level=0.5`, `progress=0.44` (`-1` clears it), `busy=true`, `items=[{"id":"a","label":"A"}]` (JSON), and any other key as a string (`value=Running…`). An update strata refuses is reported on stderr.
 
 ## From Python
 
