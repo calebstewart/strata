@@ -383,9 +383,12 @@ Scope {
     // for the mic's: { id, name, kind, bluetooth, webcam, isDefault }, by
     // name. Empty without PipeWire. Inputs are capture devices only, by the
     // node's type, which is there untracked (its properties are not): no
-    // app streams, no duplex nodes and no monitors of outputs.
+    // app streams, no duplex nodes and no monitors of outputs. Outputs leave
+    // out media ducking's role sinks (#536, nix/media-roles.nix, by name for
+    // the same reason): they play into the default sink, so picking one
+    // would loop it into itself.
     readonly property var audioNodes: (Pipewire.nodes?.values ?? []).filter(n => n && n.audio && !n.isStream)
-    readonly property var sinkNodes: audioNodes.filter(n => n.isSink)
+    readonly property var sinkNodes: audioNodes.filter(n => n.isSink && !(n.name ?? "").startsWith("strata.role."))
     readonly property var sourceNodes: audioNodes.filter(n => n.type === PwNodeType.AudioSource && !(n.name ?? "").endsWith(".monitor"))
     readonly property var sinks: devices(sinkNodes, sink)
     readonly property var sources: devices(sourceNodes, source)

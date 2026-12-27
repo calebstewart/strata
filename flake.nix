@@ -168,6 +168,10 @@
             layout = ./nix/hm/layout.lua;
           };
 
+          # Media ducking (#536): the role sinks notifications.sound.duckMedia
+          # writes, in a PipeWire and WirePlumber of the build's own.
+          media-ducking = import ./nix/tests/media-ducking.nix { inherit pkgs; };
+
           # A NixOS configuration with a charge limit: the hwdb entry.
           nixos-module = import ./nix/tests/nixos-module.nix {
             inherit pkgs nixpkgs nixosModule;
@@ -582,6 +586,7 @@
                 refuse "hm-hyprlang" nix/hm/portals.nix
                 expect ".#checks.$sys.hm-hyprlang" nix/hm/hyprland.nix
                 expect ".#checks.$sys.docs-site" docs/agents.md
+                expect ".#checks.$sys.media-ducking" nix/media-roles.nix
                 expect "run the full gate" flake.nix
                 expect "Only the full gate covers" .github/workflows/pages.yml
                 touch $out
