@@ -13,6 +13,12 @@
 // binds to them. Every string a view holds is the app's, so it stays plain
 // text here too. The app bar's name is the one strata-core verified (`app`,
 // `appName`), never a view's own property.
+//
+// App filtering (#528): a view with `filter: "app"` is filtered by its app.
+// What is typed goes to strata-core (queryCall), which sends it on spaced;
+// the rows stay the app's answer, in its order and never ranked. While
+// `pending` the bar's spinner turns and Enter waits; `late` says the app did
+// not answer; typedTo() is the footer that says who reads what is typed.
 
 // One row for each command of the part, in its order. `themeIcon(name)` and
 // `appIcon(appId)` give an image source, or "" when there is none.
@@ -169,13 +175,16 @@ function back(state, part) {
 
 // Whether Enter may choose `entry` (a viewEntries entry): "" when it may,
 // else "waiting" (waiting, or no view shown), "gone" (the top view's app
-// left) or "disabled".
+// left), "pending" (the app filters the view and has not answered what was
+// typed, so the rows are of older text) or "disabled".
 function canChoose(state, part, entry) {
     const view = top(state, part);
     if (state.waiting || !view)
         return "waiting";
     if (view.gone === true)
         return "gone";
+    if (view.filter === "app" && view.pending === true)
+        return "pending";
     return entry.disabled ? "disabled" : "";
 }
 
@@ -186,7 +195,7 @@ function bar(state, part) {
     return {
         app: view ? view.app : state.app,
         appName: view ? (view.appName || view.app) : state.appName,
-        busy: state.waiting || !!(view && view.busy)
+        busy: state.waiting || !!(view && (view.busy || view.pending === true))
     };
 }
 
@@ -200,18 +209,49 @@ function notice(state, part) {
     const view = top(state, part);
     if (view && view.gone === true)
         return { text: name + " closed", alert: true };
+    if (view && view.late === true)
+        return { text: name + " did not answer", alert: true };
     return { text: "", alert: false };
 }
 
 // The line when there are no rows: "" while waiting, with no view, or while
 // `pending` (ranking); "No matches" with a query; else the view's `empty`.
+// In a view the app filters: "" while the app's answer is pending, else the
+// view's `empty`, else "No matches" with a query or "Nothing here".
 function emptyText(state, part, query, pending) {
     const view = top(state, part);
     if (state.waiting || !view || pending)
         return "";
+    if (view.filter === "app") {
+        if (view.pending === true)
+            return "";
+        return view.empty || ((query ?? "").trim() !== "" ? "No matches" : "Nothing here");
+    }
     if ((query ?? "").trim() !== "")
         return "No matches";
     return view.empty || "Nothing here";
+}
+
+// Whether what is typed goes to the shown view's app: the top view is one
+// the app filters, and its app is there.
+function filtersInApp(state, part) {
+    const v = top(state, part);
+    return !!v && !state.waiting && v.filter === "app" && v.gone !== true;
+}
+
+// The strata-core call for `text` typed in the shown view, or null when the
+// app does not filter it.
+function queryCall(state, part, text) {
+    if (!filtersInApp(state, part))
+        return null;
+    return { method: "commands.query", params: { view: top(state, part).id, text: String(text ?? "") } };
+}
+
+// The footer of a view the app filters, "" for any other: who reads what is
+// typed. Plain text; the name is the one strata-core verified.
+function typedTo(state, part) {
+    const v = top(state, part);
+    return v && !state.waiting && v.filter === "app" ? "What you type goes to " + bar(state, part).appName : "";
 }
 
 // The input's hint: "" while waiting or with no view; else the view's
@@ -291,10 +331,12 @@ function rankItems(entries) {
 // order, with a header row over each run of a section. With one: `ranked`
 // (palette.rank's [{index, score, positions}]) best first and no headers,
 // since ranked results scatter the sections; a substring match on the label
-// when `ranked` is null (the ranking failed).
-function viewRows(entries, ranked, query) {
+// when `ranked` is null (the ranking failed). When the app filters
+// (`filter` is "app"), always the app's order and headers, never ranked or
+// highlighted: the rows are the app's answer to what was typed.
+function viewRows(entries, ranked, query, filter) {
     const q = (query ?? "").trim();
-    if (q === "") {
+    if (q === "" || filter === "app") {
         const out = [];
         entries.forEach((entry, index) => {
             const prev = index > 0 ? entries[index - 1].section : "";

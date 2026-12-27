@@ -1,6 +1,6 @@
 # External commands
 
-An app or a user service can add commands to strata's palette over D-Bus (#523). The app sends the commands it offers, and hears back which one the user picked. A command can open a view of the app's own rows in the palette (#526, [Views](#views)). Commands only count once the user allows the app, on a card strata shows. The palette lists an approved app's commands (#524); this page is the contract the app writes against.
+An app or a user service can add commands to strata's palette over D-Bus (#523). The app sends the commands it offers, and hears back which one the user picked. A command can open a view of the app's own rows in the palette (#526, [Views](#views)), which strata filters as the user types or the app does (#528, [Filtered by the app](#filtered-by-the-app)). Commands only count once the user allows the app, on a card strata shows. The palette lists an approved app's commands (#524); this page is the contract the app writes against.
 
 ## The service
 
@@ -46,10 +46,13 @@ A Flatpak needs `--talk-name=art.calebstew.Strata.Commands` in its `finish-args`
   <signal name="Dismissed"> <!-- to the app's connection only -->
     <arg name="view_id" type="s"/><arg name="reason" type="s"/>
   </signal>
+  <signal name="Query">    <!-- to the app's connection only; for a view with filter app -->
+    <arg name="view_id" type="s"/><arg name="text" type="s"/><arg name="serial" type="u"/>
+  </signal>
 </interface>
 ```
 
-The app calls strata, and strata answers with signals sent to the app's connection only. strata never calls the app. Any peer on the bus can send the app a signal, so check that a signal's sender is the owner of `art.calebstew.Strata.Commands` (`GetNameOwner`, again after it changes). `strata command` does this. Errors are `art.calebstew.Strata.Commands1.Error.` followed by `UnknownApp` (the app id is not the caller's), `InvalidCommand` (a bad id, label, key or size), `TooMany` (also a fifth open view), `InUse` (another live connection holds that app id, or this connection already has commands as another app id), `NotApproved` (`OpenView` from an app with no approved commands), `InvalidView` (a bad view or item key, a message over 32 KiB, a `filter` other than `strata`), `NoSuchView` (not a view of this connection's) or `Expired` (a token that is unknown, used, older than 3 s, from another connection, or a child token whose view is no longer on top).
+The app calls strata, and strata answers with signals sent to the app's connection only. strata never calls the app. Any peer on the bus can send the app a signal, so check that a signal's sender is the owner of `art.calebstew.Strata.Commands` (`GetNameOwner`, again after it changes). `strata command` does this. Errors are `art.calebstew.Strata.Commands1.Error.` followed by `UnknownApp` (the app id is not the caller's), `InvalidCommand` (a bad id, label, key or size), `TooMany` (also a fifth open view), `InUse` (another live connection holds that app id, or this connection already has commands as another app id), `NotApproved` (`OpenView` from an app with no approved commands), `InvalidView` (a bad view or item key, a message over 32 KiB, a `filter` other than `strata` or `app`, a `serial` strata never sent), `NoSuchView` (not a view of this connection's) or `Expired` (a token that is unknown, used, older than 3 s, from another connection, or a child token whose view is no longer on top).
 
 ## Compatibility
 
@@ -124,7 +127,8 @@ The view takes the palette's place until it ends.
 - A bar above the search names the app. strata draws it from the verified app id: the app's icon and name, the views' titles as crumbs, "app view", and a mauve rule on the left. A spinner turns while the app is `busy` or strata waits for it. A view cannot hide the bar or style it.
 - Until the view arrives the palette says "Waiting for <App>…". With no view after 3 seconds it says "<App> did not answer".
 - With nothing typed, the rows are in the app's order, with a heading for each run of a `section`. The `tag` sits beside the label and the `meta` at the end. A `current` item has a ✓, a not `enabled` one is dimmed, and one that `opens` ends in "…".
-- Typing ranks the items as the search ranks its rows, without headings. The picks are not remembered.
+- In a view strata filters, typing ranks the items as the search ranks its rows, without headings. The picks are not remembered.
+- In a view the app filters, the rows are the app's answer, in its order with its headings and no highlights. See [Filtered by the app](#filtered-by-the-app).
 - An item with `confirm` takes a second Enter. Its row is outlined in amber and says "Enter again".
 - Esc, or Backspace on an empty line, goes back a view (`Dismissed` with "back"), and from the first view back to the search. Closing the palette any other way sends `Dismissed` with "closed".
 - A view whose app left is dimmed and says "<App> closed".
@@ -141,7 +145,8 @@ The view takes the palette's place until it ends.
 | `items` | aa{sv} | the rows | at most 200 |
 | `empty` | s | shown when there are no items | 64 |
 | `busy` | b | a spinner | |
-| `filter` | s | `strata`, the only value now: strata ranks the items by what is typed; fixed when the view opens | |
+| `filter` | s | `strata`: strata ranks the items by what is typed; `app`: the app does ([Filtered by the app](#filtered-by-the-app)); fixed when the view opens | |
+| `serial` | u | on `UpdateView` only: the `Query` its `items` answer | for `filter` `app` |
 
 The message is at most 32 KiB. Unknown keys are ignored; a known key of the wrong type fails the call.
 
@@ -161,9 +166,23 @@ The message is at most 32 KiB. Unknown keys are ignored; a known key of the wron
 | `opens` | b | choosing it gives a token for another view | |
 | `confirm` | b | the palette asks for a second Enter | |
 
+### Filtered by the app
+
+A long or remote list (packages, search results) is better filtered by the app. The app opts in with `filter` `app` in `OpenView`. strata then ranks nothing: what the user types goes to the app, and the rows are its answer.
+
+- strata sends the app `Query(view_id, text, serial)`, to its connection only, 120 ms after the last key and at most 8 times a second. Only the last text is held back and sent. A text equal to the one sent last is not sent again. The text is at most 256 characters, with line breaks as spaces and other control characters dropped. It may be empty (the user deleted what they typed).
+- `serial` is per view, `1` for the first query, and only goes up. The items of `OpenView` answer `0`, the empty query. Only the open (top) view of a live app is asked.
+- The app answers with `UpdateView(view_id, changes)`, `changes` carrying `items` and the `serial` of the `Query` they answer. Other keys may come with them.
+- An `UpdateView` whose `items` carry a `serial` lower than the last `Query` sent (or none, which is 0) is stale: its items are dropped, and its other keys still apply. A `serial` strata never sent is refused with `InvalidView`, and nothing in the call is applied. So an answer to old text never replaces a newer one.
+- Until the answer to the last `Query` comes, the old rows stay, the bar's spinner turns and Enter waits. After 3 seconds without it, the palette says "<App> did not answer"; the answer still shows when it comes.
+- A footer says "What you type goes to <App>", with the verified name.
+- `serial` must be a whole number from 0 to 4294967295; anything else fails the call with `InvalidView`. In a view strata filters it is ignored.
+
+**Finding out.** `Version` stays 1: the interface only grew. A strata without this refuses `filter` `app` with `InvalidView`, which does not spend the token, so the app can open the view again with `filter` `strata` within the 3 seconds.
+
 ### The trust rules
 
-strata draws the app bar from the verified app id, not from anything in the view. An app can open a view only for the user's own pick. All text is plain. There is no `power` glyph, no red confirm and no text prompts.
+strata draws the app bar from the verified app id, not from anything in the view. An app can open a view only for the user's own pick. All text is plain. There is no `power` glyph, no red confirm and no text prompts. A view has no masked field: what is typed is shown, and in a view the app filters it goes to the app, as the footer says.
 
 ## Lifecycle
 
@@ -181,7 +200,7 @@ while read -r kind id token; do
 done
 ```
 
-Events: `approval approved|pending|denied`, `invoked <id>`, and `invoked <id> <token>` when there is a token, `view <id>` (a view was opened), `chosen <view> <item> <action|-> [<token>]` (`-` is Enter; the token is for the view the item opens) and `dismissed <view> <reason>`. `--opens <id>` marks a command as opening a view. A line on stdin replaces the whole set: `commands [{"id":"run","label":"Back up now"}]`, a JSON array of objects with string and boolean values. A set strata refuses is reported on stderr, and the old one stays. Three more stdin lines serve views: `open <token> <json>`, `update <view> <json>` and `close <view>`, the JSON an object of strings and booleans (and `items`, an array of such objects). Errors go to stderr.
+Events: `approval approved|pending|denied`, `invoked <id>`, and `invoked <id> <token>` when there is a token, `view <id>` (a view was opened), `chosen <view> <item> <action|-> [<token>]` (`-` is Enter; the token is for the view the item opens) `dismissed <view> <reason>` and `query <view> <serial> <text>` (what was typed in a view with filter `app`; the text comes last and may be empty). `--opens <id>` marks a command as opening a view. A line on stdin replaces the whole set: `commands [{"id":"run","label":"Back up now"}]`, a JSON array of objects with string and boolean values. A set strata refuses is reported on stderr, and the old one stays. Three more stdin lines serve views: `open <token> <json>`, `update <view> <json>` and `close <view>`, the JSON an object of strings and booleans (and `items`, an array of such objects, and for `update` a `serial`, a whole number). Errors go to stderr.
 
 A script answers `invoked pick <token>` on stdout with `open <token> <json>` on stdin, and gets `chosen` lines back:
 
@@ -190,6 +209,13 @@ invoked pick 5b0c0f6e2a7d41c3a8d1e9f04b6a7c21
 open 5b0c0f6e2a7d41c3a8d1e9f04b6a7c21 {"title":"Roll back to…","items":[{"id":"gen-42","label":"Generation 42"}]}
 view v0123456789abcdef
 chosen v0123456789abcdef gen-42 -
+```
+
+A view with `"filter":"app"` gets `query` lines, and answers each with an `update` carrying the `serial`:
+
+```
+query v0123456789abcdef 1 gen 4
+update v0123456789abcdef {"serial":1,"items":[{"id":"gen-42","label":"Generation 42"}]}
 ```
 
 

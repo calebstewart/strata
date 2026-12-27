@@ -192,6 +192,11 @@
 // Backspace on an empty line, goes back a view (`commands.back`), and from
 // the first view back to the search. Closing the palette any other way is
 // `commands.dismiss`. A view whose app left is dimmed.
+//
+// A view the app filters (#528): what is typed goes to strata-core
+// (`commands.query`), which sends it on to the app, spaced. The rows are the
+// app's answer in its order, never ranked; the bar's spinner turns until the
+// answer comes, Enter waits, and a footer says who reads what is typed.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -2052,8 +2057,17 @@ PanelWindow {
         Qt.callLater(syncAppView);
     }
 
+    // A view the app filters (#528): what is typed goes to strata-core,
+    // which sends it on to the app, spaced; the answer comes in the part.
+    function appViewQuery(text) {
+        const call = Commands.queryCall(appView, commandsPart, text);
+        if (call)
+            StrataState.call(call.method, call.params, () => {});
+    }
+
     // The top view's items as rows: the app's order and its sections with
-    // nothing typed, else ranked by strata-core as the search is.
+    // nothing typed (or when the app filters), else ranked by strata-core as
+    // the search is.
     function refreshAppView(resetSelection) {
         const view = Commands.top(appView, commandsPart);
         if (appView.waiting || !view) {
@@ -2077,12 +2091,12 @@ PanelWindow {
             current = at >= 0 ? at : Commands.firstRow(rows);
             confirming = at >= 0 && wasConfirming && rows[at].entry.confirm && !rows[at].entry.disabled ? at : -1;
         };
-        if (query.trim() === "") {
+        if (query.trim() === "" || view.filter === "app") {
             rankSeq++;
             rankPending = false;
             activateWhenRanked = false;
             resetOnRank = false;
-            place(Commands.viewRows(all, null, ""), resetSelection);
+            place(Commands.viewRows(all, null, query, view.filter), resetSelection);
             return;
         }
         const seq = ++rankSeq;
@@ -2095,7 +2109,7 @@ PanelWindow {
             rankPending = false;
             const reset = resetOnRank;
             resetOnRank = false;
-            place(Commands.viewRows(all, err ? null : ranked, q), reset);
+            place(Commands.viewRows(all, err ? null : ranked, q, view.filter), reset);
             if (activateWhenRanked) {
                 activateWhenRanked = false;
                 activate(current);
@@ -2148,7 +2162,7 @@ PanelWindow {
         if (!entry || entry.header)
             return;
         const why = Commands.canChoose(appView, commandsPart, entry);
-        if (why === "waiting" || why === "gone")
+        if (why === "waiting" || why === "gone" || why === "pending")
             return;
         if (why === "disabled") {
             fail("Not available now");
@@ -4462,6 +4476,8 @@ PanelWindow {
                         // An Enter waiting for the old query's ranking must
                         // not act on the rows of the new one.
                         root.activateWhenRanked = false;
+                        if (root.appView)
+                            root.appViewQuery(text);
                         root.refresh(true);
                     }
 
@@ -5055,6 +5071,23 @@ PanelWindow {
                 text: root.status !== "" ? root.status : notice && notice.text !== "" ? notice.text : emptyText
                 color: root.status !== "" || (notice && notice.alert) ? Theme.error : Theme.text3
                 font: Theme.body
+            }
+
+            // A view the app filters (#528): who reads what is typed.
+            Text {
+                readonly property string said: root.appView ? Commands.typedTo(root.appView, root.commandsPart) : ""
+
+                visible: said !== ""
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                rightPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: said
+                color: Theme.text3
+                font: Theme.hint
             }
 
             // Choosing a file in a folder with images: the selected one's

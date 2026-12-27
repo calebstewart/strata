@@ -326,6 +326,85 @@ TestCase {
         compare(Commands.markup(odd, [], "#fff"), "&lt;b&gt;x&lt;/b&gt; &amp; &lt;img src=y&gt;");
     }
 
+    // --- app filtering (#528) ---
+
+    function appview(extra) {
+        return mkview("v1", [item("a", "A")], Object.assign({ filter: "app", pending: false, late: false }, extra ?? {}));
+    }
+
+    function sessionOf(v) {
+        return Commands.sync(Commands.start(view, []), vpart([v])).state;
+    }
+
+    function test_app_filter_query_call() {
+        const v = appview();
+        compare(Commands.queryCall(sessionOf(v), vpart([v]), "ab"), { method: "commands.query", params: { view: "v1", text: "ab" } });
+        const sv = mkview("v1", []);
+        compare(Commands.queryCall(sessionOf(sv), vpart([sv]), "ab"), null);
+        compare(Commands.queryCall(Commands.start(view, []), vpart([]), "ab"), null);
+        const gone = appview({ gone: true });
+        compare(Commands.queryCall(sessionOf(gone), vpart([gone]), "ab"), null);
+        const waiting = Commands.picked(sessionOf(v), item("x", "X"), ["v1"]);
+        compare(Commands.queryCall(waiting, vpart([v]), "ab"), null);
+        compare(Commands.queryCall(null, vpart([v]), "ab"), null);
+    }
+
+    function test_app_filter_rows() {
+        const es = Commands.viewEntries(mkview("v1", [item("a", "Alpha", { section: "S" }), item("b", "Beta", { section: "S" }), item("c", "Gamma", { section: "T" })]), null);
+        const rows = Commands.viewRows(es, null, "zzz", "app");
+        compare(rows.map(r => r.entry.header === true ? "#" + r.entry.label : r.entry.key), ["#S", "a", "b", "#T", "c"]);
+        compare(rows.map(r => r.positions), [[], [], [], [], []]);
+        const ranked = Commands.viewRows(es, [{ index: 1, positions: [0] }], "a", "app");
+        compare(ranked.map(r => r.entry.header === true ? "#" + r.entry.label : r.entry.key), ["#S", "a", "b", "#T", "c"]);
+        // A strata view with the same query is still ranked.
+        compare(Commands.viewRows(es, [{ index: 1, positions: [0] }], "a", "strata").map(r => r.entry.key), ["b"]);
+    }
+
+    function test_app_filter_busy_and_late() {
+        const v = appview({ pending: true });
+        const st = sessionOf(v);
+        compare(Commands.bar(st, vpart([v])), { app: "org.a.A", appName: "Ay", busy: true });
+        const calm = appview();
+        compare(Commands.bar(sessionOf(calm), vpart([calm])).busy, false);
+        const late = appview({ pending: true, late: true });
+        compare(Commands.notice(sessionOf(late), vpart([late])), { text: "Ay did not answer", alert: true });
+        compare(Commands.notice(sessionOf(calm), vpart([calm])).text, "");
+        const gone = appview({ late: true, gone: true });
+        compare(Commands.notice(sessionOf(gone), vpart([gone])), { text: "Ay closed", alert: true });
+    }
+
+    function test_app_filter_enter_waits() {
+        const v = appview({ pending: true });
+        compare(Commands.canChoose(sessionOf(v), vpart([v]), { disabled: false }), "pending");
+        const calm = appview();
+        compare(Commands.canChoose(sessionOf(calm), vpart([calm]), { disabled: false }), "");
+        compare(Commands.canChoose(sessionOf(calm), vpart([calm]), { disabled: true }), "disabled");
+    }
+
+    function test_app_filter_empty() {
+        const v = appview({ pending: true });
+        compare(Commands.emptyText(sessionOf(v), vpart([v]), "zz", false), "");
+        const calm = appview();
+        compare(Commands.emptyText(sessionOf(calm), vpart([calm]), "zz", false), "No matches");
+        compare(Commands.emptyText(sessionOf(calm), vpart([calm]), "", false), "Nothing here");
+        const own = appview({ empty: "No packages" });
+        compare(Commands.emptyText(sessionOf(own), vpart([own]), "zz", false), "No packages");
+        compare(Commands.emptyText(sessionOf(own), vpart([own]), "", false), "No packages");
+    }
+
+    function test_typed_to() {
+        const v = appview();
+        compare(Commands.typedTo(sessionOf(v), vpart([v])), "What you type goes to Ay");
+        const sv = mkview("v1", []);
+        compare(Commands.typedTo(sessionOf(sv), vpart([sv])), "");
+        compare(Commands.typedTo(Commands.picked(sessionOf(v), item("x", "X"), ["v1"]), vpart([v])), "");
+        compare(Commands.typedTo(Commands.start(view, []), vpart([])), "");
+        const odd = appview({ appName: "A&B" });
+        compare(Commands.typedTo(sessionOf(odd), vpart([odd])), "What you type goes to A&B");
+        const gone = appview({ gone: true });
+        compare(Commands.typedTo(sessionOf(gone), vpart([gone])), "What you type goes to Ay");
+    }
+
     function test_pure() {
         const vs = [mkview("v1", []), mkview("v2", [])];
         const p = vpart(vs);
@@ -336,6 +415,21 @@ TestCase {
         Commands.picked(st, item("x", "X"), ["v1"]);
         Commands.expired(Commands.picked(st, item("x", "X"), []));
         Commands.sync(Commands.start(view, []), p);
+        const av = appview({ pending: true });
+        const ap = vpart([av]);
+        const ast = sessionOf(av);
+        const abefore = JSON.stringify([ast, ap]);
+        Commands.queryCall(ast, ap, "x");
+        Commands.filtersInApp(ast, ap);
+        Commands.typedTo(ast, ap);
+        Commands.canChoose(ast, ap, { disabled: false });
+        Commands.notice(ast, ap);
+        Commands.emptyText(ast, ap, "x", false);
+        const es = Commands.viewEntries(av, null);
+        const ebefore = JSON.stringify(es);
+        Commands.viewRows(es, null, "x", "app");
+        compare(JSON.stringify(es), ebefore);
+        compare(JSON.stringify([ast, ap]), abefore);
         compare(JSON.stringify([st, p]), before);
     }
 }

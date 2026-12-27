@@ -52,6 +52,17 @@
 //! `commands.dismiss` ("closed", top first). `Dismissed` "expired" is sent
 //! when the user revokes the app. A view whose app left stays, `gone`, until
 //! the palette leaves it.
+//!
+//! **App filtering** (#528). A view opened with `filter: "app"` is filtered
+//! by its app: what the user types goes to strata-core as `commands.query`,
+//! which holds the last text and sends the owner `Query(view, text, serial)`
+//! [`QUERY_DELAY`] after the last key and at least [`QUERY_GAP`] after the
+//! query before (at most 8 a second). The text sent last is not sent again.
+//! `serial` is per view and only goes up; the items of `OpenView` answer 0.
+//! An `UpdateView` with `items` and a `serial` below the last sent has its
+//! items dropped (its other keys still apply), one above it was never sent
+//! and is refused. A query unanswered for [`QUERY_TIMEOUT`] makes the view
+//! `late`. Only the top view of a live app is asked.
 
 pub mod dbus;
 pub mod rpc;
@@ -121,8 +132,18 @@ pub const ITEM_META_MAX: usize = 32;
 pub const ITEM_TAG_MAX: usize = 10;
 pub const ITEM_KEYWORDS_MAX: usize = 128;
 pub const ITEM_SECTION_MAX: usize = 32;
-/// The only `filter` for now; `app` comes with `Query` (#528).
+/// strata ranks the view's items by what is typed.
 pub const FILTER_STRATA: &str = "strata";
+/// The app filters: it hears `Query` for what is typed (#528).
+pub const FILTER_APP: &str = "app";
+/// A query is sent this long after the last key...
+pub const QUERY_DELAY: Duration = Duration::from_millis(120);
+/// ...and at least this long after the one before: at most 8 a second.
+pub const QUERY_GAP: Duration = Duration::from_millis(125);
+/// A query unanswered this long makes the view `late`.
+pub const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+/// The characters of a query's text.
+pub const QUERY_MAX: usize = 256;
 /// `Dismissed`'s reasons.
 pub const BACK: &str = "back";
 pub const CLOSED: &str = "closed";
@@ -197,6 +218,54 @@ struct View {
     props: ViewProps,
     /// Its owner left the bus.
     gone: bool,
+    query: QueryState,
+}
+
+/// What a `filter: "app"` view was asked and answered (#528).
+#[derive(Default)]
+struct QueryState {
+    /// The text typed last and not sent yet, and when it was typed.
+    held: Option<(String, Instant)>,
+    /// The text of the last query sent; "" before any.
+    sent_text: String,
+    /// The serial of the last query sent; 0 before any (`OpenView`'s items
+    /// answer 0).
+    sent: u32,
+    /// When it was sent.
+    sent_at: Option<Instant>,
+    /// The serial the view's items answer.
+    answered: u32,
+    /// The last query went unanswered for [`QUERY_TIMEOUT`].
+    late: bool,
+}
+
+/// The text of a query: line breaks and tabs as spaces, other control
+/// characters dropped, cut to [`QUERY_MAX`] characters. Not trimmed.
+fn query_text(raw: &str) -> String {
+    raw.chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .take(QUERY_MAX)
+        .collect()
+}
+
+/// The `serial` of an `UpdateView`: `None` when absent.
+fn serial(raw: &BTreeMap<String, Val>) -> Result<Option<u32>, Invalid> {
+    match raw.get("serial") {
+        None => Ok(None),
+        Some(Val::Num(n))
+            if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= f64::from(u32::MAX) =>
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Ok(Some(*n as u32))
+        }
+        Some(_) => Err(Invalid(
+            "serial must be a whole number from 0 to 4294967295".into(),
+        )),
+    }
 }
 
 /// The one token out: the user's last pick of something that `opens`.
@@ -239,6 +308,13 @@ pub trait Signals: Send + Sync {
     ) -> BoxFuture<'a, ()>;
     fn dismissed<'a>(&'a self, owner: &'a str, view: &'a str, reason: &'a str)
         -> BoxFuture<'a, ()>;
+    fn query<'a>(
+        &'a self,
+        owner: &'a str,
+        view: &'a str,
+        text: &'a str,
+        serial: u32,
+    ) -> BoxFuture<'a, ()>;
 }
 
 /// `g` when it is a glyph name an app may use, else "".
@@ -392,11 +468,10 @@ impl ViewProps {
                 "busy" => next.busy = want_bool(k, v)?,
                 "filter" => {
                     let f = want_str(k, v)?;
-                    if f == "app" {
-                        return Err(Invalid("filter app is not supported yet".into()));
-                    }
-                    if f != FILTER_STRATA {
-                        return Err(Invalid(format!("filter must be {FILTER_STRATA}")));
+                    if f != FILTER_STRATA && f != FILTER_APP {
+                        return Err(Invalid(format!(
+                            "filter must be {FILTER_STRATA} or {FILTER_APP}"
+                        )));
                     }
                     if !opening && f != self.filter {
                         return Err(Invalid("filter is fixed when the view opens".into()));
@@ -523,6 +598,8 @@ pub struct Commands {
     inner: Mutex<Inner>,
     grants: OnceLock<Arc<dyn Grants>>,
     signals: OnceLock<Arc<dyn Signals>>,
+    /// Wakes [`Commands::run`] when a query is held.
+    wake: tokio::sync::Notify,
 }
 
 impl Commands {
@@ -544,6 +621,7 @@ impl Commands {
             }),
             grants: OnceLock::new(),
             signals: OnceLock::new(),
+            wake: tokio::sync::Notify::new(),
         });
         commands.publish();
         commands
@@ -1008,6 +1086,7 @@ impl Commands {
                 app_name: t.app_name,
                 props,
                 gone: false,
+                query: QueryState::default(),
             });
             replaced
         };
@@ -1032,9 +1111,30 @@ impl Commands {
             .iter_mut()
             .find(|v| v.id == view_id && v.owner == owner && !v.gone)
             .ok_or_else(|| Refused::NoSuchView(format!("no view {view_id}")))?;
-        v.props
-            .apply(raw, false)
-            .map_err(|Invalid(m)| Refused::InvalidView(m))?;
+        let bad = |Invalid(m): Invalid| Refused::InvalidView(m);
+        let serial = serial(raw).map_err(bad)?;
+        // All of it is checked first, the items too, even when they are
+        // then dropped as stale.
+        let mut next = v.props.clone();
+        next.apply(raw, false).map_err(bad)?;
+        if v.props.filter == FILTER_APP && raw.contains_key("items") {
+            let s = serial.unwrap_or(0);
+            if s > v.query.sent {
+                return Err(Refused::InvalidView(format!("serial {s} was never sent")));
+            }
+            if s < v.query.sent {
+                // An answer to an older query: its items are not shown.
+                let mut rest = raw.clone();
+                rest.remove("items");
+                v.props.apply(&rest, false).map_err(bad)?;
+            } else {
+                v.props = next;
+                v.query.answered = s;
+                v.query.late = false;
+            }
+        } else {
+            v.props = next;
+        }
         inner.dirty = true;
         Ok(())
     }
@@ -1070,10 +1170,11 @@ impl Commands {
             {
                 let mut inner = self.lock();
                 let top = inner.views.last().map(|v| v.id.clone());
-                let v =
-                    inner.views.iter().find(|v| v.id == view).ok_or_else(|| {
-                        RpcError::new(codes::NOT_FOUND, format!("no view {view}"))
-                    })?;
+                let v = inner
+                    .views
+                    .iter_mut()
+                    .find(|v| v.id == view)
+                    .ok_or_else(|| RpcError::new(codes::NOT_FOUND, format!("no view {view}")))?;
                 if top.as_deref() != Some(view) {
                     return Err(RpcError::new(
                         codes::INVALID_PARAMS,
@@ -1104,6 +1205,8 @@ impl Commands {
                     ));
                 }
                 let (owner, opens) = (v.owner.clone(), i.opens);
+                // The pick moved on: what was typed is not asked any more.
+                v.query.held = None;
                 let token = if opens {
                     let token = Token {
                         value: value.clone(),
@@ -1174,33 +1277,144 @@ impl Commands {
         }
     }
 
-    /// Ends a token that ran out, and publishes if anything changed. Called
-    /// every [`TICK`].
-    pub async fn tick(&self) {
-        let dirty = {
+    /// The user typed `text` in the open view `view`, which the app filters.
+    /// The last text is held and sent as `Query` when it is due ([`tick`]).
+    ///
+    /// [`tick`]: Commands::tick
+    pub fn query(&self, view: &str, text: &str) -> Result<(), RpcError> {
+        {
             let mut inner = self.lock();
+            let top = inner.views.last().map(|v| v.id.clone());
+            let v = inner
+                .views
+                .iter_mut()
+                .find(|v| v.id == view)
+                .ok_or_else(|| RpcError::new(codes::NOT_FOUND, format!("no view {view}")))?;
+            if top.as_deref() != Some(view) {
+                return Err(RpcError::new(
+                    codes::INVALID_PARAMS,
+                    format!("{view} is not the open view"),
+                ));
+            }
+            if v.gone {
+                return Err(RpcError::new(
+                    codes::INVALID_PARAMS,
+                    format!("{} closed", v.app_name),
+                ));
+            }
+            if v.props.filter != FILTER_APP {
+                return Err(RpcError::new(
+                    codes::INVALID_PARAMS,
+                    format!("{view} is filtered by strata"),
+                ));
+            }
+            v.query.held = Some((query_text(text), Instant::now()));
+            inner.dirty = true;
+        }
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    /// When the open view's held query is due, if it has one.
+    fn next_query(&self) -> Option<Instant> {
+        let inner = self.lock();
+        let v = inner.views.last()?;
+        if v.gone || v.props.filter != FILTER_APP {
+            return None;
+        }
+        let (_, typed) = v.query.held.as_ref()?;
+        Some(Self::due(*typed, v.query.sent_at))
+    }
+
+    /// A query typed at `typed` is sent at this time, `sent_at` being when
+    /// the one before went.
+    fn due(typed: Instant, sent_at: Option<Instant>) -> Instant {
+        let after_keys = typed + QUERY_DELAY;
+        sent_at.map_or(after_keys, |s| after_keys.max(s + QUERY_GAP))
+    }
+
+    /// Ends a token that ran out, sends a query that is due, marks a view
+    /// late, and publishes if anything changed. Called every [`TICK`], and
+    /// when a held query is due.
+    pub async fn tick(&self) {
+        let (dirty, query) = {
+            let mut inner = self.lock();
+            let now = Instant::now();
             if inner
                 .token
                 .as_ref()
-                .is_some_and(|t| Instant::now() - t.at >= TOKEN_TTL)
+                .is_some_and(|t| now - t.at >= TOKEN_TTL)
             {
                 inner.token = None;
                 inner.dirty = true;
             }
-            std::mem::take(&mut inner.dirty)
+            let mut changed = false;
+            for v in inner
+                .views
+                .iter_mut()
+                .filter(|v| v.props.filter == FILTER_APP)
+            {
+                let q = &mut v.query;
+                if q.sent > q.answered
+                    && !q.late
+                    && q.sent_at.is_some_and(|at| now - at >= QUERY_TIMEOUT)
+                {
+                    q.late = true;
+                    changed = true;
+                }
+            }
+            let mut query = None;
+            if let Some(v) = inner.views.last_mut() {
+                let q = &mut v.query;
+                if !v.gone
+                    && v.props.filter == FILTER_APP
+                    && q.held
+                        .as_ref()
+                        .is_some_and(|(_, typed)| now >= Self::due(*typed, q.sent_at))
+                {
+                    if let Some((text, _)) = q.held.take() {
+                        if text != q.sent_text {
+                            q.sent = q.sent.saturating_add(1);
+                            q.sent_text.clone_from(&text);
+                            q.sent_at = Some(now);
+                            q.late = false;
+                            query = Some((v.owner.clone(), v.id.clone(), text, q.sent));
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                inner.dirty = true;
+            }
+            (std::mem::take(&mut inner.dirty), query)
         };
         if dirty {
             self.publish();
         }
+        if let (Some((owner, view, text, serial)), Some(s)) = (query, self.signals.get()) {
+            s.query(&owner, &view, &text, serial).await;
+        }
     }
 
-    /// Ticks for as long as strata-core runs.
+    /// Ticks for as long as strata-core runs, and also when a held query is
+    /// due, so `tick` may run more often than [`TICK`]; the part is still
+    /// published only on a change.
     pub async fn run(self: Arc<Self>) {
         let mut every = tokio::time::interval(TICK);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            every.tick().await;
-            self.tick().await;
+            let next = self.next_query();
+            tokio::select! {
+                _ = every.tick() => self.tick().await,
+                () = self.wake.notified() => {}
+                () = async {
+                    match next {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.tick().await,
+            }
         }
     }
 
@@ -1250,6 +1464,7 @@ impl Commands {
 }
 
 fn view_json(v: &View) -> Value {
+    let app = v.props.filter == FILTER_APP;
     let items: Vec<Value> = v
         .props
         .items
@@ -1281,6 +1496,8 @@ fn view_json(v: &View) -> Value {
         "empty": v.props.empty,
         "busy": v.props.busy,
         "filter": v.props.filter,
+        "pending": app && (v.query.held.is_some() || v.query.sent > v.query.answered),
+        "late": app && v.query.late,
         "gone": v.gone,
         "items": items,
     })

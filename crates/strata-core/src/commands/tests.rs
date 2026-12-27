@@ -124,6 +124,21 @@ impl Signals for FakeSignals {
                 .push(format!("{owner} dismissed {view} {reason}"));
         })
     }
+
+    fn query<'a>(
+        &'a self,
+        owner: &'a str,
+        view: &'a str,
+        text: &'a str,
+        serial: u32,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{owner} query {view} {serial} {text}"));
+        })
+    }
 }
 
 struct NoPlace;
@@ -278,6 +293,44 @@ impl Rig {
             .open_view(":1.1", &token, &view(items))
             .await
             .unwrap()
+    }
+
+    /// Like [`Rig::open_root_with`], for a view the app filters.
+    async fn open_app_root(&self) -> String {
+        self.allow(APP);
+        self.set(":1.1", APP, &[opener("view", "Open view")])
+            .await
+            .unwrap();
+        let token = self.pick(&format!("{APP}/view")).await;
+        let mut v = view(vec![it("a", "A"), opener_item("more", "More")]);
+        v.insert("filter".into(), s("app"));
+        self.commands.open_view(":1.1", &token, &v).await.unwrap()
+    }
+
+    /// The app answers `serial` with the one item `id`.
+    fn answer_with(&self, view: &str, serial: u32, id: &str) -> Result<(), Refused> {
+        self.commands.update_view(
+            ":1.1",
+            view,
+            &dict(&[
+                ("serial", Val::Num(f64::from(serial))),
+                ("items", Val::Dicts(vec![it(id, id)])),
+            ]),
+        )
+    }
+
+    /// The ids of the top view's items, from the part.
+    async fn item_ids(&self) -> Vec<String> {
+        self.part().await["views"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     async fn open_root(&self) -> String {
@@ -974,8 +1027,8 @@ async fn bad_views_are_refused() {
             ("label", s("A")),
             ("opens", s("x")),
         ])),
-        dict(&[("filter", s("app"))]),
         dict(&[("filter", s("other"))]),
+        dict(&[("filter", s("App"))]),
         with_item(dict(&[
             ("id", s("a")),
             ("label", s("A")),
@@ -1504,6 +1557,8 @@ async fn the_view_part() {
             "empty": "No generations",
             "busy": false,
             "filter": "strata",
+            "pending": false,
+            "late": false,
             "gone": false,
             "items": [{
                 "id": "gen-42",
@@ -1522,6 +1577,337 @@ async fn the_view_part() {
             }],
         })
     );
+}
+
+// App filtering (#528).
+
+async fn ms(n: u64) {
+    tokio::time::advance(Duration::from_millis(n)).await;
+}
+
+fn views_part(p: &Value) -> &Value {
+    &p["views"][0]
+}
+
+#[tokio::test(start_paused = true)]
+async fn filter_app_opens_and_stays_fixed() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    assert_eq!(views_part(&r.part().await)["filter"], "app");
+    let got = r
+        .commands
+        .update_view(":1.1", &v, &dict(&[("filter", s("strata"))]));
+    assert!(matches!(got, Err(Refused::InvalidView(_))), "{got:?}");
+    r.commands
+        .update_view(":1.1", &v, &dict(&[("filter", s("app"))]))
+        .unwrap();
+    // And the other way round.
+    let w = rig();
+    let v = w.open_root().await;
+    let got = w
+        .commands
+        .update_view(":1.1", &v, &dict(&[("filter", s("app"))]));
+    assert!(matches!(got, Err(Refused::InvalidView(_))), "{got:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn queries_wait_for_a_pause() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.signals.take();
+    r.commands.query(&v, "a").unwrap();
+    ms(50).await;
+    r.commands.query(&v, "ab").unwrap();
+    ms(119).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), Vec::<String>::new());
+    ms(1).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 query {v} 1 ab")]);
+    // Nothing more is held.
+    ms(1000).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn queries_are_spaced() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.signals.take();
+    r.commands.query(&v, "a").unwrap();
+    ms(120).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 query {v} 1 a")]);
+    r.commands.query(&v, "b").unwrap();
+    ms(120).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), Vec::<String>::new());
+    // The gap is 125 ms after the send, not after the key.
+    let due = r.commands.next_query().unwrap();
+    assert_eq!(due - Instant::now(), Duration::from_millis(5));
+    ms(5).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 query {v} 2 b")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_text_is_not_sent_again() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.signals.take();
+    // Typed and deleted inside the delay: nothing to ask.
+    r.commands.query(&v, "a").unwrap();
+    r.commands.query(&v, "").unwrap();
+    ms(200).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), Vec::<String>::new());
+    assert_eq!(views_part(&r.part().await)["pending"], false);
+
+    r.commands.query(&v, "a").unwrap();
+    assert_eq!(views_part(&r.part().await)["pending"], true);
+    ms(200).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 query {v} 1 a")]);
+    r.commands.query(&v, "a").unwrap();
+    ms(200).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), Vec::<String>::new());
+    assert_eq!(views_part(&r.part().await)["pending"], true);
+    r.answer_with(&v, 1, "x").unwrap();
+    assert_eq!(views_part(&r.part().await)["pending"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn serials_only_go_up_per_view() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.signals.take();
+    for (n, text) in ["a", "b", "c"].into_iter().enumerate() {
+        r.commands.query(&v, text).unwrap();
+        ms(200).await;
+        r.commands.tick().await;
+        assert_eq!(
+            r.signals.take(),
+            vec![format!(":1.1 query {v} {} {text}", n + 1)]
+        );
+    }
+    // A child view of the app's own starts at 1.
+    r.commands.choose(&v, "more", "").await.unwrap();
+    let token = r.signals.take().pop().unwrap();
+    let token = token.rsplit(' ').next().unwrap().to_owned();
+    let mut child = view(vec![it("a", "A")]);
+    child.insert("filter".into(), s("app"));
+    let c = r.commands.open_view(":1.1", &token, &child).await.unwrap();
+    r.commands.query(&c, "z").unwrap();
+    ms(200).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 query {c} 1 z")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_answers_keep_the_newer_rows() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    for text in ["a", "b"] {
+        r.commands.query(&v, text).unwrap();
+        ms(200).await;
+        r.commands.tick().await;
+    }
+    r.signals.take();
+    let update = |c: &[(&str, Val)]| r.commands.update_view(":1.1", &v, &dict(c));
+    let items = |id: &str| Val::Dicts(vec![it(id, id)]);
+
+    // Serial 1 is older than the last sent, 2: its title applies, its items
+    // do not.
+    update(&[
+        ("items", items("x")),
+        ("serial", Val::Num(1.0)),
+        ("title", s("T2")),
+    ])
+    .unwrap();
+    let p = r.part().await;
+    assert_eq!(views_part(&p)["title"], "T2");
+    assert_eq!(r.item_ids().await, ["a", "more"]);
+    assert_eq!(views_part(&p)["pending"], true);
+    // No serial is 0, older than 2 too.
+    update(&[("items", items("y"))]).unwrap();
+    assert_eq!(r.item_ids().await, ["a", "more"]);
+    // The matching one shows.
+    update(&[("items", items("z")), ("serial", Val::Num(2.0))]).unwrap();
+    assert_eq!(r.item_ids().await, ["z"]);
+    assert_eq!(views_part(&r.part().await)["pending"], false);
+    // A serial that was never sent is refused, whole.
+    let got = update(&[
+        ("items", items("w")),
+        ("serial", Val::Num(3.0)),
+        ("title", s("T3")),
+    ]);
+    assert!(matches!(got, Err(Refused::InvalidView(_))), "{got:?}");
+    assert_eq!(r.item_ids().await, ["z"]);
+    assert_eq!(views_part(&r.part().await)["title"], "T2");
+    // A serial of the wrong kind is refused.
+    for bad in [
+        s("1"),
+        Val::Bool(true),
+        Val::Num(-1.0),
+        Val::Num(1.5),
+        Val::Num(4_294_967_296.0),
+        Val::Num(f64::NAN),
+    ] {
+        let got = update(&[("serial", bad.clone()), ("title", s("T4"))]);
+        assert!(
+            matches!(got, Err(Refused::InvalidView(_))),
+            "{bad:?}: {got:?}"
+        );
+    }
+    // A stale answer with a bad item fails whole.
+    let got = update(&[
+        ("serial", Val::Num(1.0)),
+        ("title", s("T5")),
+        ("items", Val::Dicts(vec![dict(&[("id", s("q"))])])),
+    ]);
+    assert!(matches!(got, Err(Refused::InvalidView(_))), "{got:?}");
+    assert_eq!(views_part(&r.part().await)["title"], "T2");
+    // Without items a serial does nothing.
+    update(&[("serial", Val::Num(1.0)), ("busy", Val::Bool(true))]).unwrap();
+    assert_eq!(views_part(&r.part().await)["busy"], true);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_query_is_late() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.commands.query(&v, "a").unwrap();
+    ms(120).await;
+    r.commands.tick().await;
+    ms(QUERY_TIMEOUT.as_millis() as u64 - 1).await;
+    let p = r.part().await;
+    assert_eq!(views_part(&p)["late"], false);
+    assert_eq!(views_part(&p)["pending"], true);
+    ms(1).await;
+    let p = r.part().await;
+    assert_eq!(views_part(&p)["late"], true);
+    assert_eq!(views_part(&p)["pending"], true);
+    r.answer_with(&v, 1, "x").unwrap();
+    let p = r.part().await;
+    assert_eq!(views_part(&p)["late"], false);
+    assert_eq!(views_part(&p)["pending"], false);
+
+    // A new query clears it when it is sent.
+    r.commands.query(&v, "b").unwrap();
+    ms(200).await;
+    r.commands.tick().await;
+    ms(QUERY_TIMEOUT.as_millis() as u64).await;
+    assert_eq!(views_part(&r.part().await)["late"], true);
+    r.commands.query(&v, "c").unwrap();
+    ms(200).await;
+    let p = r.part().await;
+    assert_eq!(views_part(&p)["late"], false);
+    assert_eq!(views_part(&p)["pending"], true);
+}
+
+#[tokio::test]
+async fn queries_go_only_to_the_top_app_view() {
+    let r = rig();
+    let w = r.open_root().await;
+    let code = |e: RpcError| e.code;
+    assert_eq!(
+        code(r.commands.query("vnone", "a").unwrap_err()),
+        codes::NOT_FOUND
+    );
+    assert_eq!(
+        code(r.commands.query(&w, "a").unwrap_err()),
+        codes::INVALID_PARAMS
+    );
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.commands.query(&v, "a").unwrap();
+    r.commands.choose(&v, "more", "").await.unwrap();
+    let token = r.signals.take().pop().unwrap();
+    let token = token.rsplit(' ').next().unwrap().to_owned();
+    let mut child = view(vec![it("a", "A")]);
+    child.insert("filter".into(), s("app"));
+    let c = r.commands.open_view(":1.1", &token, &child).await.unwrap();
+    assert_eq!(
+        code(r.commands.query(&v, "a").unwrap_err()),
+        codes::INVALID_PARAMS
+    );
+    r.commands.query(&c, "a").unwrap();
+    r.commands.owner_gone(":1.1");
+    assert_eq!(
+        code(r.commands.query(&c, "a").unwrap_err()),
+        codes::INVALID_PARAMS
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pick_drops_the_held_query() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.signals.take();
+    r.commands.query(&v, "x").unwrap();
+    r.commands.choose(&v, "more", "").await.unwrap();
+    ms(200).await;
+    r.commands.tick().await;
+    let sent = r.signals.take();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains(" chosen "), "{sent:?}");
+
+    // Back: the view and its query go.
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.signals.take();
+    r.commands.query(&v, "x").unwrap();
+    r.commands.back(&v).await.unwrap();
+    ms(200).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 dismissed {v} back")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn query_text_is_cleaned() {
+    assert_eq!(query_text("a\nb\tc\u{7}d\r"), "a b cd ");
+    assert_eq!(query_text(&"é".repeat(300)).chars().count(), QUERY_MAX);
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.signals.take();
+    r.commands.query(&v, "a\nb\tc\u{7}").unwrap();
+    ms(200).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 query {v} 1 a b c")]);
+    r.commands.query(&v, &"x".repeat(300)).unwrap();
+    ms(200).await;
+    r.commands.tick().await;
+    assert_eq!(
+        r.signals.take(),
+        vec![format!(":1.1 query {v} 2 {}", "x".repeat(QUERY_MAX))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn strata_views_ignore_serial() {
+    let r = rig();
+    let v = r.open_root().await;
+    r.commands
+        .update_view(
+            ":1.1",
+            &v,
+            &dict(&[
+                ("serial", Val::Num(5.0)),
+                ("items", Val::Dicts(vec![it("n", "N")])),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(r.item_ids().await, ["n"]);
+    let bad = r
+        .commands
+        .update_view(":1.1", &v, &dict(&[("serial", s("5"))]));
+    assert!(matches!(bad, Err(Refused::InvalidView(_))), "{bad:?}");
+    assert!(r.commands.query(&v, "a").is_err());
+    let p = r.part().await;
+    assert_eq!(views_part(&p)["pending"], false);
+    assert_eq!(views_part(&p)["late"], false);
 }
 
 // Over a private bus (skipped without dbus-daemon).
@@ -1877,5 +2263,74 @@ mod bus {
         let m = next_signal(&mut signals, "Dismissed").await;
         let got: (String, String) = m.body().deserialize().unwrap();
         assert_eq!(got, (second, "closed".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn queries_end_to_end() {
+        let Some((_dir, _bus, address)) = private_bus().await else {
+            eprintln!("no dbus-daemon, skipping");
+            return;
+        };
+        let hub = Arc::new(StateHub::new());
+        let dialogs = Dialogs::new(hub.clone(), Arc::new(NoPlace));
+        let commands = Commands::new(hub.clone(), dialogs, [("org.example.App".to_owned(), true)]);
+        tokio::spawn(commands.clone().run());
+        let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let _server = start(
+            builder,
+            commands.clone(),
+            Arc::new(|_| Caller::default()),
+            Arc::new(|id: &str| id.to_owned()),
+        )
+        .await
+        .expect("the name is free");
+
+        let app = connect(&address).await;
+        app.request_name("org.example.App").await.unwrap();
+        let mut signals = zbus::MessageStream::from(&app);
+        let other = connect(&address).await;
+        let mut other_signals = zbus::MessageStream::from(&other);
+
+        let mut opener = command("view", "Open view");
+        opener.insert("opens", Value::from(true));
+        set_commands(&app, "org.example.App", vec![opener])
+            .await
+            .unwrap();
+        part_until(&hub, |p| p["commands"][0]["key"] == "org.example.App/view").await;
+        assert_eq!(commands.invoke("org.example.App/view").await, Ok(true));
+        let m = next_signal(&mut signals, "Invoked").await;
+        let (_, token): (String, String) = m.body().deserialize().unwrap();
+        let view = HashMap::from([
+            ("filter", Value::from("app".to_owned())),
+            ("items", Value::from(vec![row("a", false)])),
+        ]);
+        let reply = call(&app, "OpenView", &(token.as_str(), view))
+            .await
+            .unwrap();
+        let view_id: String = reply.body().deserialize().unwrap();
+        part_until(&hub, |p| p["views"][0]["filter"] == "app").await;
+
+        commands.query(&view_id, "gen").unwrap();
+        let m = next_signal(&mut signals, "Query").await;
+        let got: (String, String, u32) = m.body().deserialize().unwrap();
+        assert_eq!(got, (view_id.clone(), "gen".to_owned(), 1));
+        let leaked = tokio::time::timeout(
+            Duration::from_millis(300),
+            next_signal(&mut other_signals, "Query"),
+        )
+        .await;
+        assert!(leaked.is_err(), "another connection saw the query");
+
+        let answer = HashMap::from([
+            ("serial", Value::from(1u32)),
+            ("items", Value::from(vec![row("b", false)])),
+        ]);
+        call(&app, "UpdateView", &(view_id.as_str(), answer))
+            .await
+            .unwrap();
+        part_until(&hub, |p| {
+            p["views"][0]["pending"] == false && p["views"][0]["items"][0]["id"] == "b"
+        })
+        .await;
     }
 }
