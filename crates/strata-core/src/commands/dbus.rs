@@ -11,7 +11,10 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::OwnedValue;
 use zbus::Connection;
 
-use super::{Commands, Refused, Signals, INTERFACE, MESSAGE_MAX, NAME, PATH, TABLE, VERSION};
+use super::{
+    Commands, Refused, Signals, INTERFACE, MESSAGE_MAX, NAME, PATH, TABLE, VERSION,
+    VIEW_MESSAGE_MAX,
+};
 use crate::extapp::{self, AppName, Approval, BoxFuture, CallerOf, ClaimError, ServerStatus, Val};
 use crate::portal::permissions::dbus::PermissionStoreProxy;
 
@@ -25,9 +28,10 @@ pub enum CommandError {
     InvalidCommand(String),
     TooMany(String),
     InUse(String),
-    /// For app views (#526) to refuse with.
-    #[allow(dead_code)]
     NotApproved(String),
+    InvalidView(String),
+    NoSuchView(String),
+    Expired(String),
 }
 
 impl From<Refused> for CommandError {
@@ -36,6 +40,10 @@ impl From<Refused> for CommandError {
             Refused::InvalidCommand(m) => Self::InvalidCommand(m),
             Refused::TooMany(m) => Self::TooMany(m),
             Refused::InUse(m) => Self::InUse(m),
+            Refused::InvalidView(m) => Self::InvalidView(m),
+            Refused::NoSuchView(m) => Self::NoSuchView(m),
+            Refused::Expired(m) => Self::Expired(m),
+            Refused::NotApproved(m) => Self::NotApproved(m),
         }
     }
 }
@@ -99,6 +107,72 @@ impl Service {
         Ok(approval.as_str().to_owned())
     }
 
+    /// Opens a view for the user's pick `token` (from `Invoked` or `Chosen`);
+    /// returns the view's id.
+    async fn open_view(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        token: String,
+        view: HashMap<String, OwnedValue>,
+    ) -> Result<String, CommandError> {
+        if extapp::message_size(&view) > VIEW_MESSAGE_MAX {
+            return Err(CommandError::InvalidView(format!(
+                "the view is at most {VIEW_MESSAGE_MAX} bytes"
+            )));
+        }
+        let sender = extapp::sender(&header)?;
+        let id = self
+            .commands
+            .open_view(&sender, &token, &extapp::vals(&view))
+            .await
+            .inspect_err(|r| {
+                tracing::warn!("commands: refused a view from {sender}: {r:?}");
+            })?;
+        // The sender may have left meanwhile, before the view was there for
+        // its leaving to mark.
+        if extapp::left(connection, &sender).await {
+            self.commands.owner_gone(&sender);
+        }
+        Ok(id)
+    }
+
+    /// Sets the keys of `changes` on the view; the others are kept.
+    async fn update_view(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        view_id: String,
+        changes: HashMap<String, OwnedValue>,
+    ) -> Result<(), CommandError> {
+        if extapp::message_size(&changes) > VIEW_MESSAGE_MAX {
+            return Err(CommandError::InvalidView(format!(
+                "the changes are at most {VIEW_MESSAGE_MAX} bytes"
+            )));
+        }
+        let sender = extapp::sender(&header)?;
+        self.commands
+            .update_view(&sender, &view_id, &extapp::vals(&changes))
+            .inspect_err(|r| {
+                tracing::warn!("commands: refused a view update from {sender}: {r:?}");
+            })?;
+        Ok(())
+    }
+
+    /// Closes the view and those above it; no `Dismissed` follows.
+    async fn close_view(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        view_id: String,
+    ) -> Result<(), CommandError> {
+        let sender = extapp::sender(&header)?;
+        self.commands
+            .close_view(&sender, &view_id)
+            .inspect_err(|r| {
+                tracing::warn!("commands: refused a view close from {sender}: {r:?}");
+            })?;
+        Ok(())
+    }
+
     /// Sent to the app's connection only.
     #[zbus(signal)]
     async fn approval(emitter: &SignalEmitter<'_>, approval: &str) -> zbus::Result<()>;
@@ -109,6 +183,25 @@ impl Service {
         emitter: &SignalEmitter<'_>,
         command_id: &str,
         token: &str,
+    ) -> zbus::Result<()>;
+
+    /// The user chose an item; `token` is for the view it opens, if it does.
+    /// Sent to the app's connection only.
+    #[zbus(signal)]
+    async fn chosen(
+        emitter: &SignalEmitter<'_>,
+        view_id: &str,
+        item_id: &str,
+        action: &str,
+        token: &str,
+    ) -> zbus::Result<()>;
+
+    /// Sent to the app's connection only.
+    #[zbus(signal)]
+    async fn dismissed(
+        emitter: &SignalEmitter<'_>,
+        view_id: &str,
+        reason: &str,
     ) -> zbus::Result<()>;
 }
 
@@ -147,6 +240,31 @@ impl Signals for Bus {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.emit(owner, "Invoked", &(command, token)).await;
+        })
+    }
+
+    fn chosen<'a>(
+        &'a self,
+        owner: &'a str,
+        view: &'a str,
+        item: &'a str,
+        action: &'a str,
+        token: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.emit(owner, "Chosen", &(view, item, action, token))
+                .await;
+        })
+    }
+
+    fn dismissed<'a>(
+        &'a self,
+        owner: &'a str,
+        view: &'a str,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.emit(owner, "Dismissed", &(view, reason)).await;
         })
     }
 }

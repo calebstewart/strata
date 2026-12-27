@@ -411,7 +411,10 @@ Tiles that apps ask for over D-Bus (#367, [External tiles](external-tiles.md)), 
 
 Commands that apps add to the palette over D-Bus (#523, [External commands](external-commands.md)), in the [`commands` part](#parts). `key` is a command's `<app-id>/<command-id>` there.
 
-- **`commands.invoke`**: params `{"key": string}`. The user picked an approved, enabled command; strata-core sends its app `Invoked(command_id, "")`. Returns `{"opens": bool}`, whether the command opens a view of the app's. -32001 for a key the part doesn't have, -32602 for an app that isn't approved or a command that is disabled.
+- **`commands.invoke`**: params `{"key": string}`. The user picked an approved, enabled command; strata-core sends its app `Invoked(command_id, token)`. The token is `""` unless the command `opens`; then it is a single-use token for `OpenView`, good for 3 seconds, and the part's `waiting` is set while it is out. Returns `{"opens": bool}`, whether the command opens a view of the app's. -32001 for a key the part doesn't have, -32602 for an app that isn't approved or a command that is disabled.
+- **`commands.choose`**: params `{"view": string, "item": string, "action"?: string}`. The user chose an item of the open (top) view; strata-core sends its app `Chosen(view, item, action, token)`. Returns `{"opens": bool}`: when true, the item opens another view and the token is out (`waiting`); when false, the pick ends the session and every view is gone. -32001 for a view or item the part doesn't have, -32602 for a view that is not the top, a view whose app left, a disabled item, or any non-empty `action` (actions come later).
+- **`commands.back`**: params `{"view": string}`. Esc on the top view: it is removed and its app gets `Dismissed(view, "back")` (none when the app left). Returns `{}`. -32001 for a view the part doesn't have, -32602 for one that is not the top.
+- **`commands.dismiss`**: no params. The palette closed: every view is removed, top first, each app getting `Dismissed(view, "closed")`. Returns `{}`; fine with no view open.
 
 ### Calendar
 
@@ -1510,10 +1513,16 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 {"server": "owned",
  "commands": [{"key": "org.example.Backup/run", "app": "org.example.Backup", "appName": "Backup", "id": "run",
                "label": "Back up now", "keywords": "copy", "hint": "", "glyph": "check", "glyphPath": "",
-               "icon": "", "enabled": true, "opens": false, "nix": false}]}
+               "icon": "", "enabled": true, "opens": false, "nix": false}],
+ "views": [{"id": "v0123456789abcdef", "app": "org.example.Updates", "appName": "Updates", "title": "Roll back to…",
+            "placeholder": "Generation", "empty": "No generations", "busy": false, "filter": "strata", "gone": false,
+            "items": [{"id": "gen-42", "label": "Generation 42", "meta": "3 days ago", "tag": "boot", "keywords": "",
+                       "section": "This week", "glyph": "", "glyphPath": "", "icon": "", "current": true,
+                       "enabled": true, "opens": false, "confirm": true}]}],
+ "waiting": null}
 ```
 
-`commands` are those of approved apps only, by app id and then in the order the app sent them; a pending or denied app's never show. `appName` is the app's desktop entry `Name`, else its app id. `keywords` are searched, not shown. `glyph` is a name strata may not know, and is never `power`. `opens` is reserved for app views. `nix`: approved in Nix (#524). Published at most every 100 ms.
+`commands` are those of approved apps only, by app id and then in the order the app sent them; a pending or denied app's never show. `appName` is the app's desktop entry `Name`, else its app id. `keywords` are searched, not shown. `glyph` is a name strata may not know, and is never `power`. `opens`: the command opens a view. `nix`: approved in Nix (#524). `views` is the stack of open app views (#526), bottom first, at most 4; the last is the one shown. `gone`: the view's app left, so it takes no input. Items are as the app sent them, cleaned (see [External commands](external-commands.md#views)). `waiting` is `null`, or `{"app", "appName", "label"}` for the pick whose token is out, for at most 3 seconds. Published at most every 100 ms.
 
 **`tray`**: the system tray's items ([Tray](#tray)), in the order they registered. `server` is `owned` while strata-core owns `org.kde.StatusNotifierWatcher`, `taken` when another tray does (strata then has none), `unavailable` without a session bus, `starting` before it asks.
 

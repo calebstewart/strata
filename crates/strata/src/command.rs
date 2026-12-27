@@ -6,12 +6,19 @@
 //! commands from its flags, and runs until it is stopped:
 //!
 //! - stdout gets one line per event: `approval approved`, `invoked run`,
-//!   `invoked run <token>` (the token is empty until app views).
+//!   `invoked run <token>` (a command that opens a view has a token),
+//!   `view <id>` (a view was opened), `chosen <view> <item> <action|-> [<token>]`
+//!   (`-` is Enter; the token is for the view the item opens) and
+//!   `dismissed <view> <reason>` (`back`, `closed` or `expired`).
 //! - stdin takes `commands <json>` per line: a JSON array of objects with
 //!   `id`, `label` and the other keys (strings and booleans), which replaces
 //!   the whole set; `commands []` removes them. A set strata refuses is
 //!   reported on stderr and the old one stays. The end of stdin ends
 //!   nothing.
+//! - Views: `open <token> <json>` opens a view from the pick of a token (a
+//!   JSON object of strings and booleans, and `items`, an array of such
+//!   objects), `update <view> <json>` sets keys of it, `close <view>` closes
+//!   it and those above it.
 //! - Only signals from the service's own connection are believed.
 //! - When strata-core starts again, the commands are set again.
 
@@ -97,12 +104,105 @@ pub fn from_json(raw: &str) -> Result<Commands, String> {
     Ok(out)
 }
 
-/// A stdin line as a set of commands: `commands <json>`.
-pub fn line(l: &str) -> Result<Commands, String> {
-    match l.strip_prefix("commands") {
-        Some(rest) if rest.starts_with(char::is_whitespace) => from_json(rest.trim()),
-        _ => Err(format!("{l:?} is not commands <json>")),
+/// A JSON object as a view or its changes: strings and booleans, and
+/// `items`, an array of objects of the same.
+pub fn view_from_json(raw: &str) -> Result<HashMap<String, OwnedValue>, String> {
+    let row: serde_json::Map<String, Json> =
+        serde_json::from_str(raw).map_err(|e| format!("the view must be a JSON object ({e})"))?;
+    let mut out = HashMap::new();
+    for (k, v) in row {
+        let v = match v {
+            Json::String(s) => Value::from(s),
+            Json::Bool(b) => Value::from(b),
+            Json::Array(rows) if k == "items" => {
+                let mut items: Commands = Vec::with_capacity(rows.len());
+                for r in rows {
+                    let Json::Object(r) = r else {
+                        return Err("items must be an array of objects".to_owned());
+                    };
+                    let mut d = HashMap::new();
+                    for (ik, iv) in r {
+                        let iv = match iv {
+                            Json::String(s) => Value::from(s),
+                            Json::Bool(b) => Value::from(b),
+                            _ => return Err(format!("items.{ik} must be a string or boolean")),
+                        };
+                        d.insert(ik, owned(iv)?);
+                    }
+                    items.push(d);
+                }
+                Value::from(items)
+            }
+            _ => return Err(format!("{k} must be a string or boolean")),
+        };
+        out.insert(k, owned(v)?);
     }
+    Ok(out)
+}
+
+/// A stdin line.
+pub enum Input {
+    Commands(Commands),
+    Open {
+        token: String,
+        view: HashMap<String, OwnedValue>,
+    },
+    Update {
+        view: String,
+        changes: HashMap<String, OwnedValue>,
+    },
+    Close {
+        view: String,
+    },
+}
+
+/// `l` after `word`, when `word` is followed by whitespace.
+fn after<'a>(l: &'a str, word: &str) -> Option<&'a str> {
+    l.strip_prefix(word)
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(str::trim)
+}
+
+/// The first word of `rest` and what follows it.
+fn word(rest: &str, what: &str) -> Result<(String, String), String> {
+    let (w, json) = rest
+        .split_once(char::is_whitespace)
+        .ok_or_else(|| format!("{rest:?} needs a {what} and a JSON object"))?;
+    Ok((w.to_owned(), json.trim().to_owned()))
+}
+
+/// A stdin line: `commands <json>`, `open <token> <json>`,
+/// `update <view> <json>` or `close <view>`.
+pub fn input(l: &str) -> Result<Input, String> {
+    if let Some(rest) = after(l, "commands") {
+        return from_json(rest).map(Input::Commands);
+    }
+    if let Some(rest) = after(l, "open") {
+        let (token, json) = word(rest, "token")?;
+        return Ok(Input::Open {
+            token,
+            view: view_from_json(&json)?,
+        });
+    }
+    if let Some(rest) = after(l, "update") {
+        let (view, json) = word(rest, "view")?;
+        return Ok(Input::Update {
+            view,
+            changes: view_from_json(&json)?,
+        });
+    }
+    if let Some(rest) = after(l, "close") {
+        let mut words = rest.split_whitespace();
+        return match (words.next(), words.next()) {
+            (Some(view), None) => Ok(Input::Close {
+                view: view.to_owned(),
+            }),
+            _ => Err("close takes one view".to_owned()),
+        };
+    }
+    Err(format!(
+        "{l:?} is not commands <json>, open <token> <json>, update <view> <json> or close <view>"
+    ))
 }
 
 /// An `Invoked` signal as the line printed for it.
@@ -112,6 +212,21 @@ pub fn invoked_line(id: &str, token: &str) -> String {
     } else {
         format!("invoked {id} {token}")
     }
+}
+
+/// `chosen <view> <item> <action> [<token>]`: `-` is Enter, which `read`
+/// would lose as an empty field.
+pub fn chosen_line(view: &str, item: &str, action: &str, token: &str) -> String {
+    let action = if action.is_empty() { "-" } else { action };
+    if token.is_empty() {
+        format!("chosen {view} {item} {action}")
+    } else {
+        format!("chosen {view} {item} {action} {token}")
+    }
+}
+
+pub fn dismissed_line(view: &str, reason: &str) -> String {
+    format!("dismissed {view} {reason}")
 }
 
 fn error_text(err: zbus::Error) -> String {
@@ -143,6 +258,37 @@ async fn set_commands(
         .body()
         .deserialize::<String>()
         .map_err(|e| e.to_string())
+}
+
+/// Calls a view method of the service.
+async fn call<B>(connection: &Connection, member: &str, body: &B) -> Result<zbus::Message, String>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    connection
+        .call_method(Some(NAME), PATH, Some(INTERFACE), member, body)
+        .await
+        .map_err(error_text)
+}
+
+/// One view line: what it prints on success.
+async fn view_line(connection: &Connection, input: &Input) -> Result<Option<String>, String> {
+    match input {
+        Input::Open { token, view } => {
+            let reply = call(connection, "OpenView", &(token, view)).await?;
+            let id: String = reply.body().deserialize().map_err(|e| e.to_string())?;
+            Ok(Some(format!("view {id}")))
+        }
+        Input::Update { view, changes } => {
+            call(connection, "UpdateView", &(view, changes)).await?;
+            Ok(None)
+        }
+        Input::Close { view } => {
+            call(connection, "CloseView", &(view,)).await?;
+            Ok(None)
+        }
+        Input::Commands(_) => Ok(None),
+    }
 }
 
 pub fn run(args: Args) -> Result<(), String> {
@@ -213,12 +359,19 @@ async fn serve(args: Args) -> Result<(), String> {
                 if l.trim().is_empty() {
                     continue;
                 }
-                match line(l.trim_end_matches('\r')) {
-                    Ok(next) => match set_commands(&connection, &args.app, &next).await {
-                        Ok(approval) => {
-                            println!("approval {approval}");
-                            current = next;
+                match input(l.trim_end_matches('\r')) {
+                    Ok(Input::Commands(next)) => {
+                        match set_commands(&connection, &args.app, &next).await {
+                            Ok(approval) => {
+                                println!("approval {approval}");
+                                current = next;
+                            }
+                            Err(err) => eprintln!("strata command: {err}"),
                         }
+                    }
+                    Ok(view) => match view_line(&connection, &view).await {
+                        Ok(Some(out)) => println!("{out}"),
+                        Ok(None) => {}
                         Err(err) => eprintln!("strata command: {err}"),
                     },
                     Err(err) => eprintln!("strata command: {err}"),
@@ -245,6 +398,18 @@ async fn serve(args: Args) -> Result<(), String> {
                     Some("Invoked") => {
                         if let Ok((id, token)) = body.deserialize::<(String, String)>() {
                             println!("{}", invoked_line(&id, &token));
+                        }
+                    }
+                    Some("Chosen") => {
+                        if let Ok((view, item, action, token)) =
+                            body.deserialize::<(String, String, String, String)>()
+                        {
+                            println!("{}", chosen_line(&view, &item, &action, &token));
+                        }
+                    }
+                    Some("Dismissed") => {
+                        if let Ok((view, reason)) = body.deserialize::<(String, String)>() {
+                            println!("{}", dismissed_line(&view, &reason));
                         }
                     }
                     _ => {}
@@ -303,15 +468,76 @@ mod tests {
         assert!(from_flags(&["run=Run".to_owned()], &["nope".to_owned()]).is_err());
     }
 
+    fn commands(l: &str) -> Result<Commands, String> {
+        match input(l)? {
+            Input::Commands(c) => Ok(c),
+            _ => Err("not commands".into()),
+        }
+    }
+
     #[test]
     fn json_lines() {
-        let got = line(r#"commands [{"id":"a","label":"A","enabled":false}]"#).unwrap();
+        let got = commands(r#"commands [{"id":"a","label":"A","enabled":false}]"#).unwrap();
         assert_eq!(got.len(), 1);
         assert!(!bool::try_from(got[0].get("enabled").unwrap().try_clone().unwrap()).unwrap());
-        assert!(line("commands []").unwrap().is_empty());
-        assert!(line("commands {}").is_err());
-        assert!(line(r#"commands [{"id":1}]"#).is_err());
-        assert!(line("label=x").is_err());
+        assert!(commands("commands []").unwrap().is_empty());
+        assert!(commands("commands {}").is_err());
+        assert!(commands(r#"commands [{"id":1}]"#).is_err());
+        assert!(commands("label=x").is_err());
+    }
+
+    #[test]
+    fn view_lines() {
+        let Ok(Input::Open { token, view }) =
+            input(r#"open t0k {"title":"T","items":[{"id":"a","label":"A","opens":true}]}"#)
+        else {
+            panic!("not an open");
+        };
+        assert_eq!(token, "t0k");
+        assert_eq!(
+            String::try_from(view.get("title").unwrap().try_clone().unwrap()).unwrap(),
+            "T"
+        );
+        assert_eq!(
+            view.get("items").unwrap().value_signature().to_string(),
+            "aa{sv}"
+        );
+        assert!(matches!(
+            input(r#"update v1 {"busy":true}"#),
+            Ok(Input::Update { view, .. }) if view == "v1"
+        ));
+        assert!(matches!(
+            input("close v1"),
+            Ok(Input::Close { view }) if view == "v1"
+        ));
+        for bad in [
+            "open t0k",
+            r#"open {"a":1}"#,
+            r#"open t0k {"n":1}"#,
+            "open t0k []",
+            r#"open t0k {"items":[1]}"#,
+            r#"open t0k {"items":[{"n":1}]}"#,
+            "update v1",
+            "close",
+            "close v1 v2",
+            "opened t0k {}",
+        ] {
+            assert!(input(bad).is_err(), "{bad} was taken");
+        }
+    }
+
+    #[test]
+    fn chosen_and_dismissed_lines() {
+        assert_eq!(chosen_line("v1", "gen-42", "", ""), "chosen v1 gen-42 -");
+        assert_eq!(
+            chosen_line("v1", "gen-42", "", "t0k"),
+            "chosen v1 gen-42 - t0k"
+        );
+        assert_eq!(
+            chosen_line("v1", "gen-42", "delete", ""),
+            "chosen v1 gen-42 delete"
+        );
+        assert_eq!(dismissed_line("v1", "back"), "dismissed v1 back");
     }
 
     #[test]

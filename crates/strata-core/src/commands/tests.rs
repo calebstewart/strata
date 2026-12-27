@@ -94,6 +94,36 @@ impl Signals for FakeSignals {
                 .push(format!("{owner} invoked {command} {token}"));
         })
     }
+
+    fn chosen<'a>(
+        &'a self,
+        owner: &'a str,
+        view: &'a str,
+        item: &'a str,
+        action: &'a str,
+        token: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{owner} chosen {view} {item} {action} {token}"));
+        })
+    }
+
+    fn dismissed<'a>(
+        &'a self,
+        owner: &'a str,
+        view: &'a str,
+        reason: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{owner} dismissed {view} {reason}"));
+        })
+    }
 }
 
 struct NoPlace;
@@ -228,6 +258,56 @@ impl Rig {
     ) -> Result<Approval, Refused> {
         self.commands.set(owner, app, "Backup", commands).await
     }
+
+    /// Picks `key` and returns the token its `Invoked` carried.
+    async fn pick(&self, key: &str) -> String {
+        self.commands.invoke(key).await.unwrap();
+        let sent = self.signals.take();
+        sent.last().unwrap().rsplit(' ').next().unwrap().to_owned()
+    }
+
+    /// An approved app on `:1.1` with one command that opens, `view`; opens
+    /// the root view with `items` and returns its id.
+    async fn open_root_with(&self, items: Vec<BTreeMap<String, Val>>) -> String {
+        self.allow(APP);
+        self.set(":1.1", APP, &[opener("view", "Open view")])
+            .await
+            .unwrap();
+        let token = self.pick(&format!("{APP}/view")).await;
+        self.commands
+            .open_view(":1.1", &token, &view(items))
+            .await
+            .unwrap()
+    }
+
+    async fn open_root(&self) -> String {
+        self.open_root_with(vec![it("run", "Run"), opener_item("more", "More")])
+            .await
+    }
+
+    /// Picks the opening item of the top view and opens a child.
+    async fn push(&self, parent: &str) -> String {
+        self.commands.choose(parent, "more", "").await.unwrap();
+        let sent = self.signals.take();
+        let token = sent.last().unwrap().rsplit(' ').next().unwrap().to_owned();
+        self.commands
+            .open_view(
+                ":1.1",
+                &token,
+                &view(vec![it("run", "Run"), opener_item("more", "More")]),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn views(&self) -> Vec<String> {
+        self.part().await["views"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
 }
 
 fn s(v: &str) -> Val {
@@ -243,6 +323,26 @@ fn dict(pairs: &[(&str, Val)]) -> BTreeMap<String, Val> {
 
 fn cmd(id: &str, label: &str) -> BTreeMap<String, Val> {
     dict(&[("id", s(id)), ("label", s(label))])
+}
+
+fn opener(id: &str, label: &str) -> BTreeMap<String, Val> {
+    let mut c = cmd(id, label);
+    c.insert("opens".into(), Val::Bool(true));
+    c
+}
+
+fn it(id: &str, label: &str) -> BTreeMap<String, Val> {
+    dict(&[("id", s(id)), ("label", s(label))])
+}
+
+fn opener_item(id: &str, label: &str) -> BTreeMap<String, Val> {
+    let mut i = it(id, label);
+    i.insert("opens".into(), Val::Bool(true));
+    i
+}
+
+fn view(items: Vec<BTreeMap<String, Val>>) -> BTreeMap<String, Val> {
+    dict(&[("title", s("Title")), ("items", Val::Dicts(items))])
 }
 
 fn two() -> Vec<BTreeMap<String, Val>> {
@@ -664,7 +764,10 @@ async fn invoke_reaches_the_owner() {
     assert_eq!(r.commands.invoke("org.example.Backup/run").await, Ok(false));
     assert_eq!(r.signals.take(), [":1.1 invoked run "]);
     assert_eq!(r.commands.invoke("org.example.Backup/view").await, Ok(true));
-    r.signals.take();
+    let sent = r.signals.take();
+    let token = sent[0].strip_prefix(":1.1 invoked view ").unwrap();
+    assert_eq!(token.len(), 32);
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
 
     let code = |e: Result<bool, strata_ipc::RpcError>| e.unwrap_err().code;
     assert_eq!(
@@ -700,7 +803,7 @@ async fn the_part() {
     r.allow("org.a.A");
     assert_eq!(
         r.part().await,
-        json!({"server": "starting", "commands": []})
+        json!({"server": "starting", "commands": [], "views": [], "waiting": null})
     );
     let full = dict(&[
         ("id", s("run")),
@@ -750,6 +853,671 @@ async fn the_part() {
         .map(|c| c["key"].as_str().unwrap())
         .collect();
     assert_eq!(keys, ["org.a.A/run", "org.b.B/z", "org.b.B/a"]);
+}
+
+// App views (#526).
+
+fn refused(r: Result<String, Refused>) -> Refused {
+    r.unwrap_err()
+}
+
+#[test]
+fn items_and_views_are_parsed_and_cut() {
+    let mut p = ViewProps::default();
+    assert_eq!(p.filter, FILTER_STRATA);
+    p.apply(
+        &dict(&[
+            ("title", s(&"T".repeat(60))),
+            ("placeholder", s(&"P".repeat(80))),
+            ("empty", s(&"E".repeat(80))),
+            ("busy", Val::Bool(true)),
+            ("surprise", Val::Bool(true)),
+            (
+                "items",
+                Val::Dicts(vec![dict(&[
+                    ("id", s("a")),
+                    ("label", s(&"L".repeat(80))),
+                    ("meta", s(&"m".repeat(40))),
+                    ("tag", s(&"t".repeat(20))),
+                    ("keywords", s(&"k".repeat(200))),
+                    ("section", s(&"s".repeat(40))),
+                    ("glyph", s("power")),
+                    ("icon", s("bad icon!")),
+                    ("surprise", Val::Bool(true)),
+                ])]),
+            ),
+        ]),
+        true,
+    )
+    .unwrap();
+    assert_eq!(p.title.chars().count(), VIEW_TITLE_MAX);
+    assert!(p.title.ends_with('…'));
+    assert_eq!(p.placeholder.chars().count(), VIEW_PLACEHOLDER_MAX);
+    assert_eq!(p.empty.chars().count(), VIEW_EMPTY_MAX);
+    assert!(p.busy);
+    let i = &p.items[0];
+    assert_eq!(i.label.chars().count(), ITEM_LABEL_MAX);
+    assert_eq!(i.meta.chars().count(), ITEM_META_MAX);
+    assert_eq!(i.tag.chars().count(), ITEM_TAG_MAX);
+    assert_eq!(i.keywords.chars().count(), ITEM_KEYWORDS_MAX);
+    assert_eq!(i.section.chars().count(), ITEM_SECTION_MAX);
+    assert_eq!(i.glyph, "");
+    assert_eq!(i.icon, "");
+    assert!(i.enabled);
+    assert!(!i.current && !i.opens && !i.confirm);
+
+    // Control and bidi characters go.
+    let i = item(&dict(&[
+        ("id", s("a")),
+        ("label", s("a\u{7}b\nc\u{202E}d")),
+    ]))
+    .unwrap();
+    assert_eq!(i.label, "ab cd");
+    let i = item(&dict(&[
+        ("id", s("a")),
+        ("label", s("A")),
+        ("glyph", s("check")),
+        ("icon", s("drive-harddisk")),
+        ("glyph-path", s(" M0 0L1 1 ")),
+        ("current", Val::Bool(true)),
+        ("enabled", Val::Bool(false)),
+        ("opens", Val::Bool(true)),
+        ("confirm", Val::Bool(true)),
+    ]))
+    .unwrap();
+    assert_eq!(
+        (i.glyph.as_str(), i.icon.as_str()),
+        ("check", "drive-harddisk")
+    );
+    assert_eq!(i.glyph_path, "M0 0L1 1");
+    assert!(i.current && !i.enabled && i.opens && i.confirm);
+}
+
+#[test]
+fn item_ids_take_their_own_charset() {
+    let ok = |id: &str| item(&dict(&[("id", s(id)), ("label", s("L"))])).is_ok();
+    assert!(ok("Gen-42:2026.12_a"));
+    assert!(ok(&"a".repeat(64)));
+    for bad in ["", &"a".repeat(65), "a b", "a/b", "é"] {
+        assert!(!ok(bad), "{bad:?} was taken");
+    }
+    assert!(valid_item_id("gen-42:2026.12_a"));
+    assert!(!valid_item_id("a/b"));
+}
+
+#[tokio::test]
+async fn bad_views_are_refused() {
+    let r = rig();
+    r.allow(APP);
+    r.set(":1.1", APP, &[opener("view", "Open view")])
+        .await
+        .unwrap();
+    let token = r.pick(&format!("{APP}/view")).await;
+    let before = r.part().await;
+
+    let long = |n: usize| {
+        (0..n)
+            .map(|i| it(&format!("i{i}"), "I"))
+            .collect::<Vec<_>>()
+    };
+    let with_item = |i: BTreeMap<String, Val>| dict(&[("items", Val::Dicts(vec![i]))]);
+    let cases = [
+        dict(&[("items", s("no"))]),
+        dict(&[("items", Val::Dicts(long(201)))]),
+        with_item(dict(&[("id", s("a b")), ("label", s("X"))])),
+        with_item(dict(&[("id", s("a"))])),
+        dict(&[("items", Val::Dicts(vec![it("a", "A"), it("a", "B")]))]),
+        dict(&[("busy", s("yes"))]),
+        dict(&[("title", Val::Bool(true))]),
+        with_item(dict(&[
+            ("id", s("a")),
+            ("label", s("A")),
+            ("opens", s("x")),
+        ])),
+        dict(&[("filter", s("app"))]),
+        dict(&[("filter", s("other"))]),
+        with_item(dict(&[
+            ("id", s("a")),
+            ("label", s("A")),
+            ("glyph-path", s("<svg>")),
+        ])),
+    ];
+    for case in cases {
+        let got = r.commands.open_view(":1.1", &token, &case).await;
+        assert!(
+            matches!(got, Err(Refused::InvalidView(_))),
+            "{case:?} gave {got:?}"
+        );
+    }
+    assert_eq!(r.part().await, before, "a refused view changed the part");
+    // The token was not spent by any of them.
+    assert!(r
+        .commands
+        .open_view(":1.1", &token, &view(vec![it("a", "A")]))
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn tokens_are_single_use() {
+    let r = rig();
+    r.allow(APP);
+    r.set(":1.1", APP, &[opener("view", "Open view")])
+        .await
+        .unwrap();
+    let token = r.pick(&format!("{APP}/view")).await;
+    assert_eq!(token.len(), 32);
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+    let id = r
+        .commands
+        .open_view(":1.1", &token, &view(vec![]))
+        .await
+        .unwrap();
+    assert!(id.starts_with('v'));
+    assert!(matches!(
+        refused(r.commands.open_view(":1.1", &token, &view(vec![])).await),
+        Refused::Expired(_)
+    ));
+    assert_eq!(r.views().await, [id]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn tokens_last_three_seconds() {
+    let key = format!("{APP}/view");
+    let rigged = || async {
+        let r = rig();
+        r.allow(APP);
+        r.set(":1.1", APP, &[opener("view", "Open view")])
+            .await
+            .unwrap();
+        let t = r.pick(&key).await;
+        (r, t)
+    };
+
+    let (r, t) = rigged().await;
+    tokio::time::advance(TOKEN_TTL - Duration::from_millis(1)).await;
+    assert!(r
+        .commands
+        .open_view(":1.1", &t, &view(vec![]))
+        .await
+        .is_ok());
+
+    let (r, t) = rigged().await;
+    assert!(r.part().await["waiting"].is_object());
+    tokio::time::advance(TOKEN_TTL).await;
+    assert!(matches!(
+        refused(r.commands.open_view(":1.1", &t, &view(vec![])).await),
+        Refused::Expired(_)
+    ));
+    assert_eq!(r.part().await["waiting"], Value::Null);
+
+    // Nobody uses it: the wait still ends.
+    let (r, _) = rigged().await;
+    tokio::time::advance(TOKEN_TTL).await;
+    assert_eq!(r.part().await["waiting"], Value::Null);
+}
+
+#[tokio::test]
+async fn tokens_are_bound_to_the_connection() {
+    let r = rig();
+    r.allow(APP);
+    r.set(":1.1", APP, &[opener("view", "Open view")])
+        .await
+        .unwrap();
+    let token = r.pick(&format!("{APP}/view")).await;
+    assert!(matches!(
+        refused(r.commands.open_view(":1.9", &token, &view(vec![])).await),
+        Refused::Expired(_)
+    ));
+    assert!(r
+        .commands
+        .open_view(":1.1", &token, &view(vec![]))
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn a_new_pick_replaces_the_token() {
+    let r = rig();
+    r.allow(APP);
+    r.set(":1.1", APP, &[opener("view", "Open view")])
+        .await
+        .unwrap();
+    let first = r.pick(&format!("{APP}/view")).await;
+    let second = r.pick(&format!("{APP}/view")).await;
+    assert_ne!(first, second);
+    assert!(matches!(
+        refused(r.commands.open_view(":1.1", &first, &view(vec![])).await),
+        Refused::Expired(_)
+    ));
+    assert!(r
+        .commands
+        .open_view(":1.1", &second, &view(vec![]))
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn waiting_while_a_token_is_out() {
+    let r = rig();
+    r.allow(APP);
+    r.set(":1.1", APP, &[opener("view", "Open view")])
+        .await
+        .unwrap();
+    let key = format!("{APP}/view");
+    let token = r.pick(&key).await;
+    assert_eq!(
+        r.part().await["waiting"],
+        json!({"app": APP, "appName": "Backup", "label": "Open view"})
+    );
+    r.commands
+        .open_view(":1.1", &token, &view(vec![]))
+        .await
+        .unwrap();
+    assert_eq!(r.part().await["waiting"], Value::Null);
+
+    r.pick(&key).await;
+    r.commands.dismiss().await;
+    assert_eq!(r.part().await["waiting"], Value::Null);
+
+    r.pick(&key).await;
+    assert!(r.part().await["waiting"].is_object());
+    r.commands.owner_gone(":1.1");
+    assert_eq!(r.part().await["waiting"], Value::Null);
+}
+
+#[tokio::test]
+async fn not_approved_without_commands() {
+    let r = rig();
+    r.allow(APP);
+    r.set(":1.1", APP, &[opener("view", "Open view")])
+        .await
+        .unwrap();
+    let token = r.pick(&format!("{APP}/view")).await;
+    r.set(":1.1", APP, &[]).await.unwrap();
+    assert!(matches!(
+        refused(r.commands.open_view(":1.1", &token, &view(vec![])).await),
+        Refused::NotApproved(_)
+    ));
+    assert_eq!(r.views().await.len(), 0);
+}
+
+#[tokio::test]
+async fn at_most_four_deep() {
+    let r = rig();
+    let mut top = r.open_root().await;
+    for _ in 0..3 {
+        top = r.push(&top).await;
+    }
+    assert_eq!(r.views().await.len(), 4);
+    assert_eq!(r.commands.choose(&top, "more", "").await, Ok(true));
+    let token = r
+        .signals
+        .take()
+        .last()
+        .unwrap()
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(matches!(
+        refused(r.commands.open_view(":1.1", &token, &view(vec![])).await),
+        Refused::TooMany(_)
+    ));
+    assert_eq!(r.views().await.len(), 4);
+    assert_eq!(r.part().await["waiting"], Value::Null);
+    assert!(matches!(
+        refused(r.commands.open_view(":1.1", &token, &view(vec![])).await),
+        Refused::Expired(_)
+    ));
+}
+
+#[tokio::test]
+async fn child_tokens_need_their_view_on_top() {
+    let r = rig();
+    let a = r.open_root().await;
+    r.commands.choose(&a, "more", "").await.unwrap();
+    let child = r
+        .signals
+        .take()
+        .last()
+        .unwrap()
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .to_owned();
+    r.commands.back(&a).await.unwrap();
+    assert!(matches!(
+        refused(r.commands.open_view(":1.1", &child, &view(vec![])).await),
+        Refused::Expired(_)
+    ));
+
+    // A view closed by its app takes the pick from it along.
+    let a = r.open_root().await;
+    let t1 = {
+        r.commands.choose(&a, "more", "").await.unwrap();
+        r.signals
+            .take()
+            .last()
+            .unwrap()
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let b = r
+        .commands
+        .open_view(
+            ":1.1",
+            &t1,
+            &view(vec![it("run", "Run"), opener_item("more", "More")]),
+        )
+        .await
+        .unwrap();
+    r.commands.close_view(":1.1", &b).unwrap();
+    r.commands.choose(&a, "more", "").await.unwrap();
+    assert!(r.part().await["waiting"].is_object());
+    r.commands.close_view(":1.1", &a).unwrap();
+    assert_eq!(r.part().await["waiting"], Value::Null);
+}
+
+#[tokio::test]
+async fn update_view_replaces_keys_and_items_whole() {
+    let r = rig();
+    let v = r.open_root().await;
+    let upd = |c: BTreeMap<String, Val>| r.commands.update_view(":1.1", &v, &c);
+
+    upd(dict(&[("title", s("New"))])).unwrap();
+    let part = r.part().await;
+    assert_eq!(part["views"][0]["title"], "New");
+    assert_eq!(part["views"][0]["items"].as_array().unwrap().len(), 2);
+
+    upd(dict(&[("items", Val::Dicts(vec![it("only", "Only")]))])).unwrap();
+    let part = r.part().await;
+    assert_eq!(part["views"][0]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(part["views"][0]["title"], "New");
+
+    upd(dict(&[("filter", s("strata"))])).unwrap();
+    let before = r.part().await;
+    for bad in [
+        dict(&[("filter", s("app"))]),
+        dict(&[("title", s("Changed")), ("busy", s("x"))]),
+        dict(&[
+            ("title", s("Changed")),
+            (
+                "items",
+                Val::Dicts(vec![it("ok", "Ok"), dict(&[("id", s("no"))])]),
+            ),
+        ]),
+    ] {
+        assert!(
+            matches!(upd(bad.clone()), Err(Refused::InvalidView(_))),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        r.part().await,
+        before,
+        "an invalid update changed something"
+    );
+
+    assert!(matches!(
+        r.commands
+            .update_view(":1.9", &v, &dict(&[("title", s("x"))])),
+        Err(Refused::NoSuchView(_))
+    ));
+    assert!(matches!(
+        r.commands
+            .update_view(":1.1", "vnope", &dict(&[("title", s("x"))])),
+        Err(Refused::NoSuchView(_))
+    ));
+}
+
+#[tokio::test]
+async fn close_view_pops_it_and_those_above() {
+    let r = rig();
+    let v1 = r.open_root().await;
+    let v2 = r.push(&v1).await;
+    let v3 = r.push(&v2).await;
+    r.signals.take();
+    assert!(matches!(
+        r.commands.close_view(":1.9", &v2),
+        Err(Refused::NoSuchView(_))
+    ));
+    r.commands.close_view(":1.1", &v2).unwrap();
+    assert_eq!(r.views().await, [v1]);
+    assert!(!r.views().await.contains(&v3));
+    assert!(
+        r.signals.take().is_empty(),
+        "the app was told of its own close"
+    );
+}
+
+#[tokio::test]
+async fn choose_sends_chosen_to_the_owner_only() {
+    let r = rig();
+    let v = r
+        .open_root_with(vec![
+            it("run", "Run"),
+            opener_item("more", "More"),
+            dict(&[
+                ("id", s("off")),
+                ("label", s("Off")),
+                ("enabled", Val::Bool(false)),
+            ]),
+        ])
+        .await;
+    let code = |e: Result<bool, strata_ipc::RpcError>| e.unwrap_err().code;
+
+    assert_eq!(
+        code(r.commands.choose(&v, "off", "").await),
+        codes::INVALID_PARAMS
+    );
+    assert_eq!(
+        code(r.commands.choose(&v, "run", "delete").await),
+        codes::INVALID_PARAMS
+    );
+    assert_eq!(
+        code(r.commands.choose("nope", "run", "").await),
+        codes::NOT_FOUND
+    );
+    assert_eq!(
+        code(r.commands.choose(&v, "nope", "").await),
+        codes::NOT_FOUND
+    );
+    assert!(r.signals.take().is_empty());
+    assert_eq!(r.views().await.len(), 1);
+
+    // An item that opens: the pick stays, with a token.
+    assert_eq!(r.commands.choose(&v, "more", "").await, Ok(true));
+    let sent = r.signals.take();
+    let token = sent[0]
+        .strip_prefix(&format!(":1.1 chosen {v} more  "))
+        .unwrap();
+    assert_eq!(token.len(), 32);
+    assert_eq!(r.views().await.len(), 1);
+    // The view that is not on top takes no pick.
+    let child = r
+        .commands
+        .open_view(":1.1", token, &view(vec![it("run", "Run")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        code(r.commands.choose(&v, "run", "").await),
+        codes::INVALID_PARAMS
+    );
+    assert!(r.signals.take().is_empty());
+
+    // One that does not: the session ends.
+    assert_eq!(r.commands.choose(&child, "run", "").await, Ok(false));
+    assert_eq!(r.signals.take(), [format!(":1.1 chosen {child} run  ")]);
+    assert_eq!(r.views().await.len(), 0);
+}
+
+#[tokio::test]
+async fn back_pops_the_top() {
+    let r = rig();
+    let v1 = r.open_root().await;
+    let v2 = r.push(&v1).await;
+    r.signals.take();
+    assert_eq!(
+        r.commands.back(&v1).await.unwrap_err().code,
+        codes::INVALID_PARAMS
+    );
+    assert_eq!(
+        r.commands.back("nope").await.unwrap_err().code,
+        codes::NOT_FOUND
+    );
+    assert!(r.signals.take().is_empty());
+    r.commands.back(&v2).await.unwrap();
+    assert_eq!(r.signals.take(), [format!(":1.1 dismissed {v2} back")]);
+    assert_eq!(r.views().await, [v1]);
+}
+
+#[tokio::test]
+async fn dismiss_goes_top_first() {
+    let r = rig();
+    let v1 = r.open_root().await;
+    let v2 = r.push(&v1).await;
+    let v3 = r.push(&v2).await;
+    r.signals.take();
+    r.commands.dismiss().await;
+    assert_eq!(
+        r.signals.take(),
+        [
+            format!(":1.1 dismissed {v3} closed"),
+            format!(":1.1 dismissed {v2} closed"),
+            format!(":1.1 dismissed {v1} closed"),
+        ]
+    );
+    assert!(r.views().await.is_empty());
+    r.commands.dismiss().await;
+    assert!(r.signals.take().is_empty());
+}
+
+#[tokio::test]
+async fn a_view_whose_owner_left_stays_gone() {
+    let r = rig();
+    let v1 = r.open_root().await;
+    let v2 = r.push(&v1).await;
+    r.signals.take();
+    r.commands.owner_gone(":1.1");
+    let part = r.part().await;
+    assert_eq!(part["views"][1]["gone"], true);
+    assert_eq!(part["views"][1]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        r.commands.choose(&v2, "run", "").await.unwrap_err().code,
+        codes::INVALID_PARAMS
+    );
+    r.commands.back(&v2).await.unwrap();
+    assert!(r.signals.take().is_empty());
+    r.commands.dismiss().await;
+    assert!(r.signals.take().is_empty());
+    assert!(r.views().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_new_root_view_replaces_the_stack() {
+    let r = rig();
+    let v1 = r.open_root().await;
+    let v2 = r.push(&v1).await;
+    r.signals.take();
+    let token = r.pick(&format!("{APP}/view")).await;
+    let v3 = r
+        .commands
+        .open_view(":1.1", &token, &view(vec![]))
+        .await
+        .unwrap();
+    assert_eq!(
+        r.signals.take(),
+        [
+            format!(":1.1 dismissed {v2} closed"),
+            format!(":1.1 dismissed {v1} closed"),
+        ]
+    );
+    assert_eq!(r.views().await, [v3]);
+}
+
+#[tokio::test]
+async fn revoking_the_app_expires_its_views() {
+    let r = rig();
+    let v1 = r.open_root().await;
+    let v2 = r.push(&v1).await;
+    r.commands.choose(&v2, "more", "").await.unwrap();
+    r.signals.take();
+    r.commands
+        .store_changed(
+            APP,
+            Some(&HashMap::from([(APP.to_owned(), vec!["no".to_owned()])])),
+        )
+        .await;
+    assert_eq!(
+        r.signals.take(),
+        [
+            format!(":1.1 dismissed {v2} expired"),
+            format!(":1.1 dismissed {v1} expired"),
+            ":1.1 approval denied".to_owned(),
+        ]
+    );
+    let part = r.part().await;
+    assert_eq!(part["views"], json!([]));
+    assert_eq!(part["waiting"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_view_part() {
+    let r = rig();
+    let v = r
+        .open_root_with(vec![dict(&[
+            ("id", s("gen-42")),
+            ("label", s("Generation 42")),
+            ("meta", s("3 days ago")),
+            ("tag", s("boot")),
+            ("section", s("This week")),
+            ("glyph-path", s("M0 0L1 1")),
+            ("current", Val::Bool(true)),
+            ("confirm", Val::Bool(true)),
+        ])])
+        .await;
+    r.commands
+        .update_view(
+            ":1.1",
+            &v,
+            &dict(&[
+                ("placeholder", s("Generation")),
+                ("empty", s("No generations")),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(
+        r.part().await["views"][0],
+        json!({
+            "id": v,
+            "app": APP,
+            "appName": "Backup",
+            "title": "Title",
+            "placeholder": "Generation",
+            "empty": "No generations",
+            "busy": false,
+            "filter": "strata",
+            "gone": false,
+            "items": [{
+                "id": "gen-42",
+                "label": "Generation 42",
+                "meta": "3 days ago",
+                "tag": "boot",
+                "keywords": "",
+                "section": "This week",
+                "glyph": "",
+                "glyphPath": "M0 0L1 1",
+                "icon": "",
+                "current": true,
+                "enabled": true,
+                "opens": false,
+                "confirm": true,
+            }],
+        })
+    );
 }
 
 // Over a private bus (skipped without dbus-daemon).
@@ -940,5 +1708,160 @@ mod bus {
         drop(signals);
         drop(app);
         part_until(&hub, |p| p["commands"] == serde_json::json!([])).await;
+    }
+
+    async fn call(
+        client: &zbus::Connection,
+        member: &str,
+        body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
+    ) -> zbus::Result<zbus::Message> {
+        client
+            .call_method(Some(NAME), PATH, Some(INTERFACE), member, body)
+            .await
+    }
+
+    /// The next signal `member` on `stream`, within 5 s.
+    async fn next_signal(stream: &mut zbus::MessageStream, member: &str) -> zbus::Message {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(m)) = stream.next().await {
+                if m.header().member().is_some_and(|n| n.as_str() == member) {
+                    return m;
+                }
+            }
+            panic!("stream ended");
+        })
+        .await
+        .unwrap()
+    }
+
+    fn row(id: &str, opens: bool) -> HashMap<&'static str, Value<'static>> {
+        HashMap::from([
+            ("id", Value::from(id.to_owned())),
+            ("label", Value::from(id.to_owned())),
+            ("opens", Value::from(opens)),
+        ])
+    }
+
+    #[tokio::test]
+    async fn views_end_to_end() {
+        let Some((_dir, _bus, address)) = private_bus().await else {
+            eprintln!("no dbus-daemon, skipping");
+            return;
+        };
+        let hub = Arc::new(StateHub::new());
+        let dialogs = Dialogs::new(hub.clone(), Arc::new(NoPlace));
+        let commands = Commands::new(hub.clone(), dialogs, ["org.example.App".to_owned()]);
+        tokio::spawn(commands.clone().run());
+        let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let _server = start(
+            builder,
+            commands.clone(),
+            Arc::new(|_| Caller::default()),
+            Arc::new(|id: &str| id.to_owned()),
+        )
+        .await
+        .expect("the name is free");
+
+        let app = connect(&address).await;
+        app.request_name("org.example.App").await.unwrap();
+        let mut signals = zbus::MessageStream::from(&app);
+        let other = connect(&address).await;
+        let mut other_signals = zbus::MessageStream::from(&other);
+
+        let mut opener = command("view", "Open view");
+        opener.insert("opens", Value::from(true));
+        set_commands(&app, "org.example.App", vec![opener])
+            .await
+            .unwrap();
+        part_until(&hub, |p| p["commands"][0]["key"] == "org.example.App/view").await;
+
+        assert_eq!(commands.invoke("org.example.App/view").await, Ok(true));
+        let m = next_signal(&mut signals, "Invoked").await;
+        let (id, token): (String, String) = m.body().deserialize().unwrap();
+        assert_eq!(id, "view");
+        assert_eq!(token.len(), 32);
+
+        let view = || {
+            HashMap::from([
+                ("title", Value::from("Roll back".to_owned())),
+                ("items", Value::from(vec![row("a", true), row("b", false)])),
+            ])
+        };
+        // Another connection cannot spend the pick.
+        let err = call(&other, "OpenView", &(token.as_str(), view()))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error_name(err),
+            "art.calebstew.Strata.Commands1.Error.Expired"
+        );
+        let reply = call(&app, "OpenView", &(token.as_str(), view()))
+            .await
+            .unwrap();
+        let view_id: String = reply.body().deserialize().unwrap();
+        let part = part_until(&hub, |p| p["views"][0]["id"] == view_id.as_str()).await;
+        assert_eq!(part["views"][0]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(part["waiting"], serde_json::Value::Null);
+
+        let err = call(&app, "OpenView", &(token.as_str(), view()))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error_name(err),
+            "art.calebstew.Strata.Commands1.Error.Expired"
+        );
+        let big = HashMap::from([("title", Value::from("x".repeat(VIEW_MESSAGE_MAX + 1)))]);
+        let err = call(&app, "UpdateView", &(view_id.as_str(), big))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error_name(err),
+            "art.calebstew.Strata.Commands1.Error.InvalidView"
+        );
+        let change = HashMap::from([("busy", Value::from(true))]);
+        let err = call(&other, "UpdateView", &(view_id.as_str(), change.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error_name(err),
+            "art.calebstew.Strata.Commands1.Error.NoSuchView"
+        );
+        call(&app, "UpdateView", &(view_id.as_str(), change))
+            .await
+            .unwrap();
+        part_until(&hub, |p| p["views"][0]["busy"] == true).await;
+
+        // The pick of an item reaches the app, and only the app.
+        assert_eq!(commands.choose(&view_id, "b", "").await, Ok(false));
+        let m = next_signal(&mut signals, "Chosen").await;
+        let got: (String, String, String, String) = m.body().deserialize().unwrap();
+        assert_eq!(
+            got,
+            (
+                view_id.clone(),
+                "b".to_owned(),
+                String::new(),
+                String::new()
+            )
+        );
+        let leaked = tokio::time::timeout(
+            Duration::from_millis(200),
+            next_signal(&mut other_signals, "Chosen"),
+        )
+        .await;
+        assert!(leaked.is_err(), "another connection saw the pick");
+
+        // A second view, and the palette closing.
+        assert_eq!(commands.invoke("org.example.App/view").await, Ok(true));
+        let m = next_signal(&mut signals, "Invoked").await;
+        let (_, token): (String, String) = m.body().deserialize().unwrap();
+        let reply = call(&app, "OpenView", &(token.as_str(), view()))
+            .await
+            .unwrap();
+        let second: String = reply.body().deserialize().unwrap();
+        commands.dismiss().await;
+        let m = next_signal(&mut signals, "Dismissed").await;
+        let got: (String, String) = m.body().deserialize().unwrap();
+        assert_eq!(got, (second, "closed".to_owned()));
     }
 }
