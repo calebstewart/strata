@@ -57,7 +57,7 @@ A tile's identity is `<app-id>/<tile-id>`. That is the key for its approval and 
 
 The first time a tile registers, `Register` returns `pending` and the overlay shows a row under the tiles: "Syncthing wants a tile: “Sync”", with Deny and Allow. The answer is stored in the XDG permission store, table `strata-tiles`, id `<app-id>/<tile-id>`. The app hears it as `Approval(tile_id, "approved")` or `"denied"`, and a denied tile never asks again. In the palette's Permissions mode, Tab denies an allowed tile, which leaves the overlay at once (`Approval(…, "denied")`), and Shift+Delete forgets the answer, so the tile asks again (`Approval(…, "pending")`). `flatpak permission-reset <app-id>` forgets them too.
 
-A tile named in Nix (`programs.strata.overlay.tiles` or `.sliders`, below) is approved without asking.
+A tile named in Nix (`programs.strata.overlay.tiles` or `.sliders`, or `programs.strata.permissions.tiles`, below) is answered without asking, and `permissions.tiles` can say `false`, which denies it.
 
 ## The tile
 
@@ -112,6 +112,15 @@ programs.strata.overlay.tiles = [
   "power-mode"
   "external"
 ];
+```
+
+`programs.strata.permissions.tiles."<app-id>/<tile-id>"` answers a tile without placing it: `true` approves it, so it never asks, and `false` denies it even when `overlay.tiles` names it. The answer is held in memory and nothing is written to the permission store. See [App permissions](configuration.md#app-permissions).
+
+```nix
+programs.strata.permissions.tiles = {
+  "org.syncthing.Syncthing/sync" = true;
+  "org.example.Fan/speed" = false;
+};
 ```
 
 ## From a script: `strata tile`

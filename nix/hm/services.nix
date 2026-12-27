@@ -14,6 +14,69 @@ let
     cfg.hyprland.enable && (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua";
   theme = import ../theme.nix { inherit lib; };
 
+  # programs.strata.permissions (#521): each kind's table and id in the
+  # permission store (crates/strata-core/src/portal/permissions). The names
+  # are the kinds options.nix declares.
+  permissionTables = {
+    tiles = {
+      table = "strata-tiles";
+      id = null; # the key is the id
+    };
+    camera = {
+      table = "devices";
+      id = "camera";
+    };
+    microphone = {
+      table = "devices";
+      id = "microphone";
+    };
+    speakers = {
+      table = "devices";
+      id = "speakers";
+    };
+    screenshot = {
+      table = "screenshot";
+      id = "screenshot";
+    };
+    background = {
+      table = "background";
+      id = "background";
+    };
+    wallpaper = {
+      table = "wallpaper";
+      id = "wallpaper";
+    };
+    notifications = {
+      table = "notifications";
+      id = "notification";
+    };
+    gamemode = {
+      table = "gamemode";
+      id = "gamemode";
+    };
+    realtime = {
+      table = "realtime";
+      id = "realtime";
+    };
+  };
+
+  # Keys of programs.strata.permissions that are not ids strata-core takes:
+  # an app id for each kind, `<app-id>/<tile-id>` for tiles. Not "", the
+  # store's "every unsandboxed app".
+  badPermissionKeys = lib.concatLists (
+    lib.mapAttrsToList (
+      kind: _:
+      map (key: "${kind}.\"${key}\"") (
+        lib.filter (
+          key:
+          builtins.match (
+            if kind == "tiles" then "[A-Za-z0-9_.-]{1,255}/[a-z0-9-]{1,32}" else "[A-Za-z0-9_.-]{1,255}"
+          ) key == null
+        ) (lib.attrNames cfg.permissions.${kind})
+      )
+    ) permissionTables
+  );
+
   # The shell config with this home's colours, scale and fonts baked into
   # Theme.qml.
   shellConfig = "${
@@ -245,6 +308,20 @@ let
         tiles.approved = map (lib.removePrefix "external:") (
           lib.filter (lib.hasPrefix "external:") (cfg.overlay.tiles ++ cfg.overlay.sliders)
         );
+        # Explicit grants (#521): one {table, id, app, values} per entry, in
+        # kind and key order. strata-core holds strata-tiles ones in memory
+        # and writes the portals' to the permission store.
+        permissions = lib.concatLists (
+          lib.mapAttrsToList (
+            kind: where:
+            lib.mapAttrsToList (key: allow: {
+              inherit (where) table;
+              id = if where.id == null then key else where.id;
+              app = if where.id == null then lib.head (lib.splitString "/" key) else key;
+              values = [ (if allow then "yes" else "no") ];
+            }) cfg.permissions.${kind}
+          ) permissionTables
+        );
       }
       # The intake orchestrator's GitHub tools read with `gh auth token`'s
       # token when strata-core has no GITHUB_TOKEN; without this, `gh` on
@@ -334,6 +411,10 @@ in
         {
           assertion = theme.missingSlots cfg.colors == [ ];
           message = "programs.strata.colors is missing ${lib.concatStringsSep ", " (theme.missingSlots cfg.colors)}.";
+        }
+        {
+          assertion = badPermissionKeys == [ ];
+          message = "programs.strata.permissions: ${lib.concatStringsSep ", " badPermissionKeys}: a key is an app id (A-Z, a-z, 0-9, _, . and -, at most 255 characters), and a tile's <app-id>/<tile-id>.";
         }
         {
           assertion = lib.allUnique cfg.overlay.tiles;

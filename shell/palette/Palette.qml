@@ -2585,7 +2585,7 @@ PanelWindow {
         if (!item || !item.entry.grant || rankPending)
             return;
         const g = item.entry.grant;
-        // Named in Nix: in no table, nothing to change here.
+        // Set in Nix: fixed, nothing to change here.
         if (g.nix)
             return;
         const value = change === "next" ? Permissions.next(g) : null;

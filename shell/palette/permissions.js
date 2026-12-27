@@ -11,7 +11,9 @@
 // `{kind, name}` when strata-core could read what it shares. An external
 // overlay tile (#367) is an id of its own in `strata-tiles`,
 // `<app-id>/<tile-id>`, with the `label` it had when it was answered; one
-// named in Nix is `nix` (in no table, and fixed).
+// set in Nix (#521: `programs.strata.permissions`, or `overlay.tiles`) is
+// `nix`: `yes` or `no`, fixed, and for a portal's table in the store as
+// strata-core wrote it.
 
 // What a table/id is, as people say it.
 const names = {
@@ -73,7 +75,7 @@ function allows(g) {
         return true;
     if (g.table === "location")
         return v.length > 0 && v[0] !== "NONE";
-    if (!g.settable)
+    if (!g.settable && !g.nix)
         return v.length > 0;
     return v[0] === "yes" || (v[0] === "ask" && !g.ask);
 }
@@ -81,7 +83,7 @@ function allows(g) {
 // The value, as the kind column says it: allowed, denied or ask. "ask"
 // where the portal asks nobody again (notifications) is allowed.
 function state(g) {
-    if (g.settable && (g.values ?? []).length === 1) {
+    if ((g.settable || g.nix) && (g.values ?? []).length === 1) {
         switch (g.values[0]) {
         case "no":
             return "denied";

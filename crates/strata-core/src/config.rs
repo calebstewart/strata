@@ -62,6 +62,9 @@ pub struct Config {
     pub secrets: SecretsConfig,
     pub projects: ProjectsConfig,
     pub tiles: TilesConfig,
+    /// The explicit grants of `programs.strata.permissions` (#521), in
+    /// kind and key order.
+    pub permissions: Vec<PermissionConfig>,
     /// The Home project's directory (every numbered workspace is Home).
     /// Default: `$HOME`, filled in by the daemon at start. `None` here
     /// (and in tests) means no Home project.
@@ -110,6 +113,7 @@ impl Default for Config {
             secrets: SecretsConfig::default(),
             projects: ProjectsConfig::default(),
             tiles: TilesConfig::default(),
+            permissions: Vec::new(),
             home: None,
             remote: RemoteConfig::default(),
             theme: None,
@@ -574,8 +578,56 @@ impl Default for CaptureConfig {
 pub struct TilesConfig {
     /// The `<app-id>/<tile-id>` of each tile named in Nix
     /// (`external:<app-id>/<tile-id>` in `overlay.tiles` or
-    /// `overlay.sliders`): approved without asking.
+    /// `overlay.sliders`): approved without asking, unless
+    /// `programs.strata.permissions.tiles` says `false` for it.
     pub approved: Vec<String>,
+}
+
+/// One explicit grant from `programs.strata.permissions` (#521): an app's
+/// `values` (`["yes"]` or `["no"]`) under `id` of permission-store `table`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PermissionConfig {
+    pub table: String,
+    pub id: String,
+    pub app: String,
+    pub values: Vec<String>,
+}
+
+impl Config {
+    /// The external tiles named in Nix, `<app-id>/<tile-id>`, and whether
+    /// each is approved (`true`) or denied (`false`). `tiles.approved` are
+    /// all `true`; a `strata-tiles` entry of `permissions` overrides them.
+    pub fn nix_tiles(&self) -> std::collections::BTreeMap<String, bool> {
+        let mut tiles: std::collections::BTreeMap<String, bool> = self
+            .tiles
+            .approved
+            .iter()
+            .map(|k| (k.clone(), true))
+            .collect();
+        for p in self
+            .permissions
+            .iter()
+            .filter(|p| p.table == crate::tiles::TABLE)
+        {
+            match p.values.as_slice() {
+                [v] if v == "yes" => {
+                    tiles.insert(p.id.clone(), true);
+                }
+                [v] if v == "no" => {
+                    tiles.insert(p.id.clone(), false);
+                }
+                _ => tracing::warn!(
+                    "permissions: {}/{} for {:?}: {:?} is neither [\"yes\"] nor [\"no\"]",
+                    p.table,
+                    p.id,
+                    p.app,
+                    p.values
+                ),
+            }
+        }
+        tiles
+    }
 }
 
 /// The polkit authentication agent (crate::polkit, #359).
@@ -1066,6 +1118,28 @@ mod tests {
     }
 
     #[test]
+    fn nix_tiles_merge_overlay_and_permissions() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "tiles": {"approved": ["a.b/x", "a.b/y"]},
+                "permissions": [
+                    {"table": "strata-tiles", "id": "a.b/y", "app": "a.b", "values": ["no"]},
+                    {"table": "strata-tiles", "id": "c.d/z", "app": "c.d", "values": ["yes"]},
+                    {"table": "devices", "id": "camera", "app": "c.d", "values": ["no"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.nix_tiles(),
+            [("a.b/x", true), ("a.b/y", false), ("c.d/z", true)]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect()
+        );
+    }
+
+    #[test]
     fn module_shape_parses() {
         let config: Config = serde_json::from_str(
             r#"{
@@ -1083,10 +1157,21 @@ mod tests {
                 "capture": {"pwDump": "/bin/pw-dump"},
                 "clipboardHistory": {"enabled": true, "maxEntries": 20, "maxTextBytes": 1024, "maxImageBytes": 2048, "maxTotalBytes": 4096, "excludeClasses": ["KeePassXC"], "excludeSources": ["chrome-extension://x/"]},
                 "remote": {"enable": true},
-                "projects": {"firstOpen": ["terminal", {"command": ["firefox"]}]}
+                "projects": {"firstOpen": ["terminal", {"command": ["firefox"]}]},
+                "permissions": [{"table": "devices", "id": "camera", "app": "com.example.App", "values": ["no"]}]
             }"#,
         )
         .unwrap();
+        assert_eq!(
+            config.permissions,
+            vec![PermissionConfig {
+                table: "devices".into(),
+                id: "camera".into(),
+                app: "com.example.App".into(),
+                values: vec!["no".into()],
+            }]
+        );
+        assert!(Config::default().permissions.is_empty());
         assert_eq!(config.spend.weekly_alert_usd, Some(50.0));
         assert_eq!(config.design.approve.pull_request, Some(false));
         assert_eq!(config.design.approve.code_review, Some(true));

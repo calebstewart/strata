@@ -108,8 +108,14 @@ struct Rig {
 }
 
 fn rig_with(grants: FakeGrants, nix: &[&str]) -> Rig {
+    let nix: Vec<(&str, bool)> = nix.iter().map(|s| (*s, true)).collect();
+    rig_nix(grants, &nix)
+}
+
+/// `nix`: the tiles named in Nix, approved (`true`) or denied.
+fn rig_nix(grants: FakeGrants, nix: &[(&str, bool)]) -> Rig {
     let hub = Arc::new(StateHub::new());
-    let tiles = Tiles::new(hub.clone(), nix.iter().map(|s| (*s).to_owned()));
+    let tiles = Tiles::new(hub.clone(), nix.iter().map(|(s, a)| ((*s).to_owned(), *a)));
     let grants = Arc::new(grants);
     let signals = Arc::new(FakeSignals::default());
     tiles.attach(grants.clone(), signals.clone());
@@ -484,6 +490,24 @@ async fn nix_approves_without_the_store() {
     // A change in the store does not touch it.
     r.tiles.store_changed(KEY, None).await;
     assert_eq!(r.part().await["tiles"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn nix_denies_without_the_store() {
+    let r = rig_nix(FakeGrants::default(), &[(KEY, false)]);
+    let a = r.tiles.register(":1.1", APP, "sync", &toggle()).await;
+    assert_eq!(a, Ok(Approval::Denied));
+    assert_eq!(*r.grants.lookups.lock().unwrap(), 0);
+    let part = r.part().await;
+    assert_eq!(part["tiles"], json!([]));
+    assert_eq!(part["requests"], json!([]));
+    // Nothing to answer, and the store saying yes does not change it.
+    let err = r.tiles.approve(KEY, true).await.unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+    let mut yes = HashMap::new();
+    yes.insert(APP.to_owned(), vec!["yes".to_owned()]);
+    r.tiles.store_changed(KEY, Some(&yes)).await;
+    assert_eq!(r.part().await["tiles"], json!([]));
 }
 
 #[tokio::test]
@@ -897,7 +921,7 @@ mod bus {
             return;
         };
         let hub = Arc::new(StateHub::new());
-        let tiles = Tiles::new(hub.clone(), ["org.example.App/sync".to_owned()]);
+        let tiles = Tiles::new(hub.clone(), [("org.example.App/sync".to_owned(), true)]);
         tokio::spawn(tiles.clone().run());
         // Every caller is a host process here, in no unit.
         let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
