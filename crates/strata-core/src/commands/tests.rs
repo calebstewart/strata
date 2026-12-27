@@ -1241,9 +1241,10 @@ async fn update_view_replaces_keys_and_items_whole() {
     let before = r.part().await;
     for bad in [
         dict(&[("filter", s("app"))]),
-        dict(&[("title", s("Changed")), ("busy", s("x"))]),
+        // the good key sorts before the bad one, so a partial apply shows
+        dict(&[("busy", Val::Bool(true)), ("title", Val::Bool(true))]),
         dict(&[
-            ("title", s("Changed")),
+            ("empty", s("Changed")),
             (
                 "items",
                 Val::Dicts(vec![it("ok", "Ok"), dict(&[("id", s("no"))])]),
@@ -1255,6 +1256,9 @@ async fn update_view_replaces_keys_and_items_whole() {
             "{bad:?}"
         );
     }
+    // A refused update publishes nothing, so a no-op update that succeeds
+    // marks the part dirty and shows what the refused ones left behind.
+    upd(dict(&[("filter", s("strata"))])).unwrap();
     assert_eq!(
         r.part().await,
         before,
@@ -1794,6 +1798,16 @@ mod bus {
         assert_eq!(
             error_name(err),
             "art.calebstew.Strata.Commands1.Error.Expired"
+        );
+        // An oversized view is refused and leaves the pick unspent.
+        let mut huge = view();
+        huge.insert("pad", Value::from("x".repeat(VIEW_MESSAGE_MAX + 1)));
+        let err = call(&app, "OpenView", &(token.as_str(), huge))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error_name(err),
+            "art.calebstew.Strata.Commands1.Error.InvalidView"
         );
         let reply = call(&app, "OpenView", &(token.as_str(), view()))
             .await
