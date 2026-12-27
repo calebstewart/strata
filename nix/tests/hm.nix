@@ -113,6 +113,59 @@ let
     .config.home-files;
   noEscapeFiles =
     (hm.extendModules { modules = [ { programs.strata.spaces.escape = false; } ]; }).config.home-files;
+  # The media space and two of the user's own, on the same code path as
+  # comms and research: each with its bind, rule and units, and in Esc's
+  # table unless it opts out. Spotify is unfree, so it gets a stand-in
+  # command; the rest of its defaults stay.
+  spacesHm = hm.extendModules {
+    modules = [
+      {
+        programs.strata.spaces = {
+          media.enable = true;
+          media.apps.spotify.command = "/bin/true";
+          custom.notes = {
+            key = "B";
+            classes = [ "obsidian" ];
+            apps.obsidian = "/bin/true";
+          };
+          custom.quiet = {
+            key = "G";
+            classes = [ "quiet-app" ];
+            escape = false;
+            startOnToggle = true;
+            apps.quiet = {
+              command = "/bin/true";
+              autostart = false;
+            };
+          };
+        };
+      }
+    ];
+  };
+  spacesFiles = spacesHm.config.home-files;
+  spotifyApp = spacesHm.config.programs.strata.spaces.media.apps.spotify;
+  spotifyDefaults =
+    spotifyApp.appId == "spotify"
+    && !spotifyApp.autostart
+    &&
+      spotifyApp.environment == {
+        NIXOS_OZONE_WL = "1";
+      };
+  # Spaces that cannot be: a reserved or built-in name, an app id or a
+  # class (in another case) already in comms. A disabled space shares freely.
+  spaceRefused = module: !(evaluatesWith { programs.strata.spaces = module; });
+  spacesRefused =
+    spaceRefused { custom.strata-hidden.key = "B"; }
+    && spaceRefused { custom.comms.key = "B"; }
+    && spaceRefused { custom."Notes".key = "B"; }
+    && spaceRefused { custom.notes.apps.signal = "/bin/true"; }
+    && spaceRefused { custom.notes.classes = [ "Signal" ]; };
+  disabledSpaceShares = evaluatesWith {
+    programs.strata.spaces.custom.notes = {
+      enable = false;
+      classes = [ "signal" ];
+    };
+  };
   # A second home with settings away from their defaults: a suspend command
   # with everything a string literal must escape (both quotes, a backslash,
   # a `$` and a newline), which must reach ShellConfig.qml as exactly this
@@ -734,7 +787,7 @@ let
         ''hl.bind("ALT + F", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+F>>focus-mode")) local d = (hl.dsp.exec_cmd("${focusCommand}")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
         ''["workspace"] = "special:comms silent"''
         ''["workspace"] = "special:research silent"''
-        ''["class"] = "^strata-research$"''
+        ''["class"] = "(?i)^(strata-research)$"''
         ''["class"] = "(?i)^(signal|vesktop|equibop|legcord|discord)$"''
         # The design viewer tiles and never takes focus as it maps.
         ''["class"] = "^strata-design$"''
@@ -785,7 +838,7 @@ let
         "bindin=, Super_L, global, strata:overlay"
         "bind=ALT, F, exec, ${focusCommand}"
         "windowrule=workspace special:comms silent, match:class (?i)^(signal|vesktop|equibop|legcord|discord)$"
-        "windowrule=workspace special:research silent, match:class ^strata-research$"
+        "windowrule=workspace special:research silent, match:class (?i)^(strata-research)$"
         # The design viewer tiles and never takes focus as it maps.
         "windowrule=tile on, match:class ^strata-design$"
         "windowrule=no_initial_focus on, match:class ^strata-design$"
@@ -1534,6 +1587,77 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   entry=${hm.config.home.path}/share/applications/strata-research.desktop
   grep -qx "Exec=$start" "$entry" && grep -qx 'NoDisplay=true' "$entry" \
     || { echo "strata-research.desktop does not start the research unit:"; cat "$entry"; exit 1; }
+
+  # The media space is off by default: no rule, bind or unit.
+  ! grep -qE 'special:media|media"\)' "$hypr" \
+    || { echo "media is rendered while off"; exit 1; }
+  test ! -e "$units/app-strata-spotify.service" || { echo "Spotify has a unit while media is off"; exit 1; }
+  # On, media and the custom spaces each get theirs, in both formats.
+  shypr=${spacesFiles}/.config/hypr/${hyprFile}
+  sunits=${spacesFiles}/.config/systemd/user
+  for want in ${
+    pkgs.lib.escapeShellArgs (
+      if isLua then
+        [
+          ''hl.bind("ALT + S", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+S>>media")) local d = (function()''
+          ''hl.dispatch(hl.dsp.workspace.toggle_special("media"))''
+          ''["workspace"] = "special:media silent"''
+          ''["class"] = "(?i)^(spotify)$"''
+          ''hl.bind("ALT + B", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+B>>space-notes")) local d = (hl.dsp.workspace.toggle_special("notes"))''
+          ''["workspace"] = "special:notes silent"''
+          ''["class"] = "(?i)^(obsidian)$"''
+          ''hl.bind("ALT + G", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+G>>space-quiet")) local d = (function()''
+          ''["workspace"] = "special:quiet silent"''
+          ''["special:media"] = "media"''
+          ''["special:notes"] = "notes"''
+        ]
+      else
+        [
+          "bind=ALT, S, exec, /nix/store/"
+          "bind=ALT, S, togglespecialworkspace, media"
+          "windowrule=workspace special:media silent, match:class (?i)^(spotify)$"
+          "bind=ALT, B, togglespecialworkspace, notes"
+          "windowrule=workspace special:notes silent, match:class (?i)^(obsidian)$"
+          "bind=ALT, G, exec, /nix/store/"
+          "bind=ALT, G, togglespecialworkspace, quiet"
+          "windowrule=workspace special:quiet silent, match:class (?i)^(quiet-app)$"
+        ]
+    )
+  }; do
+    grep -qF -- "$want" "$shypr" || { echo "the media and custom spaces lack: $want"; exit 1; }
+  done
+  ! grep -qF '["special:quiet"]' "$shypr" || { echo "a space with escape = false is in Esc's table"; exit 1; }
+  # Spotify starts on the first key press, not at login, natively on Wayland;
+  # notes' app at login (the first unlock); quiet's only on its key.
+  for unit in app-strata-spotify app-strata-obsidian app-strata-quiet; do
+    test -e "$sunits/$unit.service" || { echo "missing $unit.service"; ls "$sunits"; exit 1; }
+  done
+  test -e "$sunits/strata-unlocked.target.wants/app-strata-obsidian.service" \
+    || { echo "a custom space's app does not start at the first unlock"; exit 1; }
+  for unit in app-strata-spotify app-strata-quiet; do
+    test ! -e "$sunits/strata-unlocked.target.wants/$unit.service" \
+      || { echo "$unit starts at login with autostart off"; exit 1; }
+  done
+  grep -qxF 'Environment="NIXOS_OZONE_WL=1"' "$sunits/app-strata-spotify.service" \
+    || { echo "Spotify's unit does not ask for Wayland:"; cat "$sunits/app-strata-spotify.service"; exit 1; }
+  grep -qxF 'Description=strata media: spotify' "$sunits/app-strata-spotify.service" \
+    || { echo "Spotify's unit is misnamed"; exit 1; }
+  mstart=$(grep -o '/nix/store/[^" ]*-strata-media-start' "$shypr" | head -1)
+  grep -qxF "exec ${pkgs.systemd}/bin/systemctl --user start app-strata-spotify.service" "$mstart" \
+    || { echo "the media key does not start Spotify's unit:"; cat "$mstart"; exit 1; }
+  ${
+    if spotifyDefaults then
+      ""
+    else
+      ''echo "media's Spotify lost its defaults with its command set"; exit 1''
+  }
+  ${
+    if spacesRefused then
+      ""
+    else
+      ''echo "a bad custom space, or one sharing an app or class, evaluates"; exit 1''
+  }
+  ${if disabledSpaceShares then "" else ''echo "a disabled space may not share a class"; exit 1''}
   # Mod+Return's terminal gets a scope named for the terminal, as strata-core's do.
   terminal=$(grep -o '/nix/store/[^" ]*-strata-terminal' "$hypr" | head -1)
   grep -qF -- "--unit=app-strata-Alacritty-\"\$suffix\" --" "$terminal" \
