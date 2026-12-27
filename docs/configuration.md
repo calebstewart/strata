@@ -709,6 +709,41 @@ programs.strata.firmware.enable = true;
 
 Without fwupd, or with its daemon not answering, strata-core says so once in its log and announces nothing.
 
+## NixOS updates
+
+strata doesn't check for NixOS updates itself. [nixos-update-manager](https://calebstew.art/nixos-update-manager/) does: a home-manager daemon, a project of its own, that checks, builds and applies your flake's updates, and shows as one tile in the [overlay](#overlay). strata neither installs it nor depends on it, and has no options for it. See [NixOS updates](../site/features/updates.md) for how it looks.
+
+It needs standalone home-manager and a git checkout of your configuration that declares `nixosConfigurations.<host>` and `homeConfigurations."<user>@<host>"`. Its [installation page](https://calebstew.art/nixos-update-manager/installation/) has the flake input. With it added:
+
+```nix
+# the home-manager configuration, beside strata.homeModules.default
+imports = [ nixos-update-manager.homeModules.default ];
+
+services.nixos-update-manager = {
+  enable = true;
+  flakePath = "/home/alice/nixos";   # the checkout it updates
+  frontend = "strata";               # the overlay tile, not a tray icon
+};
+
+# Place the tile and approve it without asking: the default list, with
+# the tile second. A list replaces the default, so keep the rest.
+programs.strata.overlay.tiles = [
+  "network"
+  "external:art.calebstew.NixOSUpdateManager/updates"
+  "bluetooth"
+  "keep-awake"
+  "timers"
+  "spend"
+  "power-mode"
+  "charge-limit"
+  "night-light"
+  "location"
+  "external"
+];
+```
+
+Name the tile. Without that, the overlay asks once whether to allow it, and then `external`, at the end of the default list, shows it. But the shade shows at most 8 tiles, so on a laptop with every device the tiles before it fill the shade and the tile never shows. An apply asks for your password through polkit, which strata's [polkit agent](#polkit) answers. For a prompt that names the system being activated, import its NixOS module too (`nixos-update-manager.nixosModules.default`, with `services.nixos-update-manager.enable = true`). Don't also turn on `system.autoUpgrade`: both would switch the system.
+
 ## Removable drives
 
 Options under `programs.strata.drives`; see [Removable drives](usage.md#removable-drives). strata-core follows udisks and sends a notification when a drive is plugged in. Nothing is mounted until you ask.
