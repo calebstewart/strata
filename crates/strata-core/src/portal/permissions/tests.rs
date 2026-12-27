@@ -884,6 +884,48 @@ async fn an_entry_dropped_from_nix_is_deleted_if_unchanged() {
     }
 }
 
+/// An ordinary restart: the store already holds what Nix says, so nothing is
+/// written, but the ledger must keep the entry strata wrote at an earlier
+/// start. Otherwise dropping it from Nix later would never delete it.
+#[tokio::test]
+async fn the_ledger_survives_a_restart_that_writes_nothing() {
+    let entry = grant("devices", "camera", "com.example.App", &["no"]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nix-permissions.json");
+    crate::portal::inhibit::recover::save(
+        &path,
+        &Ledger {
+            written: vec![entry.clone()],
+        },
+    )
+    .unwrap();
+    let stored = || {
+        let mut seed = seeded();
+        seed.get_mut("devices")
+            .unwrap()
+            .get_mut("camera")
+            .unwrap()
+            .insert("com.example.App".into(), vec!["no".into()]);
+        seed
+    };
+    // Start 2: still in Nix, the store already matches.
+    let Some(f) = fixture_seeded(stored(), vec![entry.clone()], Some(path.clone())).await else {
+        return;
+    };
+    assert!(becomes(&f, "devices", "camera", "com.example.App", &["no"]).await);
+    // Give the start-up sync time to have saved, then check it kept the entry.
+    assert!(ledger_becomes(&path, std::slice::from_ref(&entry)).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ledger_of(&path), std::slice::from_ref(&entry));
+    drop(f);
+    // Start 3: dropped from Nix, so the entry is deleted from the store.
+    let Some(f) = fixture_seeded(stored(), Vec::new(), Some(path.clone())).await else {
+        return;
+    };
+    assert!(ledger_becomes(&path, &[]).await);
+    assert!(!f.tables.lock().unwrap()["devices"]["camera"].contains_key("com.example.App"));
+}
+
 #[tokio::test]
 async fn nix_grants_are_listed_fixed_and_refused() {
     let Some(f) = fixture_with(
