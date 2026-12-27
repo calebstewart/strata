@@ -17,8 +17,8 @@
 // `tiles` part (`external`). One is named `external:<app-id>/<tile-id>` in
 // either list, and `external` stands for every approved one not named, in
 // name order: sliders in the slider row (at most `sliderLimit`), the rest
-// among the tiles. A tile not approved shows as a request row under the
-// tiles (at most two), never as a tile. An external tile whose app left is
+// among the tiles. A tile not approved is asked about on the Access
+// card (strata-core), never shown as a tile. An external tile whose app left is
 // dimmed, as "--", until strata-core drops it.
 //
 // The sliders take drag and wheel, the round buttons toggle, and a tile's
@@ -1792,37 +1792,6 @@ Column {
                     if (live && t.kind === "toggle" && !t.waiting)
                         block.externalAction(t, "toggle");
                 }
-            }
-        }
-    }
-
-    // External tiles waiting for the user's answer (#367), two at a time:
-    // the rest wait their turn.
-    Column {
-        id: requestRows
-
-        readonly property var rows: (block.external?.requests ?? []).slice(0, 2)
-
-        visible: rows.length > 0
-        width: block.width
-        spacing: Theme.spaceXs
-
-        Repeater {
-            model: requestRows.rows
-
-            TileRequest {
-                required property var modelData
-
-                objectName: "tileRequest"
-                width: requestRows.width
-                request: modelData
-                appName: block.appLabel(modelData.app)
-                iconImage: block.themedIcon(modelData.icon ?? "")
-                host: block.host
-                onAnswered: allow => block.daemon?.call("tiles.approve", {
-                        key: modelData.key,
-                        allow: allow
-                    })
             }
         }
     }

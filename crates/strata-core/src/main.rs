@@ -897,7 +897,7 @@ async fn run(config: Config) -> Result<(), String> {
     let tray = tray::Tray::new(hub.clone(), Arc::new(tray::icon::Disk));
     tray::rpc::register(&mut registry, tray.clone());
     // External overlay tiles (#367).
-    let external_tiles = tiles::Tiles::new(hub.clone(), nix_tiles);
+    let external_tiles = tiles::Tiles::new(hub.clone(), portal_dialogs.clone(), nix_tiles);
     tiles::rpc::register(&mut registry, external_tiles.clone());
     // Commands apps add to the palette (#523).
     let app_commands =
@@ -1394,7 +1394,9 @@ async fn start_tiles(tiles: Arc<tiles::Tiles>) {
         }
     };
     let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
-    if let Some(connection) = tiles::dbus::start(builder, tiles, caller_of).await {
+    let app_name: extapp::AppName =
+        Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
+    if let Some(connection) = tiles::dbus::start(builder, tiles, caller_of, app_name).await {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(connection);
@@ -1414,7 +1416,7 @@ async fn start_commands(commands: Arc<commands::Commands>) {
         }
     };
     let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
-    let app_name: commands::dbus::AppName =
+    let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = commands::dbus::start(builder, commands, caller_of, app_name).await {
         // The connection holds the name: keep it.

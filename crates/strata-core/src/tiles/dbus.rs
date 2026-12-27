@@ -15,7 +15,7 @@ use super::{
     ActionValue, Approval, BoxFuture, Refused, ServerStatus, Signals, Tiles, INTERFACE,
     MESSAGE_MAX, NAME, PATH, TABLE, VERSION,
 };
-use crate::extapp::{self, vals, CallerOf, ClaimError};
+use crate::extapp::{self, vals, AppName, CallerOf, ClaimError};
 use crate::portal::permissions::dbus::PermissionStoreProxy;
 
 /// A refused call, as the app sees it.
@@ -56,6 +56,7 @@ fn too_big(map: &HashMap<String, OwnedValue>) -> Result<(), TileError> {
 pub struct Service {
     tiles: Arc<Tiles>,
     caller_of: CallerOf,
+    app_name: AppName,
 }
 
 #[zbus::interface(name = "art.calebstew.Strata.Tiles1")]
@@ -85,9 +86,16 @@ impl Service {
                 return Err(TileError::UnknownApp(m));
             }
         }
+        let name = {
+            let app_name = self.app_name.clone();
+            let id = app_id.clone();
+            tokio::task::spawn_blocking(move || app_name(&id))
+                .await
+                .unwrap_or_else(|_| app_id.clone())
+        };
         let approval = self
             .tiles
-            .register(&sender, &app_id, &tile_id, &vals(&tile))
+            .register(&sender, &app_id, &name, &tile_id, &vals(&tile))
             .await
             .inspect_err(|r| {
                 tracing::warn!("tiles: refused {app_id}/{tile_id} from {sender}: {r:?}")
@@ -196,10 +204,12 @@ pub async fn start(
     builder: zbus::connection::Builder<'_>,
     tiles: Arc<Tiles>,
     caller_of: CallerOf,
+    app_name: AppName,
 ) -> Option<Connection> {
     let service = Service {
         tiles: tiles.clone(),
         caller_of,
+        app_name,
     };
     let connection = match builder.serve_at(PATH, service).map(|b| b.build()) {
         Ok(fut) => fut.await,
