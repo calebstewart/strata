@@ -16,7 +16,50 @@ struct InvokeParams {
     key: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChooseParams {
+    view: String,
+    item: String,
+    #[serde(default)]
+    action: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackParams {
+    view: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct NoParams {}
+
 pub fn register(registry: &mut Registry, commands: Arc<Commands>) {
+    let c = commands.clone();
+    registry.register("commands.choose", move |p: ChooseParams| {
+        let c = c.clone();
+        async move {
+            let opens = c.choose(&p.view, &p.item, &p.action).await?;
+            Ok::<Value, RpcError>(json!({ "opens": opens }))
+        }
+    });
+    let c = commands.clone();
+    registry.register("commands.back", move |p: BackParams| {
+        let c = c.clone();
+        async move {
+            c.back(&p.view).await?;
+            Ok::<Value, RpcError>(json!({}))
+        }
+    });
+    let c = commands.clone();
+    registry.register("commands.dismiss", move |_: NoParams| {
+        let c = c.clone();
+        async move {
+            c.dismiss().await;
+            Ok::<Value, RpcError>(json!({}))
+        }
+    });
     registry.register("commands.invoke", move |p: InvokeParams| {
         let c = commands.clone();
         async move {

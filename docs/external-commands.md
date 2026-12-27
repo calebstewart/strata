@@ -1,6 +1,6 @@
 # External commands
 
-An app or a user service can add commands to strata's palette over D-Bus (#523). The app sends the commands it offers, and hears back which one the user picked. Commands only count once the user allows the app, on a card strata shows. The palette lists an approved app's commands (#524); this page is the contract the app writes against.
+An app or a user service can add commands to strata's palette over D-Bus (#523). The app sends the commands it offers, and hears back which one the user picked. A command can open a view of the app's own rows in the palette (#526, [Views](#views)). Commands only count once the user allows the app, on a card strata shows. The palette lists an approved app's commands (#524); this page is the contract the app writes against.
 
 ## The service
 
@@ -21,16 +21,35 @@ A Flatpak needs `--talk-name=art.calebstew.Strata.Commands` in its `finish-args`
     <arg name="commands" type="aa{sv}" direction="in"/>   <!-- the whole set; [] removes it -->
     <arg name="approval" type="s"      direction="out"/>  <!-- approved | pending | denied -->
   </method>
+  <method name="OpenView">
+    <arg name="token"   type="s"     direction="in"/>   <!-- from Invoked or Chosen -->
+    <arg name="view"    type="a{sv}" direction="in"/>
+    <arg name="view_id" type="s"     direction="out"/>
+  </method>
+  <method name="UpdateView">
+    <arg name="view_id" type="s"     direction="in"/>
+    <arg name="changes" type="a{sv}" direction="in"/>   <!-- the keys it names replace -->
+  </method>
+  <method name="CloseView">
+    <arg name="view_id" type="s"     direction="in"/>  <!-- and the views above it -->
+  </method>
   <signal name="Approval"> <!-- to the app's connection only -->
     <arg name="approval" type="s"/>
   </signal>
   <signal name="Invoked">  <!-- to the app's connection only -->
     <arg name="command_id" type="s"/><arg name="token" type="s"/>
   </signal>
+  <signal name="Chosen">   <!-- to the app's connection only -->
+    <arg name="view_id" type="s"/><arg name="item_id" type="s"/>
+    <arg name="action" type="s"/><arg name="token" type="s"/>
+  </signal>
+  <signal name="Dismissed"> <!-- to the app's connection only -->
+    <arg name="view_id" type="s"/><arg name="reason" type="s"/>
+  </signal>
 </interface>
 ```
 
-The app calls strata, and strata answers with signals sent to the app's connection only. strata never calls the app. Any peer on the bus can send the app a signal, so check that a signal's sender is the owner of `art.calebstew.Strata.Commands` (`GetNameOwner`, again after it changes). `strata command` does this. Errors are `art.calebstew.Strata.Commands1.Error.` followed by `UnknownApp` (the app id is not the caller's), `InvalidCommand` (a bad id, label, key or size), `TooMany`, `InUse` (another live connection holds that app id, or this connection already has commands as another app id) or `NotApproved` (for app views, to come).
+The app calls strata, and strata answers with signals sent to the app's connection only. strata never calls the app. Any peer on the bus can send the app a signal, so check that a signal's sender is the owner of `art.calebstew.Strata.Commands` (`GetNameOwner`, again after it changes). `strata command` does this. Errors are `art.calebstew.Strata.Commands1.Error.` followed by `UnknownApp` (the app id is not the caller's), `InvalidCommand` (a bad id, label, key or size), `TooMany` (also a fifth open view), `InUse` (another live connection holds that app id, or this connection already has commands as another app id), `NotApproved` (`OpenView` from an app with no approved commands), `InvalidView` (a bad view or item key, a message over 32 KiB, a `filter` other than `strata`), `NoSuchView` (not a view of this connection's) or `Expired` (a token that is unknown, used, older than 3 s, from another connection, or a child token whose view is no longer on top).
 
 ## Compatibility
 
@@ -64,7 +83,7 @@ In the palette's Permissions mode, Tab denies an allowed app, and its commands l
 | `glyph-path` | s | a line icon: SVG path data on a 24-unit grid | 1 KiB, path commands and numbers only |
 | `icon` | s | a theme icon name | 64, `[A-Za-z0-9_.-]` |
 | `enabled` | b | `false`: dimmed, and no input; default `true` | |
-| `opens` | b | reserved for app views: the command opens a view of the app's; accepted and published | |
+| `opens` | b | the command opens a view of the app's: `Invoked` carries a token for `OpenView` | |
 
 Text is plain: control characters are dropped, line breaks become spaces, and longer text is cut with "…". Unknown keys are ignored. A known key with the wrong type fails the call, and nothing in it is applied. `[]` removes all of the app's commands.
 
@@ -82,7 +101,56 @@ An approved app's commands are rows of the palette's search, ranked with every o
 
 ## Invoked
 
-When the user picks an enabled command of an approved app, strata sends that app `Invoked(command_id, token)`. The token is `""` until app views give one. The app does the work. strata doesn't wait for it.
+When the user picks an enabled command of an approved app, strata sends that app `Invoked(command_id, token)`. The token is `""` for a command that doesn't `opens`. For one that does, it is the token for `OpenView` ([Views](#views)). The app does the work. strata doesn't wait for it.
+
+## Views
+
+A command (or an item of a view) that `opens` shows the app's own rows in the palette: a list the app fills, searched and drawn by strata.
+
+### The session
+
+1. The user picks a command that `opens`. strata sends `Invoked(command_id, token)` and the palette waits, with the app's name and the command's label.
+2. The app calls `OpenView(token, view)` and gets a view id. The token is single use, good for 3 seconds, and only for the connection it was sent to. Another connection's attempt is refused with `Expired` and does not spend it, and neither does a view strata refuses as invalid: the app can send a fixed one within the 3 seconds. A new pick replaces the token that was out.
+3. The user picks an item. strata sends `Chosen(view_id, item_id, action, token)`. For an item that `opens`, the token is for the next view, pushed on the stack (at most 4 deep; a fifth `OpenView` is refused with `TooMany`). For any other item the token is `""` and the pick ends the session: the palette closes and the views are gone. `action` is `""` for Enter; item actions come later.
+4. `UpdateView(view_id, changes)` replaces the keys it names and keeps the others; `items` is replaced whole. Nothing is applied if any key is wrong. `CloseView(view_id)` removes the view and those above it, without a `Dismissed`.
+5. `Dismissed(view_id, reason)` says strata ended a view: `back` (Esc, the top view only), `closed` (the palette closed: every view, top first; or the pick of a command replaced them) or `expired` (the user revoked the app).
+
+A view whose app has left stays, dimmed, until the palette leaves it; its signals go nowhere.
+
+### The view's keys
+
+`OpenView` and `UpdateView` take a dictionary:
+
+| Key | Type | Shown as | Limit |
+|---|---|---|---|
+| `title` | s | the view's name beside the app's | 40 characters |
+| `placeholder` | s | the search box's hint | 64 |
+| `items` | aa{sv} | the rows | at most 200 |
+| `empty` | s | shown when there are no items | 64 |
+| `busy` | b | a spinner | |
+| `filter` | s | `strata`, the only value now: strata ranks the items by what is typed; fixed when the view opens | |
+
+The message is at most 32 KiB. Unknown keys are ignored; a known key of the wrong type fails the call.
+
+### The item's keys
+
+| Key | Type | Shown as | Limit |
+|---|---|---|---|
+| `id` | s | the item's name for `Chosen`; required, unique in the view | `[A-Za-z0-9_.:-]`, 1 to 64 |
+| `label` | s | the row's text; required | 64 characters |
+| `meta` | s | small text beside it | 32 |
+| `tag` | s | a badge | 10 |
+| `keywords` | s | words the search matches; not shown | 128 |
+| `section` | s | the heading the row is under | 32 |
+| `glyph`, `glyph-path`, `icon` | s | as for commands; `power` is not drawn | |
+| `current` | b | marks the row that is in effect | |
+| `enabled` | b | `false`: dimmed, and no input; default `true` | |
+| `opens` | b | choosing it gives a token for another view | |
+| `confirm` | b | the palette asks for a second Enter | |
+
+### The trust rules
+
+strata draws the app bar from the verified app id, not from anything in the view. An app can open a view only for the user's own pick. All text is plain. There is no `power` glyph, no red confirm and no text prompts.
 
 ## Lifecycle
 
@@ -100,7 +168,17 @@ while read -r kind id token; do
 done
 ```
 
-Events: `approval approved|pending|denied`, `invoked <id>`, and `invoked <id> <token>` when there is a token. `--opens <id>` marks a command as opening a view. A line on stdin replaces the whole set: `commands [{"id":"run","label":"Back up now"}]`, a JSON array of objects with string and boolean values. A set strata refuses is reported on stderr, and the old one stays.
+Events: `approval approved|pending|denied`, `invoked <id>`, and `invoked <id> <token>` when there is a token, `view <id>` (a view was opened), `chosen <view> <item> <action|-> [<token>]` (`-` is Enter; the token is for the view the item opens) and `dismissed <view> <reason>`. `--opens <id>` marks a command as opening a view. A line on stdin replaces the whole set: `commands [{"id":"run","label":"Back up now"}]`, a JSON array of objects with string and boolean values. A set strata refuses is reported on stderr, and the old one stays. Three more stdin lines serve views: `open <token> <json>`, `update <view> <json>` and `close <view>`, the JSON an object of strings and booleans (and `items`, an array of such objects). Errors go to stderr.
+
+A script answers `invoked pick <token>` on stdout with `open <token> <json>` on stdin, and gets `chosen` lines back:
+
+```
+invoked pick 5b0c0f6e2a7d41c3a8d1e9f04b6a7c21
+open 5b0c0f6e2a7d41c3a8d1e9f04b6a7c21 {"title":"Roll back to…","items":[{"id":"gen-42","label":"Generation 42"}]}
+view v0123456789abcdef
+chosen v0123456789abcdef gen-42 -
+```
+
 
 ## From Python
 

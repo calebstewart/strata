@@ -132,8 +132,10 @@ enum Command {
     Tile(TileArgs),
     /// Offer palette commands from a script (docs/external-commands.md): owns
     /// the bus name APP, sets the commands, prints one line per event
-    /// (`approval approved`, `invoked <id>`) and takes `commands <json>` on
-    /// stdin to replace them, until stopped.
+    /// (`approval approved`, `invoked <id>`, `view <id>`, `chosen <view>
+    /// <item> <action>`, `dismissed <view> <reason>`) and takes
+    /// `commands <json>` on stdin to replace them, and `open <token> <json>`,
+    /// `update <view> <json>` and `close <view>` for views, until stopped.
     Command(CommandArgs),
     /// Print the state the UI draws (and follow it with --watch).
     State {
@@ -725,7 +727,7 @@ struct CommandArgs {
     /// A command, `<id>=<label>` (id: a-z, 0-9 and -); repeatable.
     #[arg(long = "command", value_name = "ID=LABEL")]
     commands: Vec<String>,
-    /// A command that opens a view of the app's (reserved for app views);
+    /// A command that opens a view of the app's (`invoked <id> <token>`);
     /// repeatable.
     #[arg(long = "opens", value_name = "ID")]
     opens: Vec<String>,

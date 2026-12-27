@@ -37,6 +37,21 @@
 //! [`PER_APP_MAX`] commands, there are [`TOTAL_MAX`] of approved and denied
 //! apps in all, and at most [`PENDING_APPS_MAX`] apps wait for an answer.
 //! The part is published at most once per [`TICK`].
+//!
+//! **Views.** A command that `opens` shows a view of the app's. The user's
+//! pick of it (or of an item that `opens`) makes the one token out: single
+//! use, good for [`TOKEN_TTL`], bound to the app's connection. The app
+//! answers `Invoked` (or `Chosen`) with `OpenView(token, view)`; a view's
+//! title, placeholder, empty text, `busy`, and its items ([`ITEMS_MAX`])
+//! are plain text, cut to their limits. Views stack at most [`VIEWS_MAX`]
+//! deep, one app's in practice, and are in the part's `views` (bottom
+//! first) with `waiting` while a token is out. `UpdateView` replaces the
+//! keys it names, `CloseView` pops a view and those above it. The palette's
+//! pick of an item is `commands.choose` (`Chosen` to the app), Esc is
+//! `commands.back` (`Dismissed` "back"), and leaving the palette is
+//! `commands.dismiss` ("closed", top first). `Dismissed` "expired" is sent
+//! when the user revokes the app. A view whose app left stays, `gone`, until
+//! the palette leaves it.
 
 pub mod dbus;
 pub mod rpc;
@@ -44,12 +59,14 @@ pub mod rpc;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
 use crate::extapp::{
     clip, plain_id, valid_icon, valid_path, want_bool, want_str, Approval, BoxFuture, Grants,
@@ -86,8 +103,30 @@ pub const FORBIDDEN_GLYPHS: [&str; 1] = ["power"];
 
 /// How often the part is published.
 pub const TICK: Duration = Duration::from_millis(100);
-/// `Invoked`'s token until app views (#526) give one.
+/// `Invoked`'s token for a pick that opens nothing.
 pub const NO_TOKEN: &str = "";
+/// How long a token from the user's pick stays good.
+pub const TOKEN_TTL: Duration = Duration::from_secs(3);
+/// Views open at once (the stack's depth).
+pub const VIEWS_MAX: usize = 4;
+/// The serialised `view` of an `OpenView`, or `changes` of an `UpdateView`.
+pub const VIEW_MESSAGE_MAX: usize = 32 * 1024;
+pub const VIEW_TITLE_MAX: usize = 40;
+pub const VIEW_PLACEHOLDER_MAX: usize = 64;
+pub const VIEW_EMPTY_MAX: usize = 64;
+pub const ITEMS_MAX: usize = 200;
+pub const ITEM_ID_MAX: usize = 64;
+pub const ITEM_LABEL_MAX: usize = 64;
+pub const ITEM_META_MAX: usize = 32;
+pub const ITEM_TAG_MAX: usize = 10;
+pub const ITEM_KEYWORDS_MAX: usize = 128;
+pub const ITEM_SECTION_MAX: usize = 32;
+/// The only `filter` for now; `app` comes with `Query` (#528).
+pub const FILTER_STRATA: &str = "strata";
+/// `Dismissed`'s reasons.
+pub const BACK: &str = "back";
+pub const CLOSED: &str = "closed";
+pub const EXPIRED: &str = "expired";
 pub const CARD_TITLE: &str = "Add commands to the palette?";
 pub const CARD_SUBTITLE: &str = "They show in the palette while the app runs.";
 
@@ -102,8 +141,75 @@ pub struct Command {
     pub glyph_path: String,
     pub icon: String,
     pub enabled: bool,
-    /// Opens a view of the app's (app views, #526).
+    /// Opens a view of the app's.
     pub opens: bool,
+}
+
+/// One row of an app's view, cleaned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub label: String,
+    pub meta: String,
+    pub tag: String,
+    pub keywords: String,
+    pub section: String,
+    pub glyph: String,
+    pub glyph_path: String,
+    pub icon: String,
+    pub current: bool,
+    pub enabled: bool,
+    pub opens: bool,
+    pub confirm: bool,
+}
+
+/// What an app sets on a view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewProps {
+    pub title: String,
+    pub placeholder: String,
+    pub empty: String,
+    pub busy: bool,
+    pub filter: String,
+    pub items: Vec<Item>,
+}
+
+impl Default for ViewProps {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            placeholder: String::new(),
+            empty: String::new(),
+            busy: false,
+            filter: FILTER_STRATA.to_owned(),
+            items: Vec::new(),
+        }
+    }
+}
+
+struct View {
+    id: String,
+    /// The connection that opened it.
+    owner: String,
+    /// The verified app id, from the token.
+    app: String,
+    app_name: String,
+    props: ViewProps,
+    /// Its owner left the bus.
+    gone: bool,
+}
+
+/// The one token out: the user's last pick of something that `opens`.
+struct Token {
+    value: String,
+    owner: String,
+    app: String,
+    app_name: String,
+    /// The command's or item's label, for the part's `waiting`.
+    label: String,
+    /// The view whose item was picked; `None` for a command (a root view).
+    parent: Option<String>,
+    at: Instant,
 }
 
 /// Why a call was refused, each its own D-Bus error ([`dbus`]).
@@ -112,6 +218,10 @@ pub enum Refused {
     InvalidCommand(String),
     TooMany(String),
     InUse(String),
+    InvalidView(String),
+    NoSuchView(String),
+    Expired(String),
+    NotApproved(String),
 }
 
 /// What strata-core sends apps: unicast signals, in [`dbus`].
@@ -119,6 +229,33 @@ pub trait Signals: Send + Sync {
     fn approval<'a>(&'a self, owner: &'a str, approval: Approval) -> BoxFuture<'a, ()>;
     fn invoked<'a>(&'a self, owner: &'a str, command: &'a str, token: &'a str)
         -> BoxFuture<'a, ()>;
+    fn chosen<'a>(
+        &'a self,
+        owner: &'a str,
+        view: &'a str,
+        item: &'a str,
+        action: &'a str,
+        token: &'a str,
+    ) -> BoxFuture<'a, ()>;
+    fn dismissed<'a>(&'a self, owner: &'a str, view: &'a str, reason: &'a str)
+        -> BoxFuture<'a, ()>;
+}
+
+/// `g` when it is a glyph name an app may use, else "".
+fn clean_glyph(g: &str) -> String {
+    if plain_id(g, GLYPH_MAX) && !FORBIDDEN_GLYPHS.contains(&g) {
+        g.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// An item id: `[A-Za-z0-9_.:-]`, 1 to [`ITEM_ID_MAX`].
+pub fn valid_item_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= ITEM_ID_MAX
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
 /// Unknown keys are ignored; a known key of the wrong type fails.
@@ -148,14 +285,7 @@ pub fn parse(raw: &BTreeMap<String, Val>) -> Result<Command, Invalid> {
             "label" => c.label = clip(want_str(k, v).map_err(at)?, LABEL_MAX),
             "keywords" => c.keywords = clip(want_str(k, v).map_err(at)?, KEYWORDS_MAX),
             "hint" => c.hint = clip(want_str(k, v).map_err(at)?, HINT_MAX),
-            "glyph" => {
-                let g = want_str(k, v).map_err(at)?;
-                c.glyph = if plain_id(g, GLYPH_MAX) && !FORBIDDEN_GLYPHS.contains(&g) {
-                    g.to_owned()
-                } else {
-                    String::new()
-                };
-            }
+            "glyph" => c.glyph = clean_glyph(want_str(k, v).map_err(at)?),
             "glyph-path" => {
                 let p = want_str(k, v).map_err(at)?;
                 if !valid_path(p) {
@@ -182,6 +312,127 @@ pub fn parse(raw: &BTreeMap<String, Val>) -> Result<Command, Invalid> {
         return Err(at(Invalid("label is missing".into())));
     }
     Ok(c)
+}
+
+/// One item of a view. Unknown keys are ignored.
+fn item(raw: &BTreeMap<String, Val>) -> Result<Item, Invalid> {
+    let id = match raw.get("id") {
+        Some(Val::Str(s)) if valid_item_id(s) => s.clone(),
+        _ => {
+            return Err(Invalid(format!(
+                "each item needs an id of A-Z, a-z, 0-9, _, ., : and -, at most {ITEM_ID_MAX}"
+            )))
+        }
+    };
+    let at = |Invalid(m): Invalid| Invalid(format!("item {id}: {m}"));
+    let mut i = Item {
+        id: id.clone(),
+        label: String::new(),
+        meta: String::new(),
+        tag: String::new(),
+        keywords: String::new(),
+        section: String::new(),
+        glyph: String::new(),
+        glyph_path: String::new(),
+        icon: String::new(),
+        current: false,
+        enabled: true,
+        opens: false,
+        confirm: false,
+    };
+    for (k, v) in raw {
+        match k.as_str() {
+            "label" => i.label = clip(want_str(k, v).map_err(at)?, ITEM_LABEL_MAX),
+            "meta" => i.meta = clip(want_str(k, v).map_err(at)?, ITEM_META_MAX),
+            "tag" => i.tag = clip(want_str(k, v).map_err(at)?, ITEM_TAG_MAX),
+            "keywords" => i.keywords = clip(want_str(k, v).map_err(at)?, ITEM_KEYWORDS_MAX),
+            "section" => i.section = clip(want_str(k, v).map_err(at)?, ITEM_SECTION_MAX),
+            "glyph" => i.glyph = clean_glyph(want_str(k, v).map_err(at)?),
+            "glyph-path" => {
+                let p = want_str(k, v).map_err(at)?;
+                if !valid_path(p) {
+                    return Err(at(Invalid(format!(
+                        "glyph-path must be SVG path data of at most {PATH_MAX} bytes"
+                    ))));
+                }
+                i.glyph_path = p.trim().to_owned();
+            }
+            "icon" => {
+                let ic = want_str(k, v).map_err(at)?;
+                i.icon = if valid_icon(ic) {
+                    ic.to_owned()
+                } else {
+                    String::new()
+                };
+            }
+            "current" => i.current = want_bool(k, v).map_err(at)?,
+            "enabled" => i.enabled = want_bool(k, v).map_err(at)?,
+            "opens" => i.opens = want_bool(k, v).map_err(at)?,
+            "confirm" => i.confirm = want_bool(k, v).map_err(at)?,
+            _ => {}
+        }
+    }
+    if i.label.is_empty() {
+        return Err(at(Invalid("label is missing".into())));
+    }
+    Ok(i)
+}
+
+impl ViewProps {
+    /// Sets the keys of `changes`; nothing is applied on any error. Unknown
+    /// keys are ignored, a known key of the wrong type fails. `opening` is
+    /// the `OpenView` call, the only one that may set `filter`.
+    pub fn apply(&mut self, changes: &BTreeMap<String, Val>, opening: bool) -> Result<(), Invalid> {
+        let mut next = self.clone();
+        for (k, v) in changes {
+            match k.as_str() {
+                "title" => next.title = clip(want_str(k, v)?, VIEW_TITLE_MAX),
+                "placeholder" => next.placeholder = clip(want_str(k, v)?, VIEW_PLACEHOLDER_MAX),
+                "empty" => next.empty = clip(want_str(k, v)?, VIEW_EMPTY_MAX),
+                "busy" => next.busy = want_bool(k, v)?,
+                "filter" => {
+                    let f = want_str(k, v)?;
+                    if f == "app" {
+                        return Err(Invalid("filter app is not supported yet".into()));
+                    }
+                    if f != FILTER_STRATA {
+                        return Err(Invalid(format!("filter must be {FILTER_STRATA}")));
+                    }
+                    if !opening && f != self.filter {
+                        return Err(Invalid("filter is fixed when the view opens".into()));
+                    }
+                    next.filter = f.to_owned();
+                }
+                "items" => {
+                    let Val::Dicts(rows) = v else {
+                        return Err(Invalid("items must be an array of dictionaries".into()));
+                    };
+                    if rows.len() > ITEMS_MAX {
+                        return Err(Invalid(format!("at most {ITEMS_MAX} items")));
+                    }
+                    let mut items: Vec<Item> = Vec::with_capacity(rows.len());
+                    for r in rows {
+                        let i = item(r)?;
+                        if items.iter().any(|o| o.id == i.id) {
+                            return Err(Invalid(format!("item id {} is there twice", i.id)));
+                        }
+                        items.push(i);
+                    }
+                    next.items = items;
+                }
+                _ => {}
+            }
+        }
+        *self = next;
+        Ok(())
+    }
+}
+
+/// `bytes` random bytes from the kernel, as lowercase hex.
+fn random_hex(bytes: usize) -> std::io::Result<String> {
+    let mut buf = vec![0u8; bytes];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A whole set; nothing is applied on any error.
@@ -258,6 +509,9 @@ struct Inner {
     apps: BTreeMap<String, App>,
     dirty: bool,
     status: ServerStatus,
+    /// Bottom first.
+    views: Vec<View>,
+    token: Option<Token>,
 }
 
 pub struct Commands {
@@ -285,6 +539,8 @@ impl Commands {
                 apps: BTreeMap::new(),
                 dirty: true,
                 status: ServerStatus::Starting,
+                views: Vec::new(),
+                token: None,
             }),
             grants: OnceLock::new(),
             signals: OnceLock::new(),
@@ -529,7 +785,8 @@ impl Commands {
     }
 
     /// The connection `owner` left the bus: its commands go at the next
-    /// tick, and its card with them.
+    /// tick, and its card with them. Its views stay, `gone`, until the
+    /// palette leaves them.
     pub fn owner_gone(&self, owner: &str) {
         let mut inner = self.lock();
         let gone: Vec<String> = inner
@@ -543,7 +800,18 @@ impl Commands {
                 a.drop_card();
             }
         }
-        if !gone.is_empty() {
+        let mut changed = !gone.is_empty();
+        for v in inner.views.iter_mut().filter(|v| v.owner == owner) {
+            if !v.gone {
+                v.gone = true;
+                changed = true;
+            }
+        }
+        if inner.token.as_ref().is_some_and(|t| t.owner == owner) {
+            inner.token = None;
+            changed = true;
+        }
+        if changed {
             inner.dirty = true;
             tracing::info!("commands: {owner} left");
         }
@@ -572,6 +840,7 @@ impl Commands {
             a.approval = now;
             a.asks = true;
             let owner = a.owner.clone();
+            let revoked = now != Approval::Approved;
             if now != Approval::Pending {
                 a.drop_card();
                 // Pending sets are not counted, so the total is applied
@@ -596,10 +865,25 @@ impl Commands {
             } else if a.card.is_none() {
                 self.ask(&mut inner, id);
             }
+            // No longer approved: its views end, and a pick of its is void.
+            let mut ended = Vec::new();
+            if revoked {
+                if let Some(at) = inner.views.iter().position(|v| v.app == id) {
+                    ended = inner.views.split_off(at);
+                    ended.reverse();
+                    ended.retain(|v| !v.gone);
+                }
+                if inner.token.as_ref().is_some_and(|t| t.app == id) {
+                    inner.token = None;
+                }
+            }
             inner.dirty = true;
-            (owner, now)
+            (owner, now, ended)
         };
         if let Some(s) = self.signals.get() {
+            for v in &note.2 {
+                s.dismissed(&v.owner, &v.id, EXPIRED).await;
+            }
             s.approval(&note.0, note.1).await;
         }
     }
@@ -608,8 +892,11 @@ impl Commands {
     pub async fn invoke(&self, key: &str) -> Result<bool, RpcError> {
         let not_found = || RpcError::new(codes::NOT_FOUND, format!("no command {key}"));
         let (app, id) = key.rsplit_once('/').ok_or_else(not_found)?;
-        let (owner, opens) = {
-            let inner = self.lock();
+        // Before the lock: a command that opens gets a token.
+        let value = random_hex(16)
+            .map_err(|e| RpcError::internal(format!("no randomness for a token: {e}")))?;
+        let (owner, opens, token) = {
+            let mut inner = self.lock();
             let a = inner.apps.get(app).ok_or_else(not_found)?;
             let c = a
                 .commands
@@ -622,17 +909,286 @@ impl Commands {
                     format!("{key} takes no input now"),
                 ));
             }
-            (a.owner.clone(), c.opens)
+            let (owner, opens) = (a.owner.clone(), c.opens);
+            let token = if opens {
+                let token = Token {
+                    value: value.clone(),
+                    owner: owner.clone(),
+                    app: app.to_owned(),
+                    app_name: a.name.clone(),
+                    label: c.label.clone(),
+                    parent: None,
+                    at: Instant::now(),
+                };
+                inner.token = Some(token);
+                inner.dirty = true;
+                value
+            } else {
+                NO_TOKEN.to_owned()
+            };
+            (owner, opens, token)
         };
         if let Some(s) = self.signals.get() {
-            s.invoked(&owner, id, NO_TOKEN).await;
+            s.invoked(&owner, id, &token).await;
         }
         Ok(opens)
     }
 
-    /// Publishes if anything changed. Called every [`TICK`].
+    /// Opens a view for the user's pick `token`, as `owner`; returns its id.
+    pub async fn open_view(
+        &self,
+        owner: &str,
+        token: &str,
+        raw: &BTreeMap<String, Val>,
+    ) -> Result<String, Refused> {
+        // Parsed first: a bad view does not spend the token.
+        let mut props = ViewProps::default();
+        props
+            .apply(raw, true)
+            .map_err(|Invalid(m)| Refused::InvalidView(m))?;
+        let id = random_hex(8)
+            .map(|h| format!("v{h}"))
+            .map_err(|e| Refused::InvalidView(format!("no randomness for a view id: {e}")))?;
+        let replaced = {
+            let mut inner = self.lock();
+            let bad =
+                || Refused::Expired("the token is not good: it is unknown, used or late".into());
+            let Some(t) = inner.token.as_ref() else {
+                return Err(bad());
+            };
+            if t.value != token || t.owner != owner {
+                return Err(bad());
+            }
+            if Instant::now() - t.at >= TOKEN_TTL {
+                inner.token = None;
+                inner.dirty = true;
+                return Err(bad());
+            }
+            // Good: spent, whatever comes of the view.
+            let Some(t) = inner.token.take() else {
+                return Err(bad());
+            };
+            inner.dirty = true;
+            let approved = inner
+                .apps
+                .get(&t.app)
+                .is_some_and(|a| a.owner == owner && a.approval == Approval::Approved);
+            if !approved {
+                return Err(Refused::NotApproved(format!(
+                    "{} has no approved commands",
+                    t.app
+                )));
+            }
+            let mut replaced = Vec::new();
+            if let Some(parent) = &t.parent {
+                if !inner
+                    .views
+                    .last()
+                    .is_some_and(|v| v.id == *parent && !v.gone)
+                {
+                    return Err(Refused::Expired(
+                        "the token is not good: its view is not open".into(),
+                    ));
+                }
+                if inner.views.len() >= VIEWS_MAX {
+                    return Err(Refused::TooMany(format!(
+                        "at most {VIEWS_MAX} views are open at once"
+                    )));
+                }
+            } else {
+                // The palette left them, or a new command's view replaces them.
+                replaced = std::mem::take(&mut inner.views);
+                replaced.reverse();
+                replaced.retain(|v| !v.gone);
+            }
+            inner.views.push(View {
+                id: id.clone(),
+                owner: owner.to_owned(),
+                app: t.app,
+                app_name: t.app_name,
+                props,
+                gone: false,
+            });
+            replaced
+        };
+        if let Some(s) = self.signals.get() {
+            for v in &replaced {
+                s.dismissed(&v.owner, &v.id, CLOSED).await;
+            }
+        }
+        Ok(id)
+    }
+
+    /// Sets keys of `view_id`, a view of `owner`'s.
+    pub fn update_view(
+        &self,
+        owner: &str,
+        view_id: &str,
+        raw: &BTreeMap<String, Val>,
+    ) -> Result<(), Refused> {
+        let mut inner = self.lock();
+        let v = inner
+            .views
+            .iter_mut()
+            .find(|v| v.id == view_id && v.owner == owner && !v.gone)
+            .ok_or_else(|| Refused::NoSuchView(format!("no view {view_id}")))?;
+        v.props
+            .apply(raw, false)
+            .map_err(|Invalid(m)| Refused::InvalidView(m))?;
+        inner.dirty = true;
+        Ok(())
+    }
+
+    /// Closes `view_id`, a view of `owner`'s, and those above it. The app
+    /// closed it itself, so it is not told.
+    pub fn close_view(&self, owner: &str, view_id: &str) -> Result<(), Refused> {
+        let mut inner = self.lock();
+        let at = inner
+            .views
+            .iter()
+            .position(|v| v.id == view_id && v.owner == owner)
+            .ok_or_else(|| Refused::NoSuchView(format!("no view {view_id}")))?;
+        let removed = inner.views.split_off(at);
+        if inner
+            .token
+            .as_ref()
+            .and_then(|t| t.parent.as_ref())
+            .is_some_and(|p| removed.iter().any(|v| v.id == *p))
+        {
+            inner.token = None;
+        }
+        inner.dirty = true;
+        Ok(())
+    }
+
+    /// The user chose `item` of the open view `view`; returns whether it
+    /// opens a view.
+    pub async fn choose(&self, view: &str, item: &str, action: &str) -> Result<bool, RpcError> {
+        let value = random_hex(16)
+            .map_err(|e| RpcError::internal(format!("no randomness for a token: {e}")))?;
+        let (owner, opens, token) =
+            {
+                let mut inner = self.lock();
+                let top = inner.views.last().map(|v| v.id.clone());
+                let v =
+                    inner.views.iter().find(|v| v.id == view).ok_or_else(|| {
+                        RpcError::new(codes::NOT_FOUND, format!("no view {view}"))
+                    })?;
+                if top.as_deref() != Some(view) {
+                    return Err(RpcError::new(
+                        codes::INVALID_PARAMS,
+                        format!("{view} is not the open view"),
+                    ));
+                }
+                if v.gone {
+                    return Err(RpcError::new(
+                        codes::INVALID_PARAMS,
+                        format!("{} closed", v.app_name),
+                    ));
+                }
+                let i =
+                    v.props.items.iter().find(|i| i.id == item).ok_or_else(|| {
+                        RpcError::new(codes::NOT_FOUND, format!("no item {item}"))
+                    })?;
+                if !i.enabled {
+                    return Err(RpcError::new(
+                        codes::INVALID_PARAMS,
+                        format!("{item} takes no input now"),
+                    ));
+                }
+                // Item actions come with #529: until then, Enter only.
+                if !action.is_empty() {
+                    return Err(RpcError::new(
+                        codes::INVALID_PARAMS,
+                        format!("{item} has no action {action}"),
+                    ));
+                }
+                let (owner, opens) = (v.owner.clone(), i.opens);
+                let token = if opens {
+                    let token = Token {
+                        value: value.clone(),
+                        owner: owner.clone(),
+                        app: v.app.clone(),
+                        app_name: v.app_name.clone(),
+                        label: i.label.clone(),
+                        parent: Some(view.to_owned()),
+                        at: Instant::now(),
+                    };
+                    inner.token = Some(token);
+                    value
+                } else {
+                    // The pick ends the session: `Chosen` tells the app.
+                    inner.views.clear();
+                    inner.token = None;
+                    String::new()
+                };
+                inner.dirty = true;
+                (owner, opens, token)
+            };
+        if let Some(s) = self.signals.get() {
+            s.chosen(&owner, view, item, "", &token).await;
+        }
+        Ok(opens)
+    }
+
+    /// The user went back from the open view `view` (Esc).
+    pub async fn back(&self, view: &str) -> Result<(), RpcError> {
+        let popped = {
+            let mut inner = self.lock();
+            if !inner.views.iter().any(|v| v.id == view) {
+                return Err(RpcError::new(codes::NOT_FOUND, format!("no view {view}")));
+            }
+            if inner.views.last().is_none_or(|v| v.id != view) {
+                return Err(RpcError::new(
+                    codes::INVALID_PARAMS,
+                    format!("{view} is not the open view"),
+                ));
+            }
+            let v = inner.views.pop();
+            inner.token = None;
+            inner.dirty = true;
+            v.filter(|v| !v.gone)
+        };
+        if let (Some(v), Some(s)) = (popped, self.signals.get()) {
+            s.dismissed(&v.owner, &v.id, BACK).await;
+        }
+        Ok(())
+    }
+
+    /// The palette closed: every view ends, top first.
+    pub async fn dismiss(&self) {
+        let ended = {
+            let mut inner = self.lock();
+            let mut ended = std::mem::take(&mut inner.views);
+            if !ended.is_empty() || inner.token.is_some() {
+                inner.dirty = true;
+            }
+            inner.token = None;
+            ended.reverse();
+            ended
+        };
+        if let Some(s) = self.signals.get() {
+            for v in ended.iter().filter(|v| !v.gone) {
+                s.dismissed(&v.owner, &v.id, CLOSED).await;
+            }
+        }
+    }
+
+    /// Ends a token that ran out, and publishes if anything changed. Called
+    /// every [`TICK`].
     pub async fn tick(&self) {
-        let dirty = std::mem::take(&mut self.lock().dirty);
+        let dirty = {
+            let mut inner = self.lock();
+            if inner
+                .token
+                .as_ref()
+                .is_some_and(|t| Instant::now() - t.at >= TOKEN_TTL)
+            {
+                inner.token = None;
+                inner.dirty = true;
+            }
+            std::mem::take(&mut inner.dirty)
+        };
         if dirty {
             self.publish();
         }
@@ -674,9 +1230,16 @@ impl Commands {
                 })
             })
             .collect();
+        let views: Vec<Value> = inner.views.iter().map(view_json).collect();
+        let waiting = inner.token.as_ref().map_or(
+            Value::Null,
+            |t| json!({"app": t.app, "appName": t.app_name, "label": t.label}),
+        );
         json!({
             "server": inner.status.as_str(),
             "commands": commands,
+            "views": views,
+            "waiting": waiting,
         })
     }
 
@@ -684,4 +1247,41 @@ impl Commands {
         let part = self.part();
         self.hub.set(PART, part);
     }
+}
+
+fn view_json(v: &View) -> Value {
+    let items: Vec<Value> = v
+        .props
+        .items
+        .iter()
+        .map(|i| {
+            json!({
+                "id": i.id,
+                "label": i.label,
+                "meta": i.meta,
+                "tag": i.tag,
+                "keywords": i.keywords,
+                "section": i.section,
+                "glyph": i.glyph,
+                "glyphPath": i.glyph_path,
+                "icon": i.icon,
+                "current": i.current,
+                "enabled": i.enabled,
+                "opens": i.opens,
+                "confirm": i.confirm,
+            })
+        })
+        .collect();
+    json!({
+        "id": v.id,
+        "app": v.app,
+        "appName": v.app_name,
+        "title": v.props.title,
+        "placeholder": v.props.placeholder,
+        "empty": v.props.empty,
+        "busy": v.props.busy,
+        "filter": v.props.filter,
+        "gone": v.gone,
+        "items": items,
+    })
 }
