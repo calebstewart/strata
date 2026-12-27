@@ -178,6 +178,60 @@ struct View {
     since: u64,
 }
 
+/// What the card says for the command line inside a message.
+const COMMAND_REFERENCE: &str = "the command below";
+
+/// `message` with each verbatim `command_line` in it replaced by a
+/// reference to the command box. A caller can name the command in the
+/// message for agents that show only the message (polkitd expands
+/// `$(command_line)`); here the box shows it, and collapses while the
+/// screen is shared, which the message would not.
+///
+/// Only a copy that stands alone is replaced: one with the message's start
+/// or end, a space, a quote, a bracket or punctuation on each side. A short
+/// command (`id`) inside a word or a path (`/home/david`) stays as it is.
+fn message_without(message: &str, command_line: &str) -> String {
+    if command_line.trim().is_empty() {
+        return message.to_owned();
+    }
+    let mut out = String::with_capacity(message.len());
+    let mut last = 0;
+    for (start, _) in message.match_indices(command_line) {
+        // Overlaps a copy already replaced.
+        if start < last {
+            continue;
+        }
+        let end = start + command_line.len();
+        if before_is_boundary(&message[..start]) && after_is_boundary(&message[end..]) {
+            out.push_str(&message[last..start]);
+            out.push_str(COMMAND_REFERENCE);
+            last = end;
+        }
+    }
+    out.push_str(&message[last..]);
+    out
+}
+
+/// A character that ends a word, a path or a command on either side.
+fn separates(c: char) -> bool {
+    c.is_whitespace() || "'\"`‘’“”()[]{}<>,;:!?".contains(c)
+}
+
+fn before_is_boundary(before: &str) -> bool {
+    before.chars().next_back().is_none_or(separates)
+}
+
+/// As [`before_is_boundary`], and a full stop that ends a sentence
+/// (`… id.`), but not one inside a name (`id.sh`).
+fn after_is_boundary(after: &str) -> bool {
+    let mut chars = after.chars();
+    match chars.next() {
+        None => true,
+        Some('.') => chars.next().is_none_or(char::is_whitespace),
+        Some(c) => separates(c),
+    }
+}
+
 /// What the shell sends a request.
 enum Event {
     Respond(Secret),
@@ -386,7 +440,7 @@ impl Agent {
         View {
             id,
             action_id: request.action_id.clone(),
-            message: request.message.clone(),
+            message: message_without(&request.message, &command_line),
             icon_name: request.icon_name.clone(),
             program,
             pid,
