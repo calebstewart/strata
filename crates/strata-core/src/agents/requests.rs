@@ -1078,6 +1078,14 @@ impl AgentService {
                     follow_ups,
                 )?;
                 answer.plan_append = Some(approval.append);
+                // Its session leaves plan next: the Auto toast keeps quiet
+                // about that (`attention::modes`).
+                if let Some(agent) = inner.agents.get_mut(&request.agent) {
+                    agent.plan_approved = true;
+                }
+                // A design it asked to show is settled with the plan: its
+                // request does not outlive the round.
+                self.drop_design_request_locked(&mut inner, &request.agent, "approved");
                 notes = approval.notes.map(|ids| (request.agent.clone(), ids));
                 approves = approval
                     .design

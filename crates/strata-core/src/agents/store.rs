@@ -37,6 +37,8 @@ fn agent(row: &Row) -> rusqlite::Result<Option<Agent>> {
         title: row.get(15)?,
         model: row.get(16)?,
         start_mode: permission_mode.clone(),
+        plan_approved: false,
+        approved_mode: None,
         permission_mode,
         intake: row.get(18)?,
         remote: row.get(23)?,

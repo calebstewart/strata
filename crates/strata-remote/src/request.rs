@@ -14,7 +14,7 @@ pub struct Request {
     pub agent: String,
     pub agent_name: String,
     pub tool_use_id: String,
-    /// `permission` or `question`.
+    /// `permission`, `question`, `plan` or `design`.
     pub kind: String,
     pub tool: String,
     pub input: Value,

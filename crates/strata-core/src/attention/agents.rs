@@ -411,6 +411,7 @@ mod tests {
             model: None,
             permission_mode: None,
             start_mode: None,
+            approved_mode: None,
             intake: false,
             limit: None,
             resume_at: None,

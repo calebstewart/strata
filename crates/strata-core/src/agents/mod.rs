@@ -199,6 +199,11 @@ pub struct AgentInfo {
     /// and Bypass toast only, not sent to clients.
     #[serde(skip)]
     pub start_mode: Option<String>,
+    /// The mode an approved plan moved it into, while it is still in it
+    /// (`Agent::approved_mode`): for the Auto toast only, not sent to
+    /// clients.
+    #[serde(skip)]
+    pub approved_mode: Option<String>,
     /// A project's intake conversation ([`intake`]): it runs in the
     /// project's main checkout with read-only tools, and has no worktree.
     /// Left out of the inbox and the overlay's agent list.
@@ -1327,6 +1332,7 @@ impl AgentService {
             .filter(|_| agent.hosted),
             permission_mode: agent.permission_mode.clone().filter(|_| agent.hosted),
             start_mode: agent.start_mode.clone().filter(|_| agent.hosted),
+            approved_mode: agent.approved_mode.clone().filter(|_| agent.hosted),
             intake: agent.intake.is_some(),
             limit: agent.limit.as_ref().map(|l| LimitInfo {
                 kind: l.kind.clone(),
