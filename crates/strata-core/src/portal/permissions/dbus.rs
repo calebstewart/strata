@@ -101,6 +101,8 @@ impl Store {
                 return;
             }
         };
+        // After subscribing, so what strata writes now is seen as it lands.
+        permissions.sync_nix().await;
         while let Some(signal) = stream.next().await {
             match signal.args() {
                 Ok(a) => {
@@ -109,6 +111,8 @@ impl Store {
                         let apps = a.permissions().keys().map(String::as_str);
                         permissions.resaved(a.table(), a.id(), apps).await;
                     }
+                    let now = (!a.deleted()).then(|| a.permissions());
+                    permissions.nix_changed(a.table(), a.id(), now).await;
                 }
                 Err(err) => tracing::debug!("permissions: unreadable Changed ({err})"),
             }
@@ -131,6 +135,20 @@ impl super::Store for Store {
         Box::pin(async move {
             self.proxy
                 .set_permission(table, false, id, app, &[value])
+                .await
+        })
+    }
+
+    fn create<'a>(
+        &'a self,
+        table: &'a str,
+        id: &'a str,
+        app: &'a str,
+        value: &'a str,
+    ) -> BoxFuture<'a, zbus::Result<()>> {
+        Box::pin(async move {
+            self.proxy
+                .set_permission(table, true, id, app, &[value])
                 .await
         })
     }

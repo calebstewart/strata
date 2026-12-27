@@ -82,11 +82,14 @@ TestCase {
         const sync = grant("strata-tiles", "org.syncthing.Syncthing/sync", "org.syncthing.Syncthing", ["yes"], { label: "Sync" });
         const fan = grant("strata-tiles", "org.example.Fan/speed", "org.example.Fan", ["no"]);
         const nix = grant("strata-tiles", "org.example.Nix/a", "org.example.Nix", ["yes"], { settable: false, nix: true, label: "Nixed" });
-        const list = Permissions.entries([sync, fan, nix], { "org.syncthing.Syncthing": "Syncthing" }, {});
-        compare(list.map(e => e.label), ["org.example.Fan · Overlay tile “speed”", "org.example.Nix · Overlay tile “Nixed”", "Syncthing · Overlay tile “Sync”"]);
-        compare(list.map(e => e.kind), ["denied", "allowed", "allowed"]);
-        compare(list.map(e => e.hint), ["", "set in Nix", ""]);
-        verify(list[2].extra.includes("overlay tile"));
+        const off = grant("strata-tiles", "org.example.Off/a", "org.example.Off", ["no"], { settable: false, nix: true });
+        const list = Permissions.entries([sync, fan, nix, off], { "org.syncthing.Syncthing": "Syncthing" }, {});
+        compare(list.map(e => e.label), ["org.example.Fan · Overlay tile “speed”", "org.example.Nix · Overlay tile “Nixed”", "org.example.Off · Overlay tile “a”", "Syncthing · Overlay tile “Sync”"]);
+        compare(list.map(e => e.kind), ["denied", "allowed", "denied", "allowed"]);
+        compare(list.map(e => e.hint), ["", "set in Nix", "set in Nix", ""]);
+        verify(list[3].extra.includes("overlay tile"));
+        compare(Permissions.next(off), null);
+        compare(Permissions.footer(off), "↑↓ choose  -  Esc back");
         compare(Permissions.next(sync), "no");
         compare(Permissions.next(fan), null);
         compare(Permissions.next(nix), null);
@@ -94,6 +97,22 @@ TestCase {
         compare(Permissions.footer(nix), "↑↓ choose  -  Esc back");
         compare(Permissions.note(sync, "no", {}), "Denied. The tile leaves the overlay.");
         compare(Permissions.note(sync, "remove", {}), "Forgotten. The tile asks again when its app next offers it.");
+    }
+
+    // Set in Nix (#521): a portal's grant is fixed, and a `no` is denied.
+    function test_nix_portal_grants() {
+        const no = grant("devices", "camera", "com.example.App", ["no"], { settable: false, nix: true });
+        const yes = grant("devices", "camera", "com.example.App", ["yes"], { settable: false, nix: true });
+        const notes = grant("notifications", "notification", "com.example.App", ["yes"], { settable: false, nix: true });
+        for (const g of [no, yes, notes]) {
+            const e = Permissions.entries([g], names, {})[0];
+            compare(e.kind, g.values[0] === "no" ? "denied" : "allowed");
+            compare(e.hint, "set in Nix");
+        }
+        compare(Permissions.next(no), null);
+        compare(Permissions.next(yes), null);
+        compare(Permissions.footer(no), "↑↓ choose  -  Esc back");
+        compare(Permissions.footer(yes), "↑↓ choose  -  Esc back");
     }
 
     // A share made with "don't ask again" (#340): what it shares when the

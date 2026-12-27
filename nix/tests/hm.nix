@@ -500,6 +500,42 @@ let
     && failedMessages { } == [ ]
     # palette.hideActions is no old colour slot: it trips nothing.
     && failedMessages { programs.strata.palette.hideActions = [ "x" ]; } == [ ];
+  # Explicit grants (#521): every kind set, and what is refused.
+  permissionsFiles =
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata.permissions = {
+            tiles."org.example.App/sync" = true;
+            tiles."org.syncthing.Syncthing/sync" = false;
+            camera."com.example.App" = false;
+            microphone."com.example.App" = true;
+            speakers."com.example.App" = true;
+            screenshot."com.example.App" = true;
+            background."com.example.App" = false;
+            wallpaper."com.example.App" = true;
+            notifications."org.signal.Signal" = true;
+            gamemode."com.example.Game" = true;
+            realtime."com.example.Game" = false;
+          };
+        }
+      ];
+    }).config.home-files;
+  permissionsRefused = map evaluatesWith [
+    { programs.strata.permissions.camera."not an id" = true; }
+    { programs.strata.permissions.camera."" = true; }
+    { programs.strata.permissions.tiles."org.example.App" = true; }
+    { programs.strata.permissions.tiles."org.example.App/Bad_Tile" = true; }
+    { programs.strata.permissions.location."org.gnome.Maps" = true; }
+    { programs.strata.permissions.camera."com.example.App" = "yes"; }
+  ];
+  permissionsMessages = failedMessages { programs.strata.permissions.camera."not an id" = true; };
+  permissionsPoint =
+    !(pkgs.lib.any (x: x) permissionsRefused)
+    && evaluatesWith { programs.strata.permissions.camera."com.example.App" = true; }
+    && pkgs.lib.any (
+      m: pkgs.lib.hasInfix "programs.strata.permissions" m && pkgs.lib.hasInfix ''camera."not an id"'' m
+    ) permissionsMessages;
   # The weather widget turned on, with a location and units (#406); and on
   # without a location, which warns.
   weatherFiles =
@@ -1090,6 +1126,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .weather == {"enable": false, "units": "metric"}
     and .calendar == {"lock": "off"}
     and .tiles == {"approved": []}
+    and .permissions == []
   ' "$core" >/dev/null || { echo "unexpected strata-core config:"; cat "$core"; exit 1; }
   # The cursor reaches Hyprland's own environment, in either format.
   grep -q 'XCURSOR_THEME.*Adwaita' ${files}/.config/hypr/${hyprFile} \
@@ -1387,6 +1424,29 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   altCore=$(grep -o -- '--config /nix/store/[^ ]*' ${altFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
   ${pkgs.lib.getExe pkgs.jq} -e '.tiles == {"approved": ["org.syncthing.Syncthing/sync"]}' "$altCore" >/dev/null \
     || { echo "a tile named in Nix is not approved in strata-core's config:"; cat "$altCore"; exit 1; }
+  # Explicit grants reach strata-core's config as {table, id, app, values},
+  # and not as approved tiles (#521).
+  permCore=$(grep -o -- '--config /nix/store/[^ ]*' ${permissionsFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '.tiles == {"approved": []} and .permissions == [
+    {"table":"background","id":"background","app":"com.example.App","values":["no"]},
+    {"table":"devices","id":"camera","app":"com.example.App","values":["no"]},
+    {"table":"gamemode","id":"gamemode","app":"com.example.Game","values":["yes"]},
+    {"table":"devices","id":"microphone","app":"com.example.App","values":["yes"]},
+    {"table":"notifications","id":"notification","app":"org.signal.Signal","values":["yes"]},
+    {"table":"realtime","id":"realtime","app":"com.example.Game","values":["no"]},
+    {"table":"screenshot","id":"screenshot","app":"com.example.App","values":["yes"]},
+    {"table":"devices","id":"speakers","app":"com.example.App","values":["yes"]},
+    {"table":"strata-tiles","id":"org.example.App/sync","app":"org.example.App","values":["yes"]},
+    {"table":"strata-tiles","id":"org.syncthing.Syncthing/sync","app":"org.syncthing.Syncthing","values":["no"]},
+    {"table":"wallpaper","id":"wallpaper","app":"com.example.App","values":["yes"]}
+  ]' "$permCore" >/dev/null \
+    || { echo "programs.strata.permissions is not in strata-core's config as set:"; cat "$permCore"; exit 1; }
+  ${
+    if permissionsPoint then
+      ""
+    else
+      ''echo "programs.strata.permissions accepts a bad key, kind or type, or names the wrong offender"; exit 1''
+  }
   # What a design's Approve asks for, only where set (#386), beside the
   # viewer.
   ${pkgs.lib.getExe pkgs.jq} -e '.design.approve == {"pullRequest": false, "message": "Ship it."} and (.design.viewer | length == 1)' "$altCore" >/dev/null \

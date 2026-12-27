@@ -21,6 +21,61 @@ let
   # (crates/strata-core/src/tiles).
   externalTile = lib.types.strMatching "external:[A-Za-z0-9_.-]{1,255}/[a-z0-9-]{1,32}";
 
+  # programs.strata.permissions (#521): the kinds, each an attrset of app
+  # id (a tile's `<app-id>/<tile-id>`) to bool. services.nix maps a kind to
+  # its permission-store table, and checks the keys.
+  permissionKinds = {
+    tiles = {
+      what = "External overlay tiles (`<app-id>/<tile-id>`)";
+      example = {
+        "org.syncthing.Syncthing/sync" = true;
+        "org.example.Fan/speed" = false;
+      };
+      effect = ''
+        `true` approves the tile without it being placed, so it never asks,
+        and `false` denies it, even when {option}`overlay.tiles` or
+        {option}`overlay.sliders` names it. Held in memory, never written to
+        the permission store.
+      '';
+    };
+    camera = {
+      what = "Camera access (the `devices` table, `camera`)";
+      example."com.example.App" = false;
+    };
+    microphone = {
+      what = "Microphone access (the `devices` table, `microphone`)";
+      example."com.example.App" = true;
+    };
+    speakers = {
+      what = "Speaker access (the `devices` table, `speakers`)";
+      example."com.example.App" = true;
+    };
+    screenshot = {
+      what = "Taking screenshots (the `screenshot` table)";
+      example."com.example.App" = true;
+    };
+    background = {
+      what = "Running in the background (the `background` table)";
+      example."com.example.App" = false;
+    };
+    wallpaper = {
+      what = "Setting the wallpaper (the `wallpaper` table)";
+      example."com.example.App" = true;
+    };
+    notifications = {
+      what = "Sending notifications (the `notifications` table)";
+      example."org.signal.Signal" = true;
+    };
+    gamemode = {
+      what = "Using GameMode (the `gamemode` table)";
+      example."com.example.Game" = true;
+    };
+    realtime = {
+      what = "Realtime scheduling (the `realtime` table)";
+      example."com.example.Game" = false;
+    };
+  };
+
   # One of the UI's two font faces: a fontconfig family name and the package
   # that provides it, installed with the home configuration.
   fontOption =
@@ -577,7 +632,8 @@ in
         Apps can ask for tiles of their own over D-Bus
         (`art.calebstew.Strata.Tiles`). `external:<app-id>/<tile-id>`
         (`external:org.syncthing.Syncthing/sync`) puts that tile here and
-        approves it, so it never asks. `external` stands for every other
+        approves it, so it never asks (`permissions.tiles."<key>" = false`
+        denies it all the same). `external` stands for every other
         approved external tile, in name order; without it, only the ones
         named show. A named tile whose app is not running drops out like a
         missing device. A slider tile goes in {option}`overlay.sliders`
@@ -614,8 +670,9 @@ in
         input device, and brightness with no backlight. An
         empty list leaves out the row. Each name once. External slider
         tiles are named as in {option}`overlay.tiles`
-        (`external:<app-id>/<tile-id>`, which also approves it, and
-        `external` for any other approved one).
+        (`external:<app-id>/<tile-id>`, which also approves it unless
+        `permissions.tiles."<key>"` is `false`, and `external` for any
+        other approved one).
       '';
     };
 
@@ -672,6 +729,28 @@ in
         was {option}`palette`.
       '';
     };
+
+    permissions = lib.mapAttrs (
+      kind: o:
+      lib.mkOption {
+        type = lib.types.attrsOf lib.types.bool;
+        default = { };
+        inherit (o) example;
+        description = ''
+          ${o.what}, set explicitly (#521). The key is an app id (A-Z, a-z,
+          0-9, `_`, `.` and `-`, at most 255 characters), or
+          `<app-id>/<tile-id>` for a tile; the empty id is refused.
+
+          ${o.effect or ''
+            `true` allows and `false` denies. strata-core writes it to the
+            permission store when it starts, writes it back if it is changed
+            there, and deletes it when it is dropped here (unless it was
+            changed since). The palette's Permissions mode lists it as set in
+            Nix.
+          ''
+          }'';
+      }
+    ) permissionKinds;
 
     fonts = {
       sans = fontOption {

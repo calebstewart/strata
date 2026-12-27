@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -99,8 +100,14 @@ impl Fake {
     ) -> zbus::fdo::Result<()> {
         let apps = {
             let mut tables = self.0.lock().unwrap();
+            if create {
+                tables
+                    .entry(table.to_owned())
+                    .or_default()
+                    .entry(id.to_owned())
+                    .or_default();
+            }
             let Some(entry) = tables.get_mut(table).and_then(|t| t.get_mut(id)) else {
-                assert!(!create, "strata creates nothing");
                 return Err(zbus::fdo::Error::Failed("No entry".into()));
             };
             entry.insert(app.to_owned(), permissions);
@@ -185,11 +192,25 @@ struct Fixture {
 }
 
 async fn fixture() -> Option<Fixture> {
+    fixture_with(Vec::new(), None).await
+}
+
+/// A fixture whose Nix grants and ledger are set before the store is
+/// followed, as strata-core does.
+async fn fixture_with(nix: Vec<NixGrant>, ledger: Option<PathBuf>) -> Option<Fixture> {
+    fixture_seeded(seeded(), nix, ledger).await
+}
+
+async fn fixture_seeded(
+    seed: Tables,
+    nix: Vec<NixGrant>,
+    ledger: Option<PathBuf>,
+) -> Option<Fixture> {
     let Some((dir, bus, address)) = private_bus().await else {
         eprintln!("no dbus-daemon, skipping");
         return None;
     };
-    let tables = Arc::new(Mutex::new(seeded()));
+    let tables = Arc::new(Mutex::new(seed));
     let server = zbus::connection::Builder::address(address.as_str())
         .unwrap()
         .name(NAME)
@@ -201,6 +222,7 @@ async fn fixture() -> Option<Fixture> {
         .unwrap();
     let hub = Arc::new(StateHub::new());
     let permissions = Permissions::new();
+    permissions.set_nix(nix, ledger);
     let client = connect(&address).await;
     tokio::spawn(follow(permissions.clone(), hub.clone(), client));
     for _ in 0..200 {
@@ -267,10 +289,17 @@ async fn external_tiles_are_listed_with_their_labels_and_nix_ones_fixed() {
                 .insert(app.into(), vec![v.into()]);
         }
     }
-    f.permissions.set_nix_tiles(vec![
-        "org.syncthing.Syncthing/sync".into(),
-        "org.example.Fan/speed".into(),
-    ]);
+    f.permissions.set_nix(
+        nix_grants(
+            &[],
+            &BTreeMap::from([
+                ("org.syncthing.Syncthing/sync".to_owned(), true),
+                ("org.example.Fan/speed".to_owned(), true),
+                ("org.example.Fan/off".to_owned(), false),
+            ]),
+        ),
+        None,
+    );
     let list = f.permissions.list().await.unwrap();
     let tiles: Vec<&serde_json::Value> = list["grants"]
         .as_array()
@@ -281,6 +310,9 @@ async fn external_tiles_are_listed_with_their_labels_and_nix_ones_fixed() {
     assert_eq!(
         tiles,
         [
+            &json!({ "table": "strata-tiles", "id": "org.example.Fan/off",
+                     "app": "org.example.Fan", "values": ["no"], "settable": false,
+                     "ask": false, "nix": true }),
             &json!({ "table": "strata-tiles", "id": "org.example.Fan/speed",
                      "app": "org.example.Fan", "values": ["yes"], "settable": false,
                      "ask": false, "nix": true }),
@@ -293,7 +325,10 @@ async fn external_tiles_are_listed_with_their_labels_and_nix_ones_fixed() {
                      "settable": false, "ask": false, "label": "Backup", "nix": true }),
         ]
     );
-    // A Nix tile is in no table: nothing to set.
+    // A Nix tile is held in memory: strata wrote nothing for it.
+    assert!(!f.tables.lock().unwrap()[crate::tiles::TABLE].contains_key("org.example.Fan/off"));
+    assert!(!f.tables.lock().unwrap()[crate::tiles::TABLE].contains_key("org.example.Fan/speed"));
+    // A Nix tile is fixed: nothing to set.
     assert_eq!(
         f.permissions
             .set(
@@ -305,7 +340,7 @@ async fn external_tiles_are_listed_with_their_labels_and_nix_ones_fixed() {
             .await
             .unwrap_err()
             .code,
-        codes::NOT_FOUND
+        codes::INVALID_PARAMS
     );
     // A stored one can be revoked.
     f.permissions
@@ -630,4 +665,385 @@ async fn changes_to_unlisted_tables_are_not_announced() {
 async fn without_a_bus_the_methods_say_so() {
     let p = Permissions::new();
     assert_eq!(p.list().await.unwrap_err().code, codes::INTERNAL_ERROR);
+}
+
+fn grant(table: &str, id: &str, app: &str, v: &[&str]) -> NixGrant {
+    NixGrant {
+        table: table.into(),
+        id: id.into(),
+        app: app.into(),
+        values: v.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+fn stored(table: &'static str, id: &str, app: &str, v: &[&str]) -> Grant {
+    Grant {
+        table,
+        id: id.into(),
+        app: app.into(),
+        values: v.iter().map(|s| s.to_string()).collect(),
+        detail: None,
+        label: None,
+        nix: false,
+    }
+}
+
+/// Polls up to two seconds for `app`'s value under `table/id` to be `want`.
+async fn becomes(f: &Fixture, table: &str, id: &str, app: &str, want: &[&str]) -> bool {
+    let want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+    for _ in 0..200 {
+        let now = f
+            .tables
+            .lock()
+            .unwrap()
+            .get(table)
+            .and_then(|t| t.get(id))
+            .and_then(|t| t.get(app))
+            .cloned();
+        if now.as_ref() == Some(&want) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+fn ledger_of(path: &std::path::Path) -> Vec<NixGrant> {
+    let bytes = std::fs::read(path).unwrap();
+    serde_json::from_slice::<Ledger>(&bytes).unwrap().written
+}
+
+/// Waits for the ledger file to hold `want`.
+async fn ledger_becomes(path: &std::path::Path, want: &[NixGrant]) -> bool {
+    for _ in 0..200 {
+        if path.exists() && ledger_of(path) == want {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn nix_grants_are_written_at_start_and_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state/nix-permissions.json");
+    let new_camera = grant("devices", "camera", "com.example.App", &["no"]);
+    let same = grant("devices", "camera", "org.mozilla.firefox", &["yes"]);
+    // A table the store has none of yet.
+    let new_table = grant("gamemode", "gamemode", "com.example.App", &["yes"]);
+    let Some(f) = fixture_with(
+        vec![new_camera.clone(), same, new_table.clone()],
+        Some(path.clone()),
+    )
+    .await
+    else {
+        return;
+    };
+    assert!(becomes(&f, "devices", "camera", "com.example.App", &["no"]).await);
+    assert!(becomes(&f, "gamemode", "gamemode", "com.example.App", &["yes"]).await);
+    // Already as Nix says: untouched, and not strata's to delete later.
+    assert_eq!(
+        f.tables.lock().unwrap()["devices"]["camera"]["org.mozilla.firefox"],
+        vec!["yes"]
+    );
+    assert!(ledger_becomes(&path, &[new_camera, new_table]).await);
+}
+
+#[tokio::test]
+async fn a_changed_nix_grant_is_written_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nix-permissions.json");
+    let Some(f) = fixture_with(
+        vec![grant("devices", "camera", "com.example.App", &["no"])],
+        Some(path),
+    )
+    .await
+    else {
+        return;
+    };
+    assert!(becomes(&f, "devices", "camera", "com.example.App", &["no"]).await);
+    // The portal (or flatpak permission-set) says yes.
+    save(&f, "devices", "camera", "com.example.App").await;
+    assert!(becomes(&f, "devices", "camera", "com.example.App", &["no"]).await);
+    // The app's entry is deleted.
+    f.tables
+        .lock()
+        .unwrap()
+        .get_mut("devices")
+        .unwrap()
+        .get_mut("camera")
+        .unwrap()
+        .remove("com.example.App");
+    let iface = f
+        .server
+        .object_server()
+        .interface::<_, Fake>(PATH)
+        .await
+        .unwrap();
+    let apps = f.tables.lock().unwrap()["devices"]["camera"].clone();
+    Fake::changed(
+        iface.signal_emitter(),
+        "devices",
+        "camera",
+        false,
+        nothing(),
+        apps,
+    )
+    .await
+    .unwrap();
+    assert!(becomes(&f, "devices", "camera", "com.example.App", &["no"]).await);
+    // The whole id is deleted.
+    f.tables
+        .lock()
+        .unwrap()
+        .get_mut("devices")
+        .unwrap()
+        .remove("camera");
+    Fake::changed(
+        iface.signal_emitter(),
+        "devices",
+        "camera",
+        true,
+        nothing(),
+        HashMap::new(),
+    )
+    .await
+    .unwrap();
+    assert!(becomes(&f, "devices", "camera", "com.example.App", &["no"]).await);
+}
+
+#[tokio::test]
+async fn a_written_back_grant_is_recorded_so_dropping_it_deletes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nix-permissions.json");
+    // The store already holds what Nix says, so start-up records nothing.
+    let same = grant("devices", "camera", "org.mozilla.firefox", &["yes"]);
+    let Some(f) = fixture_with(vec![same.clone()], Some(path.clone())).await else {
+        return;
+    };
+    assert!(ledger_becomes(&path, &[]).await);
+    // Someone changes it; strata writes Nix's answer back and records it.
+    let apps = {
+        let mut tables = f.tables.lock().unwrap();
+        let camera = tables
+            .get_mut("devices")
+            .unwrap()
+            .get_mut("camera")
+            .unwrap();
+        camera.insert("org.mozilla.firefox".into(), vec!["no".into()]);
+        camera.clone()
+    };
+    let iface = f
+        .server
+        .object_server()
+        .interface::<_, Fake>(PATH)
+        .await
+        .unwrap();
+    Fake::changed(
+        iface.signal_emitter(),
+        "devices",
+        "camera",
+        false,
+        nothing(),
+        apps,
+    )
+    .await
+    .unwrap();
+    assert!(ledger_becomes(&path, &[same]).await);
+    assert!(becomes(&f, "devices", "camera", "org.mozilla.firefox", &["yes"]).await);
+}
+
+#[tokio::test]
+async fn an_entry_dropped_from_nix_is_deleted_if_unchanged() {
+    let entry = grant("devices", "camera", "com.example.App", &["no"]);
+    for (stored_value, deleted) in [("no", true), ("yes", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nix-permissions.json");
+        crate::portal::inhibit::recover::save(
+            &path,
+            &Ledger {
+                written: vec![entry.clone()],
+            },
+        )
+        .unwrap();
+        let mut seed = seeded();
+        seed.get_mut("devices")
+            .unwrap()
+            .get_mut("camera")
+            .unwrap()
+            .insert("com.example.App".into(), vec![stored_value.into()]);
+        let Some(f) = fixture_seeded(seed, Vec::new(), Some(path.clone())).await else {
+            return;
+        };
+        assert!(ledger_becomes(&path, &[]).await);
+        let there = f.tables.lock().unwrap()["devices"]["camera"].contains_key("com.example.App");
+        assert_eq!(there, !deleted, "stored {stored_value}");
+        // Only that app's entry.
+        assert!(f.tables.lock().unwrap()["devices"]["camera"].contains_key("org.mozilla.firefox"));
+    }
+}
+
+/// An ordinary restart: the store already holds what Nix says, so nothing is
+/// written, but the ledger must keep the entry strata wrote at an earlier
+/// start. Otherwise dropping it from Nix later would never delete it.
+#[tokio::test]
+async fn the_ledger_survives_a_restart_that_writes_nothing() {
+    let entry = grant("devices", "camera", "com.example.App", &["no"]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nix-permissions.json");
+    crate::portal::inhibit::recover::save(
+        &path,
+        &Ledger {
+            written: vec![entry.clone()],
+        },
+    )
+    .unwrap();
+    let stored = || {
+        let mut seed = seeded();
+        seed.get_mut("devices")
+            .unwrap()
+            .get_mut("camera")
+            .unwrap()
+            .insert("com.example.App".into(), vec!["no".into()]);
+        seed
+    };
+    // Start 2: still in Nix, the store already matches.
+    let Some(f) = fixture_seeded(stored(), vec![entry.clone()], Some(path.clone())).await else {
+        return;
+    };
+    assert!(becomes(&f, "devices", "camera", "com.example.App", &["no"]).await);
+    // Give the start-up sync time to have saved, then check it kept the entry.
+    assert!(ledger_becomes(&path, std::slice::from_ref(&entry)).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ledger_of(&path), std::slice::from_ref(&entry));
+    drop(f);
+    // Start 3: dropped from Nix, so the entry is deleted from the store.
+    let Some(f) = fixture_seeded(stored(), Vec::new(), Some(path.clone())).await else {
+        return;
+    };
+    assert!(ledger_becomes(&path, &[]).await);
+    assert!(!f.tables.lock().unwrap()["devices"]["camera"].contains_key("com.example.App"));
+}
+
+#[tokio::test]
+async fn nix_grants_are_listed_fixed_and_refused() {
+    let Some(f) = fixture_with(
+        vec![grant("devices", "camera", "org.mozilla.firefox", &["no"])],
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    assert!(becomes(&f, "devices", "camera", "org.mozilla.firefox", &["no"]).await);
+    let list = f.permissions.list().await.unwrap();
+    let firefox: Vec<&serde_json::Value> = list["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["table"] == "devices" && g["app"] == "org.mozilla.firefox")
+        .collect();
+    assert_eq!(
+        firefox,
+        [
+            &json!({ "table": "devices", "id": "camera", "app": "org.mozilla.firefox",
+                  "values": ["no"], "settable": false, "ask": true, "nix": true })
+        ]
+    );
+    let p = &f.permissions;
+    assert_eq!(
+        p.set("devices", "camera", "org.mozilla.firefox", "ask")
+            .await
+            .unwrap_err()
+            .code,
+        codes::INVALID_PARAMS
+    );
+    assert_eq!(
+        p.remove("devices", "camera", "org.mozilla.firefox")
+            .await
+            .unwrap_err()
+            .code,
+        codes::INVALID_PARAMS
+    );
+    assert_eq!(
+        f.tables.lock().unwrap()["devices"]["camera"]["org.mozilla.firefox"],
+        vec!["no"]
+    );
+}
+
+#[test]
+fn reconcile_writes_differences_and_deletes_only_unchanged_drops() {
+    let cam = |app: &str, v: &[&str]| grant("devices", "camera", app, v);
+    let held = |app: &str, v: &[&str]| stored("devices", "camera", app, v);
+    let r = reconcile(
+        &[
+            cam("missing", &["no"]),
+            cam("differs", &["no"]),
+            cam("matches", &["no"]),
+            grant(crate::tiles::TABLE, "a.b/c", "a.b", &["yes"]),
+        ],
+        &[
+            cam("same", &["no"]),
+            cam("changed", &["no"]),
+            cam("absent", &["no"]),
+            cam("matches", &["no"]),
+            grant(crate::tiles::TABLE, "x.y/z", "x.y", &["yes"]),
+        ],
+        &[
+            held("differs", &["yes"]),
+            held("matches", &["no"]),
+            held("same", &["no"]),
+            held("changed", &["yes"]),
+            stored(crate::tiles::TABLE, "x.y/z", "x.y", &["yes"]),
+        ],
+    );
+    assert_eq!(
+        r,
+        Reconcile {
+            writes: vec![cam("missing", &["no"]), cam("differs", &["no"])],
+            deletes: vec![cam("same", &["no"])],
+        }
+    );
+}
+
+#[test]
+fn nix_grants_validate_and_merge() {
+    let p = |table: &str, id: &str, app: &str, v: &[&str]| crate::config::PermissionConfig {
+        table: table.into(),
+        id: id.into(),
+        app: app.into(),
+        values: v.iter().map(|s| s.to_string()).collect(),
+    };
+    let tiles = BTreeMap::from([
+        ("a.b/on".to_owned(), true),
+        ("a.b/off".to_owned(), false),
+        ("nope".to_owned(), true),
+    ]);
+    let got = nix_grants(
+        &[
+            p("location", "location", "com.example.App", &["yes"]),
+            p("usb", "usb", "com.example.App", &["yes"]),
+            p("documents", "d", "com.example.App", &["yes"]),
+            p("devices", "camera", "", &["no"]),
+            p("devices", "camera", "a b", &["no"]),
+            // Bad values, each under a key no later entry reuses.
+            p("devices", "camera", "bad.Ask", &["ask"]),
+            p("devices", "camera", "bad.Both", &["yes", "no"]),
+            p("devices", "camera", "bad.None", &[]),
+            p("devices", "camera", "com.example.App", &["yes"]),
+            p("devices", "camera", "com.example.App", &["no"]),
+            // Tiles come from the map alone.
+            p(crate::tiles::TABLE, "c.d/e", "c.d", &["yes"]),
+        ],
+        &tiles,
+    );
+    assert_eq!(
+        got,
+        vec![
+            grant(crate::tiles::TABLE, "a.b/off", "a.b", &["no"]),
+            grant(crate::tiles::TABLE, "a.b/on", "a.b", &["yes"]),
+            grant("devices", "camera", "com.example.App", &["no"]),
+        ]
+    );
 }

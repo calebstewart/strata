@@ -22,8 +22,9 @@
 //! id `<app-id>/<tile-id>`, app `<app-id>`, `["yes"]` or `["no"]`, and the
 //! label the tile had then as its data, so the palette's Permissions mode
 //! lists and revokes tile grants as it does the portals'. A tile named in
-//! Nix (`overlay.tiles`, `overlay.sliders`) is approved without asking and
-//! nothing is written for it. A tile with no answer is pending: the shell
+//! Nix (`overlay.tiles`, `overlay.sliders`, or `programs.strata.permissions.tiles`)
+//! is answered without asking: approved, or, for a `permissions.tiles`
+//! `false`, denied even when placed. Nothing is written for it. A tile with no answer is pending: the shell
 //! shows a request row for it, never the tile. A store that does not answer
 //! leaves the tile pending.
 //!
@@ -47,7 +48,7 @@ pub mod rpc;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -339,7 +340,8 @@ struct Tile {
     kind: Kind,
     props: Props,
     approval: Approval,
-    /// Named in Nix: approved, and the store is not asked.
+    /// Named in Nix: approved or denied as Nix says, and the store is not
+    /// asked.
     nix: bool,
     /// Registration order, for the request rows.
     seq: u64,
@@ -369,15 +371,16 @@ struct Inner {
 
 pub struct Tiles {
     hub: Arc<StateHub>,
-    /// The `<app-id>/<tile-id>` keys named in Nix.
-    nix: HashSet<String>,
+    /// The `<app-id>/<tile-id>` keys named in Nix: `true` is approved,
+    /// `false` denied. The store is not asked for either.
+    nix: HashMap<String, bool>,
     inner: Mutex<Inner>,
     grants: OnceLock<Arc<dyn Grants>>,
     signals: OnceLock<Arc<dyn Signals>>,
 }
 
 impl Tiles {
-    pub fn new(hub: Arc<StateHub>, nix: impl IntoIterator<Item = String>) -> Arc<Self> {
+    pub fn new(hub: Arc<StateHub>, nix: impl IntoIterator<Item = (String, bool)>) -> Arc<Self> {
         let tiles = Arc::new(Self {
             hub,
             nix: nix.into_iter().collect(),
@@ -435,9 +438,13 @@ impl Tiles {
         let k = key(app, id);
         Self::check_room(&self.lock(), owner, app, &k, None)?;
 
-        let nix = self.nix.contains(&k);
-        let approval = if nix {
-            Approval::Approved
+        let nix = self.nix.get(&k).copied();
+        let approval = if let Some(allowed) = nix {
+            if allowed {
+                Approval::Approved
+            } else {
+                Approval::Denied
+            }
         } else {
             match self.grants.get() {
                 Some(g) => match g.lookup(&k, app).await {
@@ -468,7 +475,7 @@ impl Tiles {
                 kind,
                 props,
                 approval,
-                nix,
+                nix: nix.is_some(),
                 seq,
                 gone: None,
                 waiting: None,

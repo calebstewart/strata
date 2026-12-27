@@ -199,6 +199,21 @@ fn database_path(config: &Config) -> Result<PathBuf, String> {
     Ok(data.join("strata").join("core.sqlite"))
 }
 
+/// `$XDG_STATE_HOME/strata/nix-permissions.json` (default
+/// `~/.local/state`): what strata wrote to the permission store for Nix
+/// (#521).
+fn nix_ledger_path() -> Option<PathBuf> {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|p| !p.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/state"))
+        })
+        .map(|d| d.join("strata").join("nix-permissions.json"))
+}
+
 async fn run(config: Config) -> Result<(), String> {
     let socket = strata_ipc::socket_path().map_err(|e| e.to_string())?;
     let db_path = database_path(&config)?;
@@ -505,7 +520,8 @@ async fn run(config: Config) -> Result<(), String> {
     let weather_units = config.weather.units;
     let lock_agenda = config.calendar.lock;
     let night_config = config.night_light.clone();
-    let tiles_config = config.tiles.clone();
+    let nix_tiles = config.nix_tiles();
+    let nix_grants = portal::permissions::nix_grants(&config.permissions, &nix_tiles);
     let projects = project::ProjectService::new(
         config,
         store,
@@ -871,17 +887,17 @@ async fn run(config: Config) -> Result<(), String> {
     if let Some(s) = &app_shortcuts {
         portal::shortcuts::rpc::register(&mut registry, s.clone());
     }
-    // What apps were allowed through the portals (#317), and external
-    // tiles (#367).
+    // What apps were allowed through the portals (#317), external tiles
+    // (#367), and the grants set in Nix (#521).
     let permissions = portal::permissions::Permissions::new();
-    permissions.set_nix_tiles(tiles_config.approved.clone());
+    permissions.set_nix(nix_grants, nix_ledger_path());
     portal::permissions::rpc::register(&mut registry, permissions.clone());
     portal::background::rpc::register(&mut registry, background.clone());
     // The system tray (#343).
     let tray = tray::Tray::new(hub.clone(), Arc::new(tray::icon::Disk));
     tray::rpc::register(&mut registry, tray.clone());
     // External overlay tiles (#367).
-    let external_tiles = tiles::Tiles::new(hub.clone(), tiles_config.approved);
+    let external_tiles = tiles::Tiles::new(hub.clone(), nix_tiles);
     tiles::rpc::register(&mut registry, external_tiles.clone());
     // Commands apps add to the palette (#523).
     let app_commands =

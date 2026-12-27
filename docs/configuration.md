@@ -254,7 +254,7 @@ programs.strata.overlay = {
 };
 ```
 
-Each name can appear once. Apps can add tiles of their own over D-Bus ([External tiles](external-tiles.md)). `external:<app-id>/<tile-id>` places that tile (in `sliders` for a slider tile) and approves it without asking. `external` stands for every other tile you approved, in name order. Without it, only the external tiles you name show.
+Each name can appear once. Apps can add tiles of their own over D-Bus ([External tiles](external-tiles.md)). `external:<app-id>/<tile-id>` places that tile (in `sliders` for a slider tile) and approves it without asking, unless [`permissions.tiles`](#app-permissions) says `false` for it. `external` stands for every other tile you approved, in name order. Without it, only the external tiles you name show.
 
 | Slider | | Drops out when |
 |---|---|---|
@@ -681,6 +681,38 @@ Which backend serves what, with strata's routes (interfaces are `org.freedesktop
 | Option (NixOS) | Default | |
 |---|---|---|
 | `portals.enable` | `true` | Sets `xdg.portal.enable` (as a default) and adds xdg-desktop-portal-gtk to `xdg.portal.extraPortals`. Off: link the two paths yourself (`environment.pathsToLink`), or leave it to `programs.hyprland.enable` |
+
+## App permissions
+
+`programs.strata.permissions` gives apps explicit answers for the portals' permission tables, so a new machine needs no clicking. Each kind is an attribute set of app id to a bool: `true` allows, `false` denies.
+
+```nix
+programs.strata.permissions = {
+  camera."com.example.App" = false;
+  notifications."org.signal.Signal" = true;
+  tiles."org.syncthing.Syncthing/sync" = true;
+};
+```
+
+| Kind | Key | Table | Id |
+|---|---|---|---|
+| `tiles` | `<app-id>/<tile-id>` | `strata-tiles` | the key |
+| `camera` | `<app-id>` | `devices` | `camera` |
+| `microphone` | `<app-id>` | `devices` | `microphone` |
+| `speakers` | `<app-id>` | `devices` | `speakers` |
+| `screenshot` | `<app-id>` | `screenshot` | `screenshot` |
+| `background` | `<app-id>` | `background` | `background` |
+| `wallpaper` | `<app-id>` | `wallpaper` | `wallpaper` |
+| `notifications` | `<app-id>` | `notifications` | `notification` |
+| `gamemode` | `<app-id>` | `gamemode` | `gamemode` |
+| `realtime` | `<app-id>` | `realtime` | `realtime` |
+
+- **The portals' kinds are written to the permission store** when strata-core starts, where xdg-desktop-portal reads them. When something else changes or deletes one (the portal's own dialog, `flatpak permission-set`, `flatpak permission-reset`), strata-core writes it back. Change a value in Nix and the next start rewrites it.
+- **An entry you drop from Nix is deleted at the next start**, unless the store's value is no longer the one strata wrote: then someone changed it since, so it is left alone. strata-core keeps what it wrote in `$XDG_STATE_HOME/strata/nix-permissions.json` (`~/.local/state/strata/nix-permissions.json`). An entry that already had the right value when strata first looked is not recorded, so dropping it leaves your answer in place.
+- **`tiles` are held in memory and never written to the store.** `true` approves an [external tile](external-tiles.md) without placing it. `false` denies it, even when `overlay.tiles` or `overlay.sliders` names it.
+- **The palette's Permissions mode lists them as "set in Nix".** Tab and Shift+Delete do nothing for them.
+- **A key is an app id** (A-Z, a-z, 0-9, `_`, `.` and `-`, at most 255 characters). The empty id, which the store uses for every unsandboxed app, is refused: Nix does not answer for all host apps at once. A tile's key adds `/<tile-id>` (a-z, 0-9 and `-`, at most 32).
+- **Left out:** `location` and `inhibit` hold an accuracy and kinds, not yes or no. `usb` and the restore tokens (`screencast`, `remote-desktop`, `input-capture`) are not answers to set ahead.
 
 ## Electron and Chromium apps
 

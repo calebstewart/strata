@@ -13,9 +13,24 @@
 //! writes the [`crate::tiles::TABLE`] table itself, one id per tile
 //! (`<app-id>/<tile-id>`), with the tile's label as its data
 //! ([`Grant::label`]). Tiles named in Nix are listed too, as `nix` grants
-//! that are in no table and cannot be changed here. **External commands**
-//! (#523) are the same in [`crate::commands::TABLE`]: one id per app, the
-//! app's name as the label.
+//! held in memory and never written to the store, and cannot be changed
+//! here. **External commands** (#523) are the same in
+//! [`crate::commands::TABLE`]: one id per app, the app's name as the label.
+//!
+//! **Set in Nix** (#521). `programs.strata.permissions` gives explicit
+//! answers, `["yes"]` or `["no"]`, for the tables in [`NIX_TABLES`]. A
+//! `strata-tiles` answer is held in memory, as a tile named in
+//! `overlay.tiles` is. The portals' are written to the store, because
+//! xdg-desktop-portal reads them there itself: [`Permissions::sync_nix`]
+//! writes each whose stored value differs when strata-core starts, and
+//! [`Permissions::nix_changed`] writes one back when the store's `Changed`
+//! says it was changed or deleted (by the portal, `flatpak
+//! permission-set`, ...). What strata wrote is kept in a ledger
+//! (`$XDG_STATE_HOME/strata/nix-permissions.json`): an entry dropped from
+//! Nix is deleted at the next start, but only while the store still holds
+//! the value strata wrote. A changed one is someone else's now, and is
+//! left alone. Every Nix grant is listed as `nix`, in place of the stored
+//! entry, and `permissions.set` and `permissions.remove` refuse it.
 //!
 //! **Only [`TABLES`].** The store cannot list its tables, so strata names
 //! the ones xdg-desktop-portal 1.22.1 keeps answers in (checked in its
@@ -48,9 +63,11 @@ pub mod rpc;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
 use tokio::sync::OnceCell;
@@ -104,6 +121,19 @@ pub const TABLES: [Table; 15] = [
     table(crate::commands::TABLE, true, false),
 ];
 
+/// The tables `programs.strata.permissions` sets. Not `location`, `inhibit`,
+/// `usb` or the restore tokens, whose values are not yes or no.
+pub const NIX_TABLES: [&str; 8] = [
+    "devices",
+    "screenshot",
+    "background",
+    "wallpaper",
+    "notifications",
+    "gamemode",
+    "realtime",
+    crate::tiles::TABLE,
+];
+
 pub fn known(name: &str) -> Option<Table> {
     TABLES.iter().copied().find(|t| t.name == name)
 }
@@ -121,7 +151,7 @@ pub struct Grant {
     pub detail: Option<Detail>,
     /// An external tile's label, from its data.
     pub label: Option<String>,
-    /// An external tile named in Nix: in no table, and fixed.
+    /// Set in Nix (#521): fixed, and listed in place of the stored entry.
     pub nix: bool,
 }
 
@@ -225,10 +255,134 @@ impl Grant {
     }
 }
 
+/// One answer set in Nix: `values` (`["yes"]` or `["no"]`) for `app` under
+/// `id` of `table`. Also the ledger's entry for what strata wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NixGrant {
+    pub table: String,
+    pub id: String,
+    pub app: String,
+    pub values: Vec<String>,
+}
+
+impl NixGrant {
+    fn key(&self) -> (&str, &str, &str) {
+        (&self.table, &self.id, &self.app)
+    }
+
+    fn portal(&self) -> bool {
+        self.table != crate::tiles::TABLE
+    }
+}
+
+fn yes_or_no(values: &[String]) -> bool {
+    matches!(values, [v] if v == "yes" || v == "no")
+}
+
+/// The grants Nix sets: `tiles` (`<app-id>/<tile-id>`, approved or not, from
+/// [`crate::config::Config::nix_tiles`]) and the valid entries of `config`.
+/// An entry for a table strata does not set, a bad app id or values other
+/// than `["yes"]` or `["no"]` is dropped. The last of any duplicates wins.
+pub fn nix_grants(
+    config: &[crate::config::PermissionConfig],
+    tiles: &BTreeMap<String, bool>,
+) -> Vec<NixGrant> {
+    let mut out: Vec<NixGrant> = Vec::new();
+    let mut put = |g: NixGrant| {
+        out.retain(|o| o.key() != g.key());
+        out.push(g);
+    };
+    for (k, allow) in tiles {
+        let Some((app, _)) = k.split_once('/') else {
+            continue;
+        };
+        put(NixGrant {
+            table: crate::tiles::TABLE.to_owned(),
+            id: k.clone(),
+            app: app.to_owned(),
+            values: vec![if *allow { "yes" } else { "no" }.to_owned()],
+        });
+    }
+    for p in config.iter().filter(|p| p.table != crate::tiles::TABLE) {
+        if !NIX_TABLES.contains(&p.table.as_str())
+            || !crate::extapp::valid_app_id(&p.app)
+            || !yes_or_no(&p.values)
+        {
+            tracing::warn!(
+                "permissions: ignoring {}/{} for {:?} ({:?}) set in Nix",
+                p.table,
+                p.id,
+                p.app,
+                p.values
+            );
+            continue;
+        }
+        put(NixGrant {
+            table: p.table.clone(),
+            id: p.id.clone(),
+            app: p.app.clone(),
+            values: p.values.clone(),
+        });
+    }
+    out
+}
+
+/// What start-up does to the store.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Reconcile {
+    pub writes: Vec<NixGrant>,
+    pub deletes: Vec<NixGrant>,
+}
+
+/// What start-up does to the store: `nix` the grants set in Nix, `ledger`
+/// what strata wrote before, `stored` the store's grants now. A portal
+/// grant whose stored value is missing or different is written; a ledger
+/// entry no longer in `nix` is deleted only when the store still holds the
+/// value strata wrote. `strata-tiles` entries are never written or deleted.
+pub fn reconcile(nix: &[NixGrant], ledger: &[NixGrant], stored: &[Grant]) -> Reconcile {
+    let held = |table: &str, id: &str, app: &str| {
+        stored
+            .iter()
+            .find(|g| g.table == table && g.id == id && g.app == app)
+            .map(|g| &g.values)
+    };
+    let writes = nix
+        .iter()
+        .filter(|n| n.portal())
+        .filter(|n| held(&n.table, &n.id, &n.app) != Some(&n.values))
+        .cloned()
+        .collect();
+    let deletes = ledger
+        .iter()
+        .filter(|e| e.portal())
+        .filter(|e| !nix.iter().any(|n| n.key() == e.key()))
+        .filter(|e| held(&e.table, &e.id, &e.app) == Some(&e.values))
+        .cloned()
+        .collect();
+    Reconcile { writes, deletes }
+}
+
+/// What strata wrote to the store for Nix, kept between runs.
+#[derive(Default, Serialize, Deserialize)]
+struct Ledger {
+    #[serde(default)]
+    written: Vec<NixGrant>,
+}
+
 /// The store, as strata uses it. [`dbus::Store`] is the real one.
 pub trait Store: Send + Sync {
     fn list(&self) -> BoxFuture<'_, zbus::Result<Vec<Grant>>>;
     fn set<'a>(
+        &'a self,
+        table: &'a str,
+        id: &'a str,
+        app: &'a str,
+        value: &'a str,
+    ) -> BoxFuture<'a, zbus::Result<()>>;
+    /// Sets the app's value under `table/id`, creating the table and id if
+    /// needed (Nix grants only; `set` never creates).
+    fn create<'a>(
         &'a self,
         table: &'a str,
         id: &'a str,
@@ -251,8 +405,12 @@ pub struct Permissions {
     /// strata-core runs. Tokens are random, so these stay small and are
     /// never handed out again.
     revoked: Mutex<HashSet<(String, String, String)>>,
-    /// The external tiles named in Nix, `<app-id>/<tile-id>`.
-    nix_tiles: Mutex<Vec<String>>,
+    /// The answers set in Nix (#521).
+    nix: Mutex<Vec<NixGrant>>,
+    /// Where the ledger is kept; none keeps it in memory only.
+    ledger: Mutex<Option<PathBuf>>,
+    /// What strata has written to the store for Nix: the ledger.
+    written: Mutex<Vec<NixGrant>>,
 }
 
 impl Permissions {
@@ -260,31 +418,54 @@ impl Permissions {
         Arc::new(Self {
             store: OnceCell::new(),
             revoked: Mutex::new(HashSet::new()),
-            nix_tiles: Mutex::new(Vec::new()),
+            nix: Mutex::new(Vec::new()),
+            ledger: Mutex::new(None),
+            written: Mutex::new(Vec::new()),
         })
     }
 
-    pub fn set_nix_tiles(&self, keys: Vec<String>) {
-        *self.nix_tiles.lock().unwrap() = keys;
+    /// The answers Nix sets ([`nix_grants`]), and where to keep the ledger of
+    /// what is written for them.
+    pub fn set_nix(&self, grants: Vec<NixGrant>, ledger: Option<PathBuf>) {
+        *self.nix.lock().unwrap() = grants;
+        *self.ledger.lock().unwrap() = ledger;
     }
 
-    /// A grant for each tile named in Nix, in place of any the store has.
-    fn with_nix_tiles(&self, grants: &mut Vec<Grant>) {
-        let keys = self.nix_tiles.lock().unwrap().clone();
-        for k in keys {
-            let Some((app, _)) = k.split_once('/') else {
-                continue;
-            };
+    fn is_nix(&self, table: &str, id: &str, app: &str) -> bool {
+        self.nix
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.key() == (table, id, app))
+    }
+
+    fn refuse_nix(&self, table: &str, id: &str, app: &str) -> Result<(), RpcError> {
+        if self.is_nix(table, id, app) {
+            return Err(RpcError::new(
+                codes::INVALID_PARAMS,
+                format!("{table}/{id} for {app:?} is set in Nix; change it there"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A grant for each answer set in Nix, in place of any the store has
+    /// (its label and detail kept).
+    fn with_nix(&self, grants: &mut Vec<Grant>) {
+        let nix = self.nix.lock().unwrap().clone();
+        for n in nix {
+            let Some(t) = known(&n.table) else { continue };
             let stored = grants
                 .iter()
-                .position(|g| g.table == crate::tiles::TABLE && g.id == k && g.app == app);
-            let label = stored.and_then(|i| grants.remove(i).label);
+                .position(|g| g.table == n.table && g.id == n.id && g.app == n.app)
+                .map(|i| grants.remove(i));
+            let (label, detail) = stored.map_or((None, None), |g| (g.label, g.detail));
             grants.push(Grant {
-                table: crate::tiles::TABLE,
-                id: k.clone(),
-                app: app.to_owned(),
-                values: vec!["yes".to_owned()],
-                detail: None,
+                table: t.name,
+                id: n.id,
+                app: n.app,
+                values: n.values,
+                detail,
                 label,
                 nix: true,
             });
@@ -306,7 +487,7 @@ impl Permissions {
 
     pub async fn list(&self) -> Result<Value, RpcError> {
         let mut grants = self.store()?.list().await.map_err(unreachable)?;
-        self.with_nix_tiles(&mut grants);
+        self.with_nix(&mut grants);
         grants.sort_by(|a, b| {
             (a.app.is_empty(), &a.app, a.table, &a.id).cmp(&(
                 b.app.is_empty(),
@@ -338,6 +519,7 @@ impl Permissions {
                 ))
             }
         }
+        self.refuse_nix(table, id, app)?;
         let store = self.store()?;
         present(store, table, id, app).await?;
         store.set(table, id, app, value).await.map_err(unreachable)
@@ -347,6 +529,7 @@ impl Permissions {
     /// asks nobody, gets the portal's default) on its next request.
     pub async fn remove(&self, table: &str, id: &str, app: &str) -> Result<(), RpcError> {
         checked(table)?;
+        self.refuse_nix(table, id, app)?;
         let store = self.store()?;
         present(store, table, id, app).await?;
         if RESAVED.contains(&table) {
@@ -379,6 +562,135 @@ impl Permissions {
             if let Err(err) = store.remove(table, id, &app).await {
                 tracing::warn!("permissions: cannot revoke {table}/{id} again ({err})");
             }
+        }
+    }
+}
+
+impl Permissions {
+    /// Brings the store to what Nix says, once as strata-core starts
+    /// ([`reconcile`]), and records what it wrote in the ledger.
+    pub async fn sync_nix(&self) {
+        let Ok(store) = self.store() else { return };
+        let path = self.ledger.lock().unwrap().clone();
+        let old: Vec<NixGrant> = path
+            .as_deref()
+            .and_then(crate::portal::inhibit::recover::load::<Ledger>)
+            .map(|l| l.written)
+            .unwrap_or_default();
+        let stored = match store.list().await {
+            Ok(g) => g,
+            Err(err) => {
+                tracing::warn!("permissions: cannot read the store to apply Nix ({err})");
+                return;
+            }
+        };
+        let nix: Vec<NixGrant> = self
+            .nix
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| n.portal())
+            .cloned()
+            .collect();
+        let r = reconcile(&nix, &old, &stored);
+
+        let mut failed_deletes = Vec::new();
+        for e in &r.deletes {
+            tracing::info!(
+                "permissions: {}/{} for {:?} is no longer set in Nix; deleting it",
+                e.table,
+                e.id,
+                e.app
+            );
+            if let Err(err) = store.remove(&e.table, &e.id, &e.app).await {
+                tracing::warn!(
+                    "permissions: cannot delete {}/{} for {:?} ({err})",
+                    e.table,
+                    e.id,
+                    e.app
+                );
+                failed_deletes.push(e.clone());
+            }
+        }
+        let mut written = Vec::new();
+        for n in &nix {
+            let old_entry = old.iter().find(|o| o.key() == n.key());
+            if r.writes.contains(n) {
+                tracing::info!(
+                    "permissions: {}/{} for {:?} set to {:?} by Nix",
+                    n.table,
+                    n.id,
+                    n.app,
+                    n.values
+                );
+                match store.create(&n.table, &n.id, &n.app, &n.values[0]).await {
+                    Ok(()) => written.push(n.clone()),
+                    Err(err) => {
+                        tracing::warn!(
+                            "permissions: cannot write {}/{} for {:?} ({err})",
+                            n.table,
+                            n.id,
+                            n.app
+                        );
+                        written.extend(old_entry.cloned());
+                    }
+                }
+            } else if old_entry.is_some() {
+                // Already as Nix says, and strata put it there.
+                written.push(n.clone());
+            }
+        }
+        written.extend(failed_deletes);
+        self.record(written);
+    }
+
+    /// The store changed `table/id`: `apps` is its entries now, `None` when
+    /// the id was deleted. Writes back each portal grant Nix sets there that
+    /// is now different or gone.
+    pub async fn nix_changed(
+        &self,
+        table: &str,
+        id: &str,
+        apps: Option<&HashMap<String, Vec<String>>>,
+    ) {
+        let undone: Vec<NixGrant> = self
+            .nix
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| n.portal() && n.table == table && n.id == id)
+            .filter(|n| apps.and_then(|a| a.get(&n.app)) != Some(&n.values))
+            .cloned()
+            .collect();
+        let Ok(store) = self.store() else { return };
+        for n in undone {
+            tracing::info!(
+                "permissions: {table}/{id} for {:?} was changed; writing back what Nix says",
+                n.app
+            );
+            match store.create(table, id, &n.app, &n.values[0]).await {
+                Ok(()) => {
+                    let mut written = self.written.lock().unwrap().clone();
+                    written.retain(|w| w.key() != n.key());
+                    written.push(n);
+                    self.record(written);
+                }
+                Err(err) => tracing::warn!(
+                    "permissions: cannot write back {table}/{id} for {:?} ({err})",
+                    n.app
+                ),
+            }
+        }
+    }
+
+    /// Keeps `written` as the ledger, in memory and on disk.
+    fn record(&self, written: Vec<NixGrant>) {
+        *self.written.lock().unwrap() = written.clone();
+        let Some(path) = self.ledger.lock().unwrap().clone() else {
+            return;
+        };
+        if let Err(err) = crate::portal::inhibit::recover::save(&path, &Ledger { written }) {
+            tracing::warn!("permissions: cannot save {} ({err})", path.display());
         }
     }
 }
