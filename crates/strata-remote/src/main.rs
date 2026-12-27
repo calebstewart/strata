@@ -8,6 +8,8 @@
 //! - `core`: the connection to strata-core.
 //! - `bridge`: what to post, settle and answer.
 //! - `discord`: twilight: the server, channels, cards and clicks.
+//! - `members`: who else is in the server and whether setup goes on with
+//!   them, and which categories are this bot's.
 //! - `card`, `policy`, `click`: what a card shows, when it offers Allow,
 //!   and when a click is applied.
 //! - `relay`, `render`, `posts`: what of a conversation is posted, as
@@ -18,6 +20,7 @@ mod card;
 mod click;
 mod core;
 mod discord;
+mod members;
 mod policy;
 mod posts;
 mod relay;

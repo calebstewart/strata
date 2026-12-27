@@ -357,12 +357,18 @@ Answer hosted agents' permission requests and questions from your phone, through
 
 **Setting it up.**
 
-1. Create a Discord server just for this.
+1. Create a Discord server just for this. With several machines, give each its own bot (its own application and token) and add them all to the same server.
 2. In the [Developer Portal](https://discord.com/developers/applications), make an application. On its Bot tab, untick **Public Bot** and copy the token.
 3. Click a session's **Remote off** chip in the status strip, or pick **Remote access: set up** in the palette. Paste the token and save. strata keeps the token in your login keyring, never in a file.
 4. If the bot is in no server yet, the dialog shows a link that adds it to yours.
 
-The dialog then shows what the bridge found: the bot, your server, and who it answers. The bot answers only the app's owner, and only in that one server. It refuses a server that has anyone else in it.
+The dialog then shows what the bridge found: the bot, your server, and who it answers. The bot answers only the app's owner, and only in that one server.
+
+**Others in the server.** Setup stops when the server has anyone in it but you and the bot, and the dialog lists them: each bot and each person, whether they are new, and whether they are an Administrator, who can read every channel, private or not. **Go on with them in the server** confirms exactly those, for that server: anyone who joins later stops setup again, until you confirm them too, and a confirmation never carries over to another server. **Remote access: forget** forgets them. Clicks and messages from anyone but you are refused either way, and only you and the bot see its channels; the check is about who can see the server at all.
+
+strata names other bots without asking anything more of Discord. To name people, it needs **Server Members Intent**, on the Bot tab: without it, setup refuses a server with anyone it can't name, and says to turn the intent on or remove them. A server with more than 50 others is refused outright. The check runs whenever Discord is set up (at start, on a reconfigure, and on each retry), not continuously, and without the intent it goes by Discord's member count, which can lag a moment behind someone joining.
+
+**Several machines in one server.** Each machine's bot keeps its own `strata` and `strata intake` categories, which only it and you can see, and never touches another bot's channels. The first is called `strata`; a machine that joins a server where that name is taken names its categories after itself, `strata · desk`. You can rename them, as long as the intake category's name still says "intake": a bot knows its own by their permissions, not their names. `/status` and `/prompt` show once per bot; use the one whose channel you are in.
 
 **Using it.** Click a session's **Remote** chip to step it through **Remote off**, **Remote: requests** and, while **Relay conversations** is on, **Remote: conversation**. `strata agent remote <id> off|requests|conversation` does the same. A session that is on gets its own channel in a private `strata` category. Its requests are posted there:
 

@@ -11,6 +11,12 @@
 // After Save the dialog stays up and shows what the bridge found (the
 // agentRemote part's status): the bot, the server and who it answers, or
 // what is wrong, with the install link while the bot is in no server.
+//
+// When the bot's server has others in it (another machine's strata bot,
+// say), the bridge lists them (agentRemote's server and others) and the
+// dialog shows them, whenever it opens, with "Go on with them in the
+// server" (agent.remote.confirm). That confirms those members for that
+// server only: anyone who joins later is listed again.
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
@@ -34,6 +40,9 @@ PanelWindow {
 
     readonly property var remote: StrataState.parts.agentRemote ?? null
     readonly property bool configured: !!remote && remote.configured === true
+    // Who else the bridge found in the server, to confirm.
+    readonly property var others: !!remote && remote.status === "error" && !!remote.server ? remote.others ?? [] : []
+    property bool confirming: false
 
     screen: FocusedScreen.screen
     visible: open
@@ -121,6 +130,23 @@ PanelWindow {
         });
     }
 
+    function confirm() {
+        if (confirming || others.length === 0)
+            return;
+        confirming = true;
+        error = "";
+        StrataState.call("agent.remote.confirm", {
+            server: remote.server.id,
+            members: others.map(o => o.id)
+        }, err => {
+            confirming = false;
+            if (err)
+                error = err.message ?? String(err);
+            else
+                saved = true;
+        });
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Qt.alpha(Theme.background, 0.6)
@@ -176,7 +202,7 @@ PanelWindow {
                 width: parent.width
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                text: "1. Create a Discord server just for this, and turn on two-factor sign-in for your account.\n2. In the Discord Developer Portal, make an application. On its Bot tab, untick Public Bot and copy the token.\n3. Paste it here and save. strata then shows the link that adds the bot to your server."
+                text: "1. Create a Discord server just for this, and turn on two-factor sign-in for your account. Your other machines' bots can share it.\n2. In the Discord Developer Portal, make an application. On its Bot tab, untick Public Bot and copy the token.\n3. Paste it here and save. strata then shows the link that adds the bot to your server."
                 color: Theme.text3
                 font: Theme.label
             }
@@ -342,6 +368,83 @@ PanelWindow {
                 }
             }
 
+            // Who else is in the server: bots first, then people.
+            Column {
+                visible: root.others.length > 0
+                width: parent.width
+                spacing: Theme.spaceS
+
+                Text {
+                    visible: !root.saved
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: "⚠ " + (root.remote?.detail ?? "The server has others in it")
+                    color: Theme.warn
+                    font: Theme.body
+                }
+
+                Rectangle {
+                    width: parent.width
+                    height: othersList.implicitHeight
+                    radius: Theme.radiusRow
+                    color: "transparent"
+                    border.width: Theme.hairline
+                    border.color: Theme.subtle
+
+                    Column {
+                        id: othersList
+
+                        width: parent.width
+
+                        Repeater {
+                            model: root.others
+
+                            Item {
+                                required property var modelData
+
+                                width: othersList.width
+                                height: otherRow.implicitHeight + 2 * Theme.spaceS
+
+                                Row {
+                                    id: otherRow
+
+                                    x: Theme.spaceM
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: Theme.spaceS
+
+                                    Text {
+                                        id: otherName
+
+                                        textFormat: Text.PlainText
+                                        text: modelData.name
+                                        color: Theme.foreground
+                                        font: Theme.body
+                                    }
+
+                                    Text {
+                                        anchors.baseline: otherName.baseline
+                                        textFormat: Text.PlainText
+                                        text: (modelData.bot ? "bot" : "person") + (modelData.admin ? " · Administrator: reads every channel" : "") + (modelData.confirmed ? " · confirmed" : " · new")
+                                        color: modelData.admin || !modelData.bot ? Theme.warn : Theme.text3
+                                        font: Theme.label
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: "Only you and this bot see its channels, but everyone here sees the server, and an Administrator reads every channel. Going on confirms these, in this server only: anyone who joins later is asked about again."
+                    color: Theme.text3
+                    font: Theme.label
+                }
+            }
+
             Row {
                 anchors.right: parent.right
                 spacing: Theme.spaceS
@@ -354,8 +457,15 @@ PanelWindow {
                 Button {
                     visible: !root.saved || root.remote?.status === "error"
                     label: root.saving ? "Saving…" : root.configured ? "Save" : "Save and turn on"
-                    primary: true
+                    primary: root.others.length === 0
                     onActivated: root.save()
+                }
+
+                Button {
+                    visible: root.others.length > 0
+                    label: root.confirming ? "Confirming…" : "Go on with them in the server"
+                    primary: true
+                    onActivated: root.confirm()
                 }
             }
         }

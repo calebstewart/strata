@@ -399,6 +399,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Remote access's setup dialog: others in the bot's server are
+          # listed and confirmed exactly as shown, offscreen.
+          remote-setup = import ./nix/tests/remote-setup.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The "Delete…" confirm wakes up once it can say what is lost
           # (#178), offscreen.
           delete-confirm = import ./nix/tests/delete-confirm.nix {

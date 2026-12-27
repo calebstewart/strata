@@ -9,6 +9,7 @@
 //! in the server (GUILD_MESSAGES and the privileged MESSAGE_CONTENT), so a
 //! message in a channel can be a prompt.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -36,6 +37,7 @@ use twilight_model::id::Id;
 
 use crate::card::Card;
 use crate::click::Owner;
+use crate::members::{self, Category, Confirmed, Kind, Other, Verdict};
 
 /// The category every session's channel goes in.
 pub const CATEGORY: &str = "strata";
@@ -64,6 +66,17 @@ pub fn install_link(app: u64) -> String {
 pub struct SetupError {
     pub message: String,
     pub link: Option<String>,
+    /// The server has others in it: the server and who, for the owner to
+    /// confirm.
+    pub found: Option<Found>,
+}
+
+/// Who else setup found in the server.
+#[derive(Debug)]
+pub struct Found {
+    pub server: Id<GuildMarker>,
+    pub name: String,
+    pub others: Vec<Other>,
 }
 
 impl SetupError {
@@ -71,6 +84,7 @@ impl SetupError {
         Self {
             message: message.into(),
             link: None,
+            found: None,
         }
     }
 }
@@ -98,8 +112,9 @@ pub struct Discord {
 
 impl Discord {
     /// Finds the owner and the one server from the token alone, checks the
-    /// server has nobody else in it, makes the category and the commands.
-    pub async fn set_up(token: &str) -> Result<Self, SetupError> {
+    /// server has nobody else in it but those the owner confirmed, makes
+    /// the categories and the commands.
+    pub async fn set_up(token: &str, confirmed: Option<&Confirmed>) -> Result<Self, SetupError> {
         let client = Arc::new(Client::new(token.to_owned()));
         let app = client
             .current_user_application()
@@ -131,6 +146,7 @@ impl Discord {
                 return Err(SetupError {
                     message: "the bot is in no server: add it to yours".into(),
                     link: Some(install_link(app.id.get())),
+                    found: None,
                 })
             }
             _ => {
@@ -147,12 +163,6 @@ impl Discord {
             .model()
             .await
             .map_err(|e| SetupError::new(http_err(e)))?;
-        if full.approximate_member_count.unwrap_or(0) > 2 {
-            return Err(SetupError::new(format!(
-                "\"{}\" has others in it: remote access needs a server of your own",
-                full.name
-            )));
-        }
         let me = client
             .current_user()
             .await
@@ -175,6 +185,7 @@ impl Discord {
             .fold(Permissions::empty(), |all, r| all | r.permissions);
         let no_reactions = !granted.contains(Permissions::ADMINISTRATOR)
             && !granted.contains(Permissions::ADD_REACTIONS);
+        let with = check_members(&client, &full, owner, me.id, confirmed).await?;
         let mut discord = Self {
             http: client,
             app: app.id,
@@ -186,28 +197,39 @@ impl Discord {
             category: Id::new(1),
             intake_category: Id::new(1),
             bot: me.id,
-            summary: format!("{} in {}, answering @{owner_name}", me.name, full.name),
+            summary: format!(
+                "{} in {}, answering @{owner_name}{}",
+                me.name,
+                full.name,
+                members::with(&with)
+            ),
             no_reactions,
         };
-        discord.intake_category = discord
-            .ensure_category(me.id, INTAKE_CATEGORY)
+        let mut categories = discord.categories().await.map_err(SetupError::new)?;
+        let host = members::this_host();
+        let intake = discord
+            .ensure_category(&mut categories, Kind::Intake, &host)
             .await
             .map_err(SetupError::new)?;
-        discord.category = discord
-            .ensure_category(me.id, CATEGORY)
+        let sessions = discord
+            .ensure_category(&mut categories, Kind::Sessions, &host)
             .await
             .map_err(SetupError::new)?;
-        // The intakes above the sessions.
-        let positions = [
-            Position::from((discord.intake_category, 0)),
-            Position::from((discord.category, 1)),
-        ];
-        if let Err(err) = discord
-            .http
-            .update_guild_channel_positions(discord.guild, &positions)
-            .await
-        {
-            tracing::warn!("cannot order the categories: {err}");
+        discord.intake_category = Id::new(intake.id);
+        discord.category = Id::new(sessions.id);
+        // Its intakes above its sessions, wherever another bot's are.
+        if intake.position > sessions.position {
+            let positions = [
+                Position::from((discord.intake_category, sessions.position as u64)),
+                Position::from((discord.category, intake.position as u64)),
+            ];
+            if let Err(err) = discord
+                .http
+                .update_guild_channel_positions(discord.guild, &positions)
+                .await
+            {
+                tracing::warn!("cannot order the categories: {err}");
+            }
         }
         discord.set_commands().await.map_err(SetupError::new)?;
         Ok(discord)
@@ -243,11 +265,8 @@ impl Discord {
         ]
     }
 
-    async fn ensure_category(
-        &self,
-        bot: Id<UserMarker>,
-        name: &str,
-    ) -> Result<Id<ChannelMarker>, String> {
+    /// The server's categories, with which are this bot's.
+    async fn categories(&self) -> Result<Vec<Category>, String> {
         let channels = self
             .http
             .guild_channels(self.guild)
@@ -256,16 +275,44 @@ impl Discord {
             .models()
             .await
             .map_err(http_err)?;
-        if let Some(c) = channels
+        Ok(channels
             .iter()
-            .find(|c| c.kind == ChannelType::GuildCategory && c.name.as_deref() == Some(name))
-        {
-            return Ok(c.id);
+            .filter(|c| c.kind == ChannelType::GuildCategory)
+            .map(|c| Category {
+                id: c.id.get(),
+                name: c.name.clone().unwrap_or_default(),
+                position: c.position.unwrap_or(0),
+                ours: self.made(c),
+            })
+            .collect())
+    }
+
+    /// The bot made `channel`: its own member overwrite is on it. Another
+    /// bot's channels, in the same server, are not.
+    fn made(&self, channel: &twilight_model::channel::Channel) -> bool {
+        channel.permission_overwrites.iter().flatten().any(|o| {
+            o.kind == PermissionOverwriteType::Member
+                && o.id.get() == self.bot.get()
+                && o.allow.contains(Permissions::VIEW_CHANNEL)
+        })
+    }
+
+    /// This bot's category of `kind`, made if it has none (and added to
+    /// `categories`).
+    async fn ensure_category(
+        &self,
+        categories: &mut Vec<Category>,
+        kind: Kind,
+        host: &str,
+    ) -> Result<Category, String> {
+        if let Some(c) = members::ours(categories, kind) {
+            return Ok(c.clone());
         }
-        let overwrites = self.private(bot);
+        let name = members::new_name(categories, kind, host);
+        let overwrites = self.private(self.bot);
         let created = self
             .http
-            .create_guild_channel(self.guild, name)
+            .create_guild_channel(self.guild, &name)
             .kind(ChannelType::GuildCategory)
             .permission_overwrites(&overwrites)
             .await
@@ -273,7 +320,14 @@ impl Discord {
             .model()
             .await
             .map_err(http_err)?;
-        Ok(created.id)
+        let c = Category {
+            id: created.id.get(),
+            name,
+            position: created.position.unwrap_or(i32::MAX),
+            ours: true,
+        };
+        categories.push(c.clone());
+        Ok(c)
     }
 
     /// `/status` and `/prompt`, for this server only, usable by nobody but
@@ -344,6 +398,8 @@ impl Discord {
                 c.kind == ChannelType::GuildText
                     && (c.parent_id == Some(self.category)
                         || c.parent_id == Some(self.intake_category))
+                    // Only its own, even in a category it shares.
+                    && self.made(c)
             })
             .map(|c| (c.id, c.topic))
             .collect())
@@ -670,6 +726,147 @@ impl Discord {
             .await
             .map_err(http)?;
         Ok(())
+    }
+}
+
+/// Who else is in the server, and whether setup may go on: the others to
+/// name in the summary, or why not (with them, to confirm).
+///
+/// Everyone is listed when the app has the Server Members Intent. Without
+/// it, bots are known by the role Discord gives each (`tags.bot_id`), and
+/// the member count says how many more there are; those can't be named,
+/// so setup refuses until the intent is on or they leave.
+async fn check_members(
+    client: &Client,
+    full: &twilight_model::guild::Guild,
+    owner: Id<UserMarker>,
+    me: Id<UserMarker>,
+    confirmed: Option<&Confirmed>,
+) -> Result<Vec<Other>, SetupError> {
+    let count = full.approximate_member_count.unwrap_or(0);
+    // One member, the owner, needs no intent.
+    let owner_in = match client.guild_member(full.id, owner).await {
+        Ok(_) => true,
+        Err(e) if status_of(&e) == Some(404) => false,
+        Err(e) => return Err(SetupError::new(http(e))),
+    };
+    if !owner_in {
+        return Err(SetupError::new(format!(
+            "you are not in \"{}\": remote access answers only you, in your own server",
+            full.name
+        )));
+    }
+    if count <= 2 {
+        // The owner and this bot.
+        return Ok(Vec::new());
+    }
+    let admin_roles: HashSet<_> = full
+        .roles
+        .iter()
+        .filter(|r| r.permissions.contains(Permissions::ADMINISTRATOR))
+        .map(|r| r.id)
+        .collect();
+    let everyone_admin = admin_roles.contains(&full.id.cast());
+    let admin = |id: Id<UserMarker>, roles: &[Id<twilight_model::id::marker::RoleMarker>]| {
+        everyone_admin || id == full.owner_id || roles.iter().any(|r| admin_roles.contains(r))
+    };
+    let (others, unnamed) = match client.guild_members(full.id).limit(1000).await {
+        Ok(response) => {
+            let list = response
+                .models()
+                .await
+                .map_err(|e| SetupError::new(http_err(e)))?;
+            let others: Vec<Other> = list
+                .iter()
+                .filter(|m| m.user.id != owner && m.user.id != me)
+                .map(|m| Other {
+                    id: m.user.id.get(),
+                    name: m
+                        .nick
+                        .clone()
+                        .or_else(|| m.user.global_name.clone())
+                        .unwrap_or_else(|| m.user.name.clone()),
+                    bot: m.user.bot,
+                    admin: admin(m.user.id, &m.roles),
+                    confirmed: false,
+                })
+                .collect();
+            // A server past a thousand members: the rest are unnamed.
+            let unnamed = members::unnamed(count, true, others.len());
+            (others, if list.len() < 1000 { 0 } else { unnamed })
+        }
+        Err(e) if status_of(&e) == Some(403) => {
+            let mut bots = Vec::new();
+            for role in full.roles.iter().filter(|r| r.managed) {
+                let Some(id) = role.tags.as_ref().and_then(|t| t.bot_id) else {
+                    continue;
+                };
+                if id == me || id == owner {
+                    continue;
+                }
+                let name = match client.user(id).await {
+                    Ok(r) => r.model().await.map(|u| u.name).unwrap_or(role.name.clone()),
+                    Err(_) => role.name.clone(),
+                };
+                bots.push(Other {
+                    id: id.get(),
+                    name,
+                    bot: true,
+                    admin: everyone_admin
+                        || id == full.owner_id
+                        || role.permissions.contains(Permissions::ADMINISTRATOR),
+                    confirmed: false,
+                });
+            }
+            let unnamed = members::unnamed(count, true, bots.len());
+            (bots, unnamed)
+        }
+        Err(e) => return Err(SetupError::new(http(e))),
+    };
+    let found = |others: Vec<Other>| {
+        Some(Found {
+            server: full.id,
+            name: full.name.clone(),
+            others,
+        })
+    };
+    match members::check(full.id.get(), others, unnamed, confirmed) {
+        Verdict::Go(others) => Ok(others),
+        // More than the dialog can list: they could never all be
+        // confirmed, so none are offered.
+        Verdict::Ask(others) if others.len() > members::MAX_LISTED => Err(SetupError::new(format!(
+            "\"{}\" has {} others in it, too many to confirm: remote access needs a server of your own",
+            full.name,
+            others.len()
+        ))),
+        Verdict::Ask(others) => Err(SetupError {
+            message: format!(
+                "\"{}\" has others in it: confirm them to go on, or remove them",
+                full.name
+            ),
+            link: None,
+            found: found(others),
+        }),
+        // Not even the bots it could name are offered: nobody unnamed
+        // can be confirmed, so there is nothing to go on with.
+        Verdict::Unnamed(count) => Err(SetupError {
+            message: format!(
+                "\"{}\" has {count} {} strata can't name: turn on Server Members Intent \
+                 (the Bot tab) so it can show who, or remove them",
+                full.name,
+                if count == 1 { "member" } else { "members" }
+            ),
+            link: None,
+            found: None,
+        }),
+    }
+}
+
+/// The HTTP status Discord answered with, if it answered.
+fn status_of(err: &twilight_http::Error) -> Option<u16> {
+    match err.kind() {
+        twilight_http::error::ErrorType::Response { status, .. } => Some(status.get()),
+        _ => None,
     }
 }
 
