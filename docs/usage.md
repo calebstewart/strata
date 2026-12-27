@@ -318,6 +318,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 `Mod+Space` opens one search over:
 
 - projects, windows, desktop apps and system actions. A closed project's row says what it still holds ("closed · 4 hidden · 2 agents"), and its hidden windows are listed too: choosing one opens the project;
+- apps' desktop actions ("Firefox: New Private Window"), each its own row, a hidden entry's too but not the hidden entry itself; Enter runs it as the app's own row would, in its terminal if the entry says so ([`palette.hideActions`](configuration.md#palette) leaves an app's out);
 - keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on (with the apps holding it up, if any);
 - timers and alarms: type `timer 10m tea` or `alarm 7:30` ([below](#timers-and-alarms)), and "Cancel timer: …" for each one running;
 - night light: "Turn night light on" or "Turn night light off", saying when the schedule takes over again ("back on tomorrow at 16:32"), while hyprsunset runs;

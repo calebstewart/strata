@@ -18,7 +18,10 @@
 // The data comes from StrataState (the projects part, window.list) and
 // Quickshell's own desktop entry index; ranking, frecency and launching
 // apps go through strata-core (palette.rank / palette.record / app.launch)
-// so this file holds no scoring rules and starts no apps itself.
+// so this file holds no scoring rules and starts no apps itself. Each app's
+// desktop actions ("Firefox: New Private Window") are rows of their own, a
+// hidden entry's too, but for the desktop ids in
+// programs.strata.palette.hideActions (#514, entries.js `apps`).
 //
 // Every agent has a "Go to" entry (entries.js), and each of the overlay's
 // toggles (focus mode, Wi-Fi, Bluetooth, muting the output and the mic) an
@@ -1280,19 +1283,10 @@ PanelWindow {
                 power: a
             });
         }
-        for (const app of DesktopEntries.applications.values) {
-            if (app.noDisplay)
-                continue;
-            out.push({
-                kind: "app",
-                icon: iconFor(app.icon),
-                key: app.id,
-                label: app.name,
-                extra: [app.genericName, app.comment, app.keywords.join(" ")].join(" "),
-                hint: app.genericName,
-                app: app
-            });
-        }
+        // The desktop apps, and each one's desktop actions, a hidden entry's
+        // too (#514, entries.js apps).
+        for (const e of Entries.apps(DesktopEntries.applications.values, ShellConfig.paletteHideActions, iconFor))
+            out.push(e);
         return out;
     }
 
@@ -1466,6 +1460,16 @@ PanelWindow {
             StrataState.call("clipboard.clear", {}, err => err ? fail(err.message) : done(entry));
         } else if (entry.power) {
             goAhead(entry);
+        } else if (entry.desktopAction) {
+            // A desktop action (#514): its own Exec, launched as its entry is
+            // (named for the entry's id, so portals see the app's id).
+            const act = entry.desktopAction;
+            StrataState.call("app.launch", {
+                exec: act.exec,
+                name: act.name,
+                cwd: act.cwd,
+                terminal: act.terminal
+            }, err => err ? fail("Cannot launch " + act.label + ": " + err.message) : done(entry));
         } else if (entry.app) {
             const app = entry.app;
             StrataState.call("app.launch", {

@@ -1,5 +1,5 @@
-// The palette's agent sessions, system toggles and project actions
-// (shell/palette/entries.js);
+// The palette's agent sessions, system toggles, project actions and
+// desktop apps with their actions (shell/palette/entries.js);
 // run by nix/tests/palette-entries.nix. The agents and devices are synthetic.
 import QtQuick
 import QtTest
@@ -410,5 +410,79 @@ TestCase {
         compare(Entries.elapsedText(725 * 1000), "12:05");
         compare(Entries.elapsedText(3723 * 1000), "1:02:03");
         compare(Entries.elapsedText(-5), "0:00");
+    }
+
+    function app(id, extra) {
+        return Object.assign({ id: id, name: id, genericName: "", comment: "", keywords: [], icon: id + "-icon",
+            noDisplay: false, workingDirectory: "", runInTerminal: false, actions: [] }, extra ?? {});
+    }
+
+    readonly property var desktop: [
+        app("firefox", { name: "Firefox", genericName: "Web Browser", keywords: ["web"], actions: [
+            { id: "new-window", name: "New Window", icon: "", execString: "firefox --new-window %u" },
+            { id: "new-private-window", name: "New Private Window", icon: "private", execString: "firefox --private-window %u" }] }),
+        app("art.calebstew.NixOSUpdateManager", { name: "NixOS Updates", noDisplay: true, workingDirectory: "/var/empty", runInTerminal: true, actions: [
+            { id: "check", name: "Check for updates", icon: "", execString: "nixos-update-manager check" }] }),
+        app("helper", { noDisplay: true }),
+        app("dbus-only", { name: "DBus", actions: [
+            { id: "x", name: "X", icon: "", execString: "" },
+            { id: "", name: "No id", icon: "", execString: "a" },
+            { id: "y", name: "", icon: "", execString: "b" }] })
+    ]
+
+    function row(list, key) {
+        return list.find(e => e.key === key);
+    }
+
+    // Each entry, then its actions; a hidden entry only its actions, and
+    // an action with no Exec, id or name is left out.
+    function test_apps_list_each_entry_then_its_actions() {
+        compare(keys(Entries.apps(desktop, [], null)), ["firefox", "firefox/new-window", "firefox/new-private-window",
+            "art.calebstew.NixOSUpdateManager/check", "dbus-only"]);
+    }
+
+    // An action row launches its own Exec under the entry's id, never
+    // through `app` (that would run the entry's Exec).
+    function test_action_rows_label_kind_and_launch() {
+        const list = Entries.apps(desktop, [], null);
+        const r = row(list, "firefox/new-private-window");
+        compare(r.kind, "app");
+        compare(r.label, "Firefox: New Private Window");
+        compare(r.icon, "private");
+        compare(r.app, undefined);
+        compare(r.desktopAction.exec, "firefox --private-window %u");
+        compare(r.desktopAction.name, "firefox");
+        compare(r.desktopAction.cwd, undefined);
+        compare(r.desktopAction.terminal, false);
+        compare(r.desktopAction.label, "Firefox: New Private Window");
+        compare(row(list, "firefox/new-window").icon, "firefox-icon");
+    }
+
+    function test_hidden_entry_lists_its_actions_not_itself() {
+        const list = Entries.apps(desktop, [], null);
+        const r = row(list, "art.calebstew.NixOSUpdateManager/check");
+        compare(r.label, "NixOS Updates: Check for updates");
+        compare(r.desktopAction.cwd, "/var/empty");
+        compare(r.desktopAction.terminal, true);
+        compare(r.desktopAction.name, "art.calebstew.NixOSUpdateManager");
+        compare(row(list, "art.calebstew.NixOSUpdateManager"), undefined);
+    }
+
+    function test_entry_row_is_unchanged() {
+        const r = row(Entries.apps(desktop, [], null), "firefox");
+        compare(r.kind, "app");
+        compare(r.icon, "firefox-icon");
+        compare(r.label, "Firefox");
+        compare(r.extra, "Web Browser" + " " + "" + " " + "web");
+        compare(r.hint, "Web Browser");
+        verify(r.app === desktop[0]);
+        compare(Entries.apps(desktop, [], n => "img:" + n)[0].icon, "img:firefox-icon");
+    }
+
+    function test_hide_actions_by_desktop_id() {
+        compare(keys(Entries.apps(desktop, ["firefox", "art.calebstew.NixOSUpdateManager.desktop"], null)), ["firefox", "dbus-only"]);
+        verify(row(Entries.apps(desktop, ["Firefox"], null), "firefox/new-window") !== undefined);
+        compare(Entries.apps(null, null, null), []);
+        compare(keys(Entries.apps(desktop, undefined, null)).length, 5);
     }
 }

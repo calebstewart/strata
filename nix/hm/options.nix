@@ -164,16 +164,32 @@ in
 
     # The colours' old name (#520): they are {option}`colors` now. The slots
     # stay, hidden, so that a config still setting them fails with a pointer
-    # (services.nix), and `palette` is free for the command palette's own
-    # options.
-    palette = lib.genAttrs theme.slots (
-      _:
-      lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        visible = false;
-      }
-    );
+    # (services.nix). `palette` also holds the command palette's own
+    # options (`hideActions`).
+    palette =
+      lib.genAttrs theme.slots (
+        _:
+        lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          visible = false;
+        }
+      )
+      // {
+        # The command palette (#514).
+        hideActions = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          example = [ "firefox" ];
+          description = ''
+            Desktop ids (the desktop file's name without `.desktop`) whose
+            desktop actions ("New Window", "Check for updates") the palette
+            does not list. The app's own row stays. The palette lists every
+            entry's actions by default, a hidden (`NoDisplay=true`) entry's
+            too.
+          '';
+        };
+      };
 
     layout = {
       enable = lib.mkOption {

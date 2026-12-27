@@ -1,11 +1,12 @@
 # The Quickshell configuration: the QML under shell/ plus a generated
 # Theme.qml and ShellConfig.qml (the settings the shell reads: the suspend
 # command, the overlay's tiles, sliders and hold
-# delay, the tray items kept out of the overlay, and the desktop's widgets).
+# delay, the tray items kept out of the overlay, the desktop actions kept
+# out of the palette, and the desktop's widgets).
 #
 # The palette, scale and font families are override arguments
 # (`themePalette`, `uiScale`, `uiFonts`, `uiReducedMotion`, `suspendCommand`,
-# `overlayTiles`, `overlaySliders`, `overlayHoldDelay`, `trayHidden`, `desktopWidgets`, `scratchPanel`; not `palette`, which callPackage
+# `overlayTiles`, `overlaySliders`, `overlayHoldDelay`, `trayHidden`, `paletteHideActions`, `desktopWidgets`, `scratchPanel`; not `palette`, which callPackage
 # would fill with the nixpkgs package of that name), so the home-manager
 # module recolours the shell with `.override { themePalette = ...; }` and
 # only this runCommand is rebuilt. `uiFonts` holds family names only
@@ -46,6 +47,9 @@
   overlayHoldDelay ? 0,
   # programs.strata.tray.hidden (#343): tray items the overlay leaves out.
   trayHidden ? [ ],
+  # programs.strata.palette.hideActions (#514): desktop ids whose desktop
+  # actions the palette leaves out.
+  paletteHideActions ? [ ],
   # programs.strata.desktop.widgets (#403): the widgets on an empty
   # desktop, in order; [] for none.
   desktopWidgets ? [
@@ -115,6 +119,9 @@ runCommand "strata-shell-0.1.0"
           // programs.strata.tray.hidden: tray items (by app id or the
           // item's Id) the overlay leaves out; the palette still lists them.
           readonly property var trayHidden: ${builtins.toJSON trayHidden}
+          // programs.strata.palette.hideActions: desktop ids whose desktop
+          // actions the palette does not list (the entries still are).
+          readonly property var paletteHideActions: ${builtins.toJSON paletteHideActions}
           // programs.strata.desktop.widgets: the widgets on an empty
           // desktop, in order; [] when the desktop is off.
           readonly property var desktopWidgets: ${builtins.toJSON desktopWidgets}
@@ -144,6 +151,7 @@ runCommand "strata-shell-0.1.0"
         overlaySliders
         overlayHoldDelay
         trayHidden
+        paletteHideActions
         desktopWidgets
         scratchPanel
         ;
