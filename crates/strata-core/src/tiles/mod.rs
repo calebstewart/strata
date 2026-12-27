@@ -198,6 +198,9 @@ pub struct Props {
     /// 0 to 1; below 0, no level (the slider shows "--").
     pub level: f64,
     pub step: f64,
+    /// How far along the tile's work is, 0 to 1, shown as a fill across
+    /// the tile (#522); below 0, none. Every kind but slider.
+    pub progress: f64,
     pub items: Vec<Item>,
     pub items_title: String,
 }
@@ -215,6 +218,7 @@ impl Default for Props {
             enabled: true,
             level: -1.0,
             step: 0.05,
+            progress: -1.0,
             items: Vec::new(),
             items_title: String::new(),
         }
@@ -377,6 +381,11 @@ impl Props {
                     next.level = if l < 0.0 { -1.0 } else { l.min(1.0) };
                 }
                 "step" => next.step = want_num(k, v)?.clamp(0.01, 0.5),
+                // A slider's level is its fill already.
+                "progress" if kind != Kind::Slider => {
+                    let p = want_num(k, v)?;
+                    next.progress = if p < 0.0 { -1.0 } else { p.min(1.0) };
+                }
                 "items" if kind.has_items() => {
                     let Val::Dicts(rows) = v else {
                         return Err(Invalid("items must be an array of dictionaries".into()));
@@ -981,6 +990,7 @@ impl Tiles {
                     "enabled": p.enabled,
                     "level": p.level,
                     "step": p.step,
+                    "progress": p.progress,
                     "items": p.items.iter().map(|i| json!({
                         "id": i.id,
                         "label": i.label,

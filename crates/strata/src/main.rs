@@ -694,6 +694,10 @@ struct TileArgs {
     /// A slider's level, 0 to 1.
     #[arg(long)]
     level: Option<f64>,
+    /// How far along the tile's work is, 0 to 1, shown as a fill across
+    /// the tile; below 0, none. Not for a slider.
+    #[arg(long, allow_negative_numbers = true)]
+    progress: Option<f64>,
     /// Menu rows, as a JSON array of {id, label, meta, current, glyph}.
     #[arg(long)]
     items: Option<String>,
@@ -728,6 +732,7 @@ impl TileArgs {
             ("glyph-path", self.glyph_path),
             ("icon", self.icon),
             ("level", self.level.map(|l| l.to_string())),
+            ("progress", self.progress.map(|p| p.to_string())),
             ("items", self.items),
             ("items-title", self.items_title),
         ] {

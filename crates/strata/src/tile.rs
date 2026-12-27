@@ -9,7 +9,7 @@
 //!   true`, `action select music`, `action level 0.4`, `action press`,
 //!   `action open true`.
 //! - stdin takes one update per line, `key=value`: `on`, `enabled` are
-//!   `true` or `false`; `level`, `step` numbers; `items` a JSON array of
+//!   `true` or `false`; `level`, `step`, `progress` numbers; `items` a JSON array of
 //!   rows; anything else a string. An update strata refuses is reported on
 //!   stderr and the command goes on. The end of stdin ends nothing.
 //! - Only signals from the service's own connection are believed.
@@ -45,7 +45,7 @@ pub fn value(key: &str, raw: &str) -> Result<OwnedValue, String> {
             "false" => Value::from(false),
             _ => return Err(format!("{key} must be true or false")),
         },
-        "level" | "step" => Value::from(
+        "level" | "step" | "progress" => Value::from(
             raw.parse::<f64>()
                 .map_err(|_| format!("{key} must be a number"))?,
         ),
@@ -277,6 +277,11 @@ mod tests {
         assert!(value("on", "yes").is_err());
         assert_eq!(f64::try_from(value("level", "0.4").unwrap()).unwrap(), 0.4);
         assert!(value("level", "lots").is_err());
+        assert_eq!(
+            f64::try_from(value("progress", "0.44").unwrap()).unwrap(),
+            0.44
+        );
+        assert!(value("progress", "44%").is_err());
         assert_eq!(
             String::try_from(value("value", "Up to date").unwrap()).unwrap(),
             "Up to date"
