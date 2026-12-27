@@ -276,6 +276,10 @@ rec {
       # flashes them. Was 400 ms; most of the second the widgets once took
       # to show was this and Hyprland's own fade of the new layer.
       grace = 250;
+      # A busy tile's band (#532): one pass across the tile, then the rest
+      # before the next.
+      sweep = 1400;
+      sweepRest = 600;
     };
 
     # Qt date/time formats: `23:04`, `Friday, 18 December`, and `Fri` (a
@@ -507,6 +511,9 @@ rec {
           readonly property int motionDwell: ${num t.motion.dwell}
           // An emptied workspace waits this long before its desktop widgets fade in.
           readonly property int motionGrace: ${num t.motion.grace}
+          // A busy tile's band: one pass across it, then a rest off its edge.
+          readonly property int motionSweep: ${num t.motion.sweep}
+          readonly property int motionSweepRest: ${num t.motion.sweepRest}
           readonly property int motionEasing: Easing.OutCubic
 
           // Reduced motion (programs.strata.ui.reducedMotion), which the

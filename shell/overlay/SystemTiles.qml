@@ -1776,6 +1776,8 @@ Column {
                 // A gone tile's progress would be stale.
                 progress: t?.gone ? -1 : t?.progress ?? -1
                 progressMuted: !live
+                busy: !(t?.gone ?? true) && (t?.busy ?? false)
+                animate: block.shown
                 chevron: block.externalHasList(t)
                 clickable: live && (t.kind === "button" || block.externalHasList(t))
                 open: block.openList === listName

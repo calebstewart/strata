@@ -14,6 +14,14 @@
 // the `connected` tint. The fill glides to a new level (it jumps under
 // reduced motion) and fades out when the progress is cleared.
 //
+// A `busy` tile with no progress (#532) has a soft band of the same tone
+// sweep across it from the left, behind its content, a pass and a rest at
+// a time, stronger over the `connected` tint. It runs only while `animate`
+// (the shade is shown), and starts each time from the left. Under reduced
+// motion it stands still in the middle, wider, so it is clear at both
+// sides: neither the tint (top to bottom) nor a fill (from the left edge).
+// Progress wins: the band fades out as the fill fades in.
+//
 // With `meters` (spend's usage limit windows), the value and detail give
 // way to one labelled bar per meter, and `aside` (the dollar figure) moves
 // to the eyebrow's line.
@@ -64,6 +72,11 @@ Rectangle {
     readonly property bool progressed: progress >= 0
     // The fill in text3, not the accent: the tile takes no input now.
     property bool progressMuted: false
+    // Working, with no figure: a band sweeps across the tile while there is
+    // no progress.
+    property bool busy: false
+    // The band may move: the shade is on screen.
+    property bool animate: true
     // Tinted with the accent: on a network, or a device connected.
     property bool connected: false
     // Outlined with the accent, not filled: kept up by someone else.
@@ -179,6 +192,103 @@ Rectangle {
             height: parent.height
             visible: progressFill.level > 0 && progressFill.level < 1
             color: Qt.alpha(progressFill.tone, tile.progressMuted ? 0.5 : 0.65)
+        }
+    }
+
+    // The busy band, beside the progress fill. A tile-sized Rectangle with
+    // the tile's radius, so the band keeps the tile's rounded corners as it
+    // crosses them; its stops move with `phase`, clamped to the tile.
+    Item {
+        id: busyBand
+
+        readonly property bool shown: tile.busy && !tile.progressed
+        readonly property bool still: Theme.reducedMotion
+        readonly property color tone: tile.progressMuted ? Theme.text3 : Theme.accent
+        // The band's width, as a share of the tile's.
+        readonly property real span: still ? 0.7 : 0.45
+        readonly property real peak: tile.progressMuted ? (still ? 0.14 : 0.16) : tile.connected ? (still ? 0.24 : 0.28) : (still ? 0.18 : 0.2)
+        // 0: the band just off the left edge; 1: just off the right.
+        property real phase: 0
+        // Its middle, across the tile (0 to 1).
+        readonly property real centre: still ? 0.5 : -span / 2 + phase * (1 + span)
+        readonly property bool sweeping: sweep.running
+
+        // The profile's alpha at `d` from the middle: soft on both sides.
+        function alphaAt(d: real): real {
+            const r = Math.abs(d) / (span / 2);
+            if (r >= 1)
+                return 0;
+            return peak * (r <= 0.5 ? 1 - 1.1 * r : 0.9 * (1 - r));
+        }
+        function stopAt(offset: real): real {
+            return Math.max(0, Math.min(1, centre + offset * span / 2));
+        }
+        function colorAt(offset: real): color {
+            return Qt.alpha(tone, alphaAt(stopAt(offset) - centre));
+        }
+
+        objectName: "busyBand"
+        anchors.fill: parent
+        visible: opacity > 0
+        opacity: shown ? 1 : 0
+
+        Behavior on opacity {
+            NumberAnimation {
+                duration: busyBand.shown ? Theme.motionFast : Theme.motionNormal
+            }
+        }
+
+        SequentialAnimation {
+            id: sweep
+
+            running: busyBand.visible && tile.animate && !busyBand.still
+            loops: Animation.Infinite
+            // It goes on as the band fades out. Each run starts from the left.
+            onRunningChanged: {
+                if (!running)
+                    busyBand.phase = 0;
+            }
+
+            NumberAnimation {
+                target: busyBand
+                property: "phase"
+                from: 0
+                to: 1
+                duration: Theme.motionSweep
+                easing.type: Easing.InOutSine
+            }
+            PauseAnimation {
+                duration: Theme.motionSweepRest
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: tile.radius
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+
+                GradientStop {
+                    position: busyBand.stopAt(-1)
+                    color: busyBand.colorAt(-1)
+                }
+                GradientStop {
+                    position: busyBand.stopAt(-0.5)
+                    color: busyBand.colorAt(-0.5)
+                }
+                GradientStop {
+                    position: busyBand.stopAt(0)
+                    color: busyBand.colorAt(0)
+                }
+                GradientStop {
+                    position: busyBand.stopAt(0.5)
+                    color: busyBand.colorAt(0.5)
+                }
+                GradientStop {
+                    position: busyBand.stopAt(1)
+                    color: busyBand.colorAt(1)
+                }
+            }
         }
     }
 

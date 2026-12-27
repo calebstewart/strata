@@ -2583,7 +2583,7 @@ Rectangle {
         // External tiles (#367): the `tiles` part's entries.
         function extTile(key, fields) {
             const [app, id] = key.split("/");
-            return Object.assign({ key: key, app: app, id: id, kind: "toggle", label: id, value: "", detail: "", glyph: "", glyphPath: "", icon: "", on: false, enabled: true, level: -1, step: 0.05, progress: -1, items: [], itemsTitle: "", nix: false, gone: false, waiting: false }, fields);
+            return Object.assign({ key: key, app: app, id: id, kind: "toggle", label: id, value: "", detail: "", glyph: "", glyphPath: "", icon: "", on: false, enabled: true, level: -1, step: 0.05, progress: -1, busy: false, items: [], itemsTitle: "", nix: false, gone: false, waiting: false }, fields);
         }
 
         function externalTiles() {
@@ -2762,6 +2762,79 @@ Rectangle {
             block.external = tile({ progress: 0.3, gone: true });
             compare(t.progress, -1);
             tryVerify(() => !fill.visible);
+        }
+
+        // #532: busy sweeps a band across the tile while the shade is
+        // shown; progress wins; reduced motion holds it still, centred.
+        function test_an_external_tile_busy() {
+            block.tileNames = ["network", "external"];
+            const tile = fields => ({ server: "owned", requests: [], tiles: [extTile("org.a.A/build", Object.assign({ kind: "text", label: "Build", value: "Evaluating" }, fields))] });
+            block.external = tile({});
+            powerRowShown();
+            const t = externalTiles()[0];
+            const band = findChild(t, "busyBand");
+            const fill = findChild(t, "progressFill");
+            verify(band);
+            try {
+                verify(!t.busy);
+                verify(!band.visible);
+                // Hidden shade: there, but nothing moves.
+                block.external = tile({ busy: true });
+                verify(t.busy);
+                tryVerify(() => band.visible && band.opacity === 1);
+                verify(!t.animate);
+                verify(!band.sweeping);
+                compare(band.phase, 0);
+                // Shown: it sweeps, from the left.
+                block.shown = true;
+                verify(band.sweeping);
+                tryVerify(() => band.phase > 0.1);
+                // Hidden again: it stops, back at the left.
+                block.shown = false;
+                verify(!band.sweeping);
+                compare(band.phase, 0);
+                block.shown = true;
+                verify(band.sweeping);
+                // Progress wins: the band fades out as the fill comes in.
+                block.external = tile({ busy: true, progress: 0.4 });
+                tryVerify(() => fill.visible && fill.opacity === 1);
+                tryVerify(() => !band.visible);
+                verify(!band.sweeping);
+                // Cleared while still busy: the band is back.
+                block.external = tile({ busy: true, progress: -1 });
+                tryVerify(() => band.visible && band.opacity === 1 && band.sweeping);
+                // Over the tint, stronger; disabled, in text3.
+                const plain = band.peak;
+                block.external = tile({ busy: true, on: true, kind: "toggle" });
+                tryVerify(() => t.connected);
+                verify(band.peak > plain);
+                block.external = tile({ busy: true, enabled: false });
+                verify(t.progressMuted);
+                compare(band.tone, Theme.text3);
+                verify(band.visible);
+                // Its app left: no stale band.
+                block.external = tile({ busy: true, gone: true });
+                verify(!t.busy);
+                tryVerify(() => !band.visible);
+                // Reduced motion: still, in the middle, and wider.
+                block.external = tile({ busy: true });
+                tryVerify(() => band.visible);
+                const span = band.span;
+                Theme.reducedMotion = true;
+                verify(!band.sweeping);
+                compare(band.centre, 0.5);
+                verify(band.span > span);
+                // Clear at both edges, strongest in the middle.
+                compare(band.alphaAt(0.5), 0);
+                compare(band.alphaAt(-0.5), 0);
+                verify(band.alphaAt(0) > 0);
+                // Done: it fades out.
+                block.external = tile({ busy: false });
+                tryVerify(() => !band.visible);
+            } finally {
+                Theme.reducedMotion = false;
+                block.shown = false;
+            }
         }
 
         function test_an_external_slider() {
