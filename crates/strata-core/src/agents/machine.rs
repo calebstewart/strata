@@ -170,6 +170,14 @@ pub struct Agent {
     /// from the store, the one stored. Not stored. The Auto and Bypass toast
     /// (`attention::modes`) announces only a change from it.
     pub start_mode: Option<String>,
+    /// The user approved its plan (`approvePlan`) and its session has not
+    /// reported a mode since: the next change out of plan is the plan's
+    /// exit. Not stored.
+    pub plan_approved: bool,
+    /// The mode an approved plan took it out of plan mode into, while it is
+    /// still in it (never bypass): the Auto toast leaves it out, as the
+    /// user's own act. Not stored.
+    pub approved_mode: Option<String>,
     /// For an intake agent (`super::intake`): the project it takes in work
     /// for. It runs in the project's main checkout, with no worktree.
     pub intake: Option<i64>,
@@ -220,6 +228,8 @@ impl Agent {
             model: None,
             permission_mode: None,
             start_mode: None,
+            plan_approved: false,
+            approved_mode: None,
             intake: None,
             remote: false,
             relay: false,

@@ -12095,6 +12095,93 @@ async fn a_plan_is_shown_as_a_design_and_answered_only_on_its_card() {
     );
 }
 
+/// The mode an approved plan moved `id` into, as the Auto toast sees it.
+fn approved_mode_of(service: &AgentService, id: &str) -> Option<String> {
+    service
+        .list()
+        .into_iter()
+        .find(|a| a.id == id)
+        .unwrap()
+        .approved_mode
+}
+
+#[tokio::test]
+async fn leaving_plan_on_an_approved_plan_is_marked_for_the_auto_toast() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (id, session, _tree, _dir) = agent_with_design(&f, &service).await;
+    let plan = |tool_use_id: &str| request(tool_use_id, "ExitPlanMode", json!({"plan": "# Go"}));
+
+    // Out of focus, design_open asks first: a design request.
+    let asked = service
+        .host_design(&session, "open", Some(".strata/design/settings.html"))
+        .await
+        .unwrap();
+    assert_eq!(asked["pending"], true);
+    let kinds = |f: &Fixture| -> Vec<String> {
+        requests_part(f)
+            .iter()
+            .map(|r| r["kind"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Kept planning, then switched to auto some other way: not the plan's.
+    // The design request stays for the next round.
+    let rid = service
+        .host_request(&session, &plan("toolu_p1"), 5)
+        .unwrap()
+        .id
+        .unwrap();
+    assert_eq!(kinds(&f), ["design", "plan"]);
+    service
+        .answer_request(answer(rid, json!({"decision": "deny"})))
+        .await
+        .unwrap();
+    assert_eq!(kinds(&f), ["design"]);
+    plan_mode(&service, &session, "auto");
+    assert_eq!(approved_mode_of(&service, &id), None);
+
+    // Approved: the mode it leaves plan into is the user's.
+    plan_mode(&service, &session, "plan");
+    let rid = service
+        .host_request(&session, &plan("toolu_p2"), 6)
+        .unwrap()
+        .id
+        .unwrap();
+    service
+        .answer_request(answer(rid, json!({"decision": "approvePlan"})))
+        .await
+        .unwrap();
+    // Approved: the design request is settled with the plan.
+    assert!(kinds(&f).is_empty(), "{:?}", kinds(&f));
+    assert_eq!(approved_mode_of(&service, &id), None);
+    plan_mode(&service, &session, "auto");
+    assert_eq!(approved_mode_of(&service, &id).as_deref(), Some("auto"));
+    // Any change after it is news again.
+    plan_mode(&service, &session, "default");
+    assert_eq!(approved_mode_of(&service, &id), None);
+    plan_mode(&service, &session, "auto");
+    assert_eq!(approved_mode_of(&service, &id), None);
+
+    // Approved, but switched by hand before the session left plan: not the
+    // plan's exit.
+    plan_mode(&service, &session, "plan");
+    let rid = service
+        .host_request(&session, &plan("toolu_p3"), 7)
+        .unwrap()
+        .id
+        .unwrap();
+    service
+        .answer_request(answer(rid, json!({"decision": "approvePlan"})))
+        .await
+        .unwrap();
+    service.set_mode(&id, "acceptEdits", false).await.unwrap();
+    plan_mode(&service, &session, "auto");
+    assert_eq!(approved_mode_of(&service, &id), None);
+    let _ = host;
+}
+
 #[tokio::test]
 async fn a_plan_out_of_focus_waits_on_its_card_and_no_rule_approves_one() {
     let f = Fixture::new();

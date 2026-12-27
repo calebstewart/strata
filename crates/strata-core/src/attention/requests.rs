@@ -18,9 +18,12 @@
 //! - A plan (`ExitPlanMode`) toasts with **Keep planning** and **Open**,
 //!   never Allow: a plan is approved only in the agent window, where Open
 //!   goes.
-//! - A design request (the agent wants to show a design) toasts with
-//!   **Open** and **Dismiss**: Open shows the design, which is only a file
-//!   in the agent's worktree.
+//! - A design request (the agent wants to show a design) does not toast.
+//!   An agent opens a design only in plan mode, and the design is approved
+//!   with the plan, so the plan's toast (`ExitPlanMode`) stands for it: one
+//!   toast a round, not "wants to show a design" and then "has a plan for
+//!   you". The request waits on its card in the agent window, where the
+//!   plan toast's Open goes.
 //! - Several requests from one agent fold into one toast ("flaky-test: 3
 //!   requests"). It shows the oldest, and Allow and Deny answer that one;
 //!   the toast then moves on to the next.
@@ -108,7 +111,6 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
     let first = requests[0];
     let name = &first.agent_name;
     let question = first.kind == "question";
-    let design = first.kind == "design";
     let plan = first.kind == "plan";
     let summary = if requests.len() > 1 {
         format!("{name}: {} requests", requests.len())
@@ -116,8 +118,6 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
         format!("{name} has a question")
     } else if plan {
         format!("{name} has a plan for you")
-    } else if design {
-        format!("{name} wants to show a design")
     } else if first.tool == "Bash" {
         format!("{name} wants to run Bash")
     } else {
@@ -150,20 +150,6 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
         actions.push(Action {
             key: "open".into(),
             label: "Open".into(),
-        });
-    } else if design {
-        body = cut(
-            &clean_input(first.target.as_deref().unwrap_or(&first.summary)),
-            FIT_CHARS,
-        );
-        allowable = Some(first.id);
-        actions.push(Action {
-            key: format!("allow:{}", first.id),
-            label: "Open".into(),
-        });
-        actions.push(Action {
-            key: format!("deny:{}", first.id),
-            label: "Dismiss".into(),
         });
     } else {
         let shown = clean_input(first.target.as_deref().unwrap_or(&first.summary));
@@ -250,7 +236,8 @@ impl Bridge {
     /// first, as `agent.request.list` has them).
     pub fn sync(&mut self, requests: &[RequestInfo]) {
         let mut groups: Vec<(&str, Vec<&RequestInfo>)> = Vec::new();
-        for r in requests {
+        // Design requests are left to the plan's toast.
+        for r in requests.iter().filter(|r| r.kind != "design") {
             match groups.iter_mut().find(|(agent, _)| *agent == r.agent) {
                 Some((_, group)) => group.push(r),
                 None => groups.push((&r.agent, vec![r])),
@@ -561,45 +548,57 @@ mod tests {
         assert_eq!(f.toasts()[0]["summary"], "flaky-test wants to run Bash");
     }
 
-    #[tokio::test]
-    async fn a_design_request_toasts_with_open_and_dismiss() {
-        let mut f = Fixture::new();
-        let mut d = request(5, "a", "mcp__strata__design_open", json!({}));
+    fn design(id: i64) -> RequestInfo {
+        let mut d = request(id, "a", "mcp__strata__design_open", json!({}));
         d.kind = "design";
         d.summary = "Open design settings.html".into();
         d.target = Some(".strata/design/settings.html".into());
         d.can_always_allow = false;
-        f.bridge.sync(&[d]);
-        let t = f.toasts().remove(0);
-        assert_eq!(t["summary"], "flaky-test wants to show a design");
-        assert_eq!(t["body"], ".strata/design/settings.html");
-        assert_eq!(keys(&t), ["default", "allow:5", "deny:5"]);
-        let labels: Vec<&str> = t["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a["label"].as_str().unwrap())
-            .collect();
-        assert_eq!(labels[1..], ["Open", "Dismiss"]);
-        let id = t["id"].as_u64().unwrap() as u32;
-        assert_eq!(
-            f.click(id, "allow:5"),
-            [Effect::Answer {
-                request: 5,
-                decision: Decision::Allow
-            }]
-        );
+        d
+    }
+
+    fn plan(id: i64) -> RequestInfo {
+        let mut p = request(id, "a", "ExitPlanMode", json!({"plan": "# Ship it"}));
+        p.kind = "plan";
+        p.summary = "Plan: Ship it".into();
+        p.target = Some(".strata/design/plan.html".into());
+        p.can_always_allow = false;
+        p
+    }
+
+    #[tokio::test]
+    async fn a_design_then_its_plan_raise_one_toast() {
+        let mut f = Fixture::new();
+        // design_open in plan mode: the request waits on its card, quietly.
+        f.bridge.sync(&[design(5)]);
+        assert!(f.toasts().is_empty());
+        assert!(f.history().is_empty());
+        // ExitPlanMode: one toast, the plan's.
+        f.bridge.sync(&[design(5), plan(6)]);
+        let toasts = f.toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0]["summary"], "flaky-test has a plan for you");
+        assert_eq!(keys(&toasts[0]), ["default", "deny:6", "open"]);
+        // Keep planning: the design request may stay, the toast goes with
+        // the plan.
+        f.bridge.sync(&[design(5)]);
+        assert!(f.toasts().is_empty());
+        assert!(f.history().is_empty());
+        // Another request of the agent's still toasts, alone.
+        f.bridge.sync(&[design(5), bash(7, "ls")]);
+        let toasts = f.toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0]["summary"], "flaky-test wants to run Bash");
+        // And folds with the next plan.
+        f.bridge.sync(&[design(5), bash(7, "ls"), plan(8)]);
+        assert_eq!(f.toasts()[0]["summary"], "flaky-test: 2 requests");
+        assert_eq!(f.history().len(), 1);
     }
 
     #[tokio::test]
     async fn a_plan_toasts_with_keep_planning_and_open_never_allow() {
         let mut f = Fixture::new();
-        let mut p = request(6, "a", "ExitPlanMode", json!({"plan": "# Ship it"}));
-        p.kind = "plan";
-        p.summary = "Plan: Ship it".into();
-        p.target = Some(".strata/design/plan.html".into());
-        p.can_always_allow = false;
-        f.bridge.sync(&[p]);
+        f.bridge.sync(&[plan(6)]);
         let t = f.toasts().remove(0);
         assert_eq!(t["summary"], "flaky-test has a plan for you");
         assert_eq!(t["body"], "Plan: Ship it\nApprove it in the agent window.");

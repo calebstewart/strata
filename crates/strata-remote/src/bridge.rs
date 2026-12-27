@@ -329,10 +329,12 @@ pub fn plan(world: &World, channels: &HashSet<String>, posted: &HashSet<i64>, no
     close.sort();
     p.close = close;
     let delay = i64::from(world.remote.settings.desk_delay_secs) * 1000;
+    // A design request is not posted: an agent opens a design only in plan
+    // mode, and its plan's card stands for it (one card a round).
     let waiting: HashSet<i64> = world
         .requests
         .iter()
-        .filter(|r| world.key_of(&r.agent).is_some())
+        .filter(|r| r.kind != "design" && world.key_of(&r.agent).is_some())
         .map(|r| r.id)
         .collect();
     for r in &world.requests {
@@ -1842,6 +1844,21 @@ mod tests {
         // Locked: at once.
         let p = plan(&world(true), &none, &HashSet::new(), 1000);
         assert_eq!(p.post, [1]);
+    }
+
+    #[test]
+    fn a_design_request_is_left_to_its_plans_card() {
+        let mut w = world(true);
+        let mut design = w.requests[0].clone();
+        design.id = 3;
+        design.kind = "design".into();
+        design.tool = "mcp__strata__design_open".into();
+        w.requests.push(design);
+        let p = plan(&w, &HashSet::new(), &HashSet::new(), 2000);
+        assert_eq!(p.post, [1]);
+        // One posted by a bridge before this one settles.
+        let p = plan(&w, &["a".to_owned()].into(), &[1, 3].into(), 2000);
+        assert_eq!(p.settle, [3]);
     }
 
     #[test]

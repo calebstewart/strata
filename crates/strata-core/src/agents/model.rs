@@ -416,6 +416,9 @@ impl AgentService {
         let mut inner = self.lock();
         let agent = Self::hosted(&mut inner, id)?;
         agent.permission_mode = Some(mode.to_owned());
+        // Switched by hand: no longer the plan's exit.
+        agent.plan_approved = false;
+        agent.approved_mode = None;
         let agent = agent.clone();
         self.save(&agent);
         self.publish(&mut inner);
@@ -447,6 +450,12 @@ impl AgentService {
                 if agent.permission_mode.is_none() {
                     agent.start_mode = Some(mode.to_owned());
                 }
+                // Out of plan after the user approved the plan: the plan's
+                // exit, which the user just chose. Never bypass.
+                let from_plan = agent.permission_mode.as_deref() == Some(PLAN);
+                agent.approved_mode =
+                    (agent.plan_approved && from_plan && mode != BYPASS).then(|| mode.to_owned());
+                agent.plan_approved = false;
                 agent.permission_mode = Some(mode.to_owned());
                 let agent = agent.clone();
                 self.save(&agent);

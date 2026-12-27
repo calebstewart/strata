@@ -18,6 +18,13 @@
 //! by hand or by the model: compared with the start mode, not with the
 //! first mode this bridge sees, so a switch made before the bridge first
 //! looks still counts.
+//!
+//! Nor is leaving plan mode when the user approves the plan: a session that
+//! starts in plan leaves it, on **Approve plan**, into its project's default
+//! mode (`planExitMode`, see `agents::model`) or Claude Code's settings, and
+//! the user has just asked for that (`AgentInfo::approved_mode`). A later
+//! switch into auto, or a switch out of plan made any other way, still
+//! toasts; bypass always does.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -88,10 +95,16 @@ impl Bridge {
             // The mode its session started in is not news: whether first
             // seen in it, or seen with none until its session reported it.
             let started = mode == agent.start_mode;
-            let fresh = match known {
-                None => !started,
-                Some(e) => !(e.mode.is_none() && started),
-            };
+            // Nor is the mode an approved plan left plan into: the user
+            // just chose it, by approving. Never bypass.
+            let approved = mode.is_some()
+                && mode == agent.approved_mode
+                && mode.as_deref() != Some("bypassPermissions");
+            let fresh = !approved
+                && match known {
+                    None => !started,
+                    Some(e) => !(e.mode.is_none() && started),
+                };
             let old = known.and_then(|e| e.notification);
             let mut notification = None;
             match mode.as_deref().and_then(about) {
@@ -216,6 +229,7 @@ mod tests {
             model: None,
             permission_mode: mode.map(String::from),
             start_mode: start.map(String::from),
+            approved_mode: None,
             intake: false,
             limit: None,
             resume_at: None,
@@ -361,6 +375,38 @@ mod tests {
         f.bridge.sync(&[started("b", None, None)]);
         f.bridge
             .sync(&[started("b", Some("bypassPermissions"), None)]);
+        assert_eq!(f.open(), ["Fix the bug is in Bypass mode"]);
+    }
+
+    #[tokio::test]
+    async fn leaving_plan_on_an_approved_plan_does_not_toast() {
+        let mut f = Fixture::new();
+        let plan = started("a", Some("plan"), Some("plan"));
+        f.bridge.sync(std::slice::from_ref(&plan));
+        // Approved: out of plan into the project's default, auto.
+        let mut approved = started("a", Some("auto"), Some("plan"));
+        approved.approved_mode = Some("auto".into());
+        f.bridge.sync(&[approved]);
+        assert!(f.history().is_empty());
+        // Out of auto and back by hand afterwards: news.
+        f.bridge
+            .sync(&[started("a", Some("default"), Some("plan"))]);
+        f.bridge.sync(&[started("a", Some("auto"), Some("plan"))]);
+        assert_eq!(f.open(), ["Fix the bug is in Auto mode"]);
+
+        // Out of plan into auto without an approval (a switch by hand):
+        // news.
+        let mut f = Fixture::new();
+        f.bridge.sync(std::slice::from_ref(&plan));
+        f.bridge.sync(&[started("a", Some("auto"), Some("plan"))]);
+        assert_eq!(f.open(), ["Fix the bug is in Auto mode"]);
+
+        // Bypass is never left out, whatever says it was approved.
+        let mut f = Fixture::new();
+        f.bridge.sync(&[plan]);
+        let mut bypass = started("a", Some("bypassPermissions"), Some("plan"));
+        bypass.approved_mode = Some("bypassPermissions".into());
+        f.bridge.sync(&[bypass]);
         assert_eq!(f.open(), ["Fix the bug is in Bypass mode"]);
     }
 
