@@ -269,6 +269,59 @@ fn apply_limits() {
 }
 
 #[test]
+fn progress_is_clamped_and_cleared() {
+    let mut p = Props::default();
+    assert_eq!(p.progress, -1.0);
+    p.apply(Kind::Button, &dict(&[("progress", Val::Num(0.4))]))
+        .unwrap();
+    assert_eq!(p.progress, 0.4);
+    p.apply(Kind::Text, &dict(&[("progress", Val::Num(1.7))]))
+        .unwrap();
+    assert_eq!(p.progress, 1.0);
+    p.apply(Kind::Toggle, &dict(&[("progress", Val::Num(-0.2))]))
+        .unwrap();
+    assert_eq!(p.progress, -1.0);
+    // A wrong type fails the whole change.
+    p.apply(Kind::Menu, &dict(&[("progress", Val::Num(0.3))]))
+        .unwrap();
+    assert!(p
+        .apply(
+            Kind::Menu,
+            &dict(&[("value", s("x")), ("progress", s("half"))])
+        )
+        .is_err());
+    assert!(p
+        .apply(Kind::Menu, &dict(&[("progress", Val::Num(f64::INFINITY))]))
+        .is_err());
+    assert_eq!(p.progress, 0.3);
+    assert_eq!(p.value, "");
+    // A slider's level is its fill: progress is ignored.
+    let mut sl = Props::default();
+    sl.apply(Kind::Slider, &dict(&[("progress", Val::Num(0.5))]))
+        .unwrap();
+    assert_eq!(sl.progress, -1.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_is_in_the_part() {
+    let r = rig();
+    r.allow(KEY, APP);
+    r.tiles
+        .register(":1.1", APP, "sync", &toggle())
+        .await
+        .unwrap();
+    assert_eq!(r.part().await["tiles"][0]["progress"], -1.0);
+    r.tiles
+        .update(":1.1", "sync", &dict(&[("progress", Val::Num(0.25))]))
+        .unwrap();
+    assert_eq!(r.part().await["tiles"][0]["progress"], 0.25);
+    r.tiles
+        .update(":1.1", "sync", &dict(&[("progress", Val::Num(-1.0))]))
+        .unwrap();
+    assert_eq!(r.part().await["tiles"][0]["progress"], -1.0);
+}
+
+#[test]
 fn glyph_paths() {
     let mut p = Props::default();
     p.apply(

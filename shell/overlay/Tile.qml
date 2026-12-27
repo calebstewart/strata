@@ -7,6 +7,13 @@
 // is not what keeps it up; a disabled one (its service is down) shows its
 // value in text3.
 //
+// With `progress` (an external tile's, #522; 0 to 1, below 0 for none),
+// the tile fills with the accent from its left edge, behind its content,
+// with a hairline at the fill's edge; text3 when `progressMuted` (the app
+// disabled its tile), stronger over
+// the `connected` tint. The fill glides to a new level (it jumps under
+// reduced motion) and fades out when the progress is cleared.
+//
 // With `meters` (spend's usage limit windows), the value and detail give
 // way to one labelled bar per meter, and `aside` (the dollar figure) moves
 // to the eyebrow's line.
@@ -52,6 +59,11 @@ Rectangle {
     property string aside
     property string asideUnit
     readonly property bool metered: (meters ?? []).length > 0
+    // How far along the tile's work is, 0 to 1, as a fill; below 0, none.
+    property real progress: -1
+    readonly property bool progressed: progress >= 0
+    // The fill in text3, not the accent: the tile takes no input now.
+    property bool progressMuted: false
     // Tinted with the accent: on a network, or a device connected.
     property bool connected: false
     // Outlined with the accent, not filled: kept up by someone else.
@@ -106,6 +118,67 @@ Rectangle {
         GradientStop {
             position: 1
             color: Qt.alpha(Theme.accent, 0.1)
+        }
+    }
+
+    // The progress fill, under the content. It keeps the width it had
+    // while it fades out.
+    Item {
+        id: progressFill
+
+        readonly property color tone: tile.progressMuted ? Theme.text3 : Theme.accent
+        property real level: 0
+
+        objectName: "progressFill"
+        visible: opacity > 0
+        opacity: tile.progressed ? 1 : 0
+        width: tile.width * level
+        height: tile.height
+        clip: true
+
+        // Kept when the progress is cleared, so the fill fades out where it
+        // was; back to 0 once hidden, so the next progress grows from the
+        // left.
+        Binding on level {
+            when: tile.progressed
+            value: Math.min(1, tile.progress)
+            restoreMode: Binding.RestoreNone
+        }
+        // Set while the hidden fill goes back to 0, so that is not animated.
+        property bool resetting: false
+        onVisibleChanged: {
+            if (!visible) {
+                resetting = true;
+                level = 0;
+                resetting = false;
+            }
+        }
+        Behavior on level {
+            enabled: !progressFill.resetting
+            NumberAnimation {
+                duration: Theme.motionMove(Theme.motionNormal)
+                easing.type: Theme.motionEasing
+            }
+        }
+        Behavior on opacity {
+            NumberAnimation {
+                duration: Theme.motionFast
+            }
+        }
+
+        // As big as the tile, so the fill has its rounded left corners.
+        Rectangle {
+            width: tile.width
+            height: tile.height
+            radius: tile.radius
+            color: Qt.alpha(progressFill.tone, tile.progressMuted ? 0.2 : tile.connected ? 0.3 : 0.22)
+        }
+        Rectangle {
+            anchors.right: parent.right
+            width: Theme.hairline
+            height: parent.height
+            visible: progressFill.level > 0 && progressFill.level < 1
+            color: Qt.alpha(progressFill.tone, tile.progressMuted ? 0.5 : 0.65)
         }
     }
 

@@ -1773,6 +1773,9 @@ Column {
                 valueColor: live ? Theme.foreground : Theme.text3
                 detail: t?.gone ? block.appLabel(t.app) + " closed" : t?.detail ?? ""
                 connected: live && t.kind === "toggle" && t.on
+                // A gone tile's progress would be stale.
+                progress: t?.gone ? -1 : t?.progress ?? -1
+                progressMuted: !live
                 chevron: block.externalHasList(t)
                 clickable: live && (t.kind === "button" || block.externalHasList(t))
                 open: block.openList === listName

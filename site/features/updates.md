@@ -4,7 +4,7 @@ strata pairs with [nixos-update-manager](https://calebstew.art/nixos-update-mana
 
 ## One tile, from check to switch
 
-The tile follows an update from start to finish: "Checking…", then "142 packages" with what it will fetch and build, "Building 44%", and "Built · ready to apply". Its list holds only what you can do at that moment. You can review the changes, build the update, or apply it: system and home now, home now and the system on the next boot, or one half alone. "Check for updates" is always last, with the time of the last check. If a build fails, the tile says "Failed" and its list offers the failure report and "Troubleshoot with Claude".
+The tile follows an update from start to finish: "Checking…", then "142 packages" with what it will fetch and build, "Building 44%", and "Built · ready to apply". When nixos-update-manager reports how far a build has got, the tile also fills with the accent from left to right, so you can see the progress at a glance. Its list holds only what you can do at that moment. You can review the changes, build the update, or apply it: system and home now, home now and the system on the next boot, or one half alone. "Check for updates" is always last, with the time of the last check. If a build fails, the tile says "Failed" and its list offers the failure report and "Troubleshoot with Claude".
 
 When an update needs a restart, such as a new kernel, the tile says so until you reboot.
 

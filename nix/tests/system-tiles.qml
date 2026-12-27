@@ -2583,7 +2583,7 @@ Rectangle {
         // External tiles (#367): the `tiles` part's entries.
         function extTile(key, fields) {
             const [app, id] = key.split("/");
-            return Object.assign({ key: key, app: app, id: id, kind: "toggle", label: id, value: "", detail: "", glyph: "", glyphPath: "", icon: "", on: false, enabled: true, level: -1, step: 0.05, items: [], itemsTitle: "", nix: false, gone: false, waiting: false }, fields);
+            return Object.assign({ key: key, app: app, id: id, kind: "toggle", label: id, value: "", detail: "", glyph: "", glyphPath: "", icon: "", on: false, enabled: true, level: -1, step: 0.05, progress: -1, items: [], itemsTitle: "", nix: false, gone: false, waiting: false }, fields);
         }
 
         function externalTiles() {
@@ -2724,6 +2724,44 @@ Rectangle {
             mouseClick(info, info.width / 2, info.height - 4);
             mouseClick(find(info, TileIcon, [])[0]);
             compare(daemon.calls, []);
+        }
+
+        // #522: progress fills the tile from the left; none looks as before.
+        function test_an_external_tile_with_progress() {
+            block.tileNames = ["network", "external"];
+            const tile = fields => ({ server: "owned", requests: [], tiles: [extTile("org.a.A/up", Object.assign({ kind: "menu", label: "Updates", value: "142 packages" }, fields))] });
+            block.external = tile({});
+            powerRowShown();
+            const t = externalTiles()[0];
+            const fill = findChild(t, "progressFill");
+            verify(fill);
+            compare(t.progress, -1);
+            verify(!fill.visible);
+            block.external = tile({ value: "Building 50%", progress: 0.5 });
+            compare(t.progress, 0.5);
+            tryVerify(() => fill.visible && fill.opacity === 1 && Math.abs(fill.width - t.width / 2) < 1);
+            compare(fill.height, t.height);
+            // It grows to the next level.
+            block.external = tile({ progress: 0.8 });
+            tryVerify(() => Math.abs(fill.width - t.width * 0.8) < 1);
+            // Disabled by the app: still there, in text3.
+            block.external = tile({ progress: 0.8, enabled: false });
+            verify(t.progressMuted);
+            verify(fill.visible);
+            // Cleared: it fades out where it was, not back to the left.
+            block.external = tile({ progress: -1 });
+            verify(!t.progressMuted);
+            verify(Math.abs(fill.width - t.width * 0.8) < 1);
+            tryVerify(() => !fill.visible);
+            // Hidden, it is back at 0 at once, so the next progress grows
+            // from the left.
+            compare(fill.level, 0);
+            // Its app left: no stale progress.
+            block.external = tile({ progress: 0.3 });
+            tryVerify(() => fill.visible);
+            block.external = tile({ progress: 0.3, gone: true });
+            compare(t.progress, -1);
+            tryVerify(() => !fill.visible);
         }
 
         function test_an_external_slider() {
