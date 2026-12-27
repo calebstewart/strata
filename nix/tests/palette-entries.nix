@@ -1,4 +1,5 @@
-# The palette's agent sessions, system toggles and project actions
+# The palette's agent sessions, system toggles, project actions and desktop
+# apps with their actions
 # (shell/palette/entries.js, which Palette.qml ranks with the rest) under
 # qmltestrunner, offscreen: no window opens, and no Quickshell runs. It
 # checks which agents get a "Go to" entry and where it goes, that each

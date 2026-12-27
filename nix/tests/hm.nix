@@ -174,7 +174,8 @@ let
   # remembering by default with an xdph
   # setting of the user's own, the overlay with two tiles, reordered, and
   # no sliders, and the overlay's key and delay as before they were options
-  # (Alt, which is also the default `modifier`, after 300 ms).
+  # (Alt, which is also the default `modifier`, after 300 ms), and two
+  # desktop ids whose actions the palette leaves out.
   quotedSuspend = "systemctl suspend && echo \"it's done\" \\ \${HOME}\n";
   altFiles =
     (hm.extendModules {
@@ -197,6 +198,10 @@ let
           programs.strata.overlay.sliders = [ ];
           programs.strata.overlay.key = "ALT";
           programs.strata.overlay.holdDelay = 300;
+          programs.strata.palette.hideActions = [
+            "art.calebstew.NixOSUpdateManager"
+            "firefox"
+          ];
           programs.strata.sharePicker.rememberByDefault = true;
           programs.strata.firmware.securityOnly = true;
           programs.strata.drives.enable = false;
@@ -451,7 +456,9 @@ let
         programs.strata.palette = (import ../theme.nix { inherit (pkgs) lib; }).defaultPalette;
       }) == 1
     # The default home has no failed assertion at all, so the probe sees them.
-    && failedMessages { } == [ ];
+    && failedMessages { } == [ ]
+    # palette.hideActions is no old colour slot: it trips nothing.
+    && failedMessages { programs.strata.palette.hideActions = [ "x" ]; } == [ ];
   # The weather widget turned on, with a location and units (#406); and on
   # without a location, which warns.
   weatherFiles =
@@ -1975,6 +1982,11 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     || { echo "ShellConfig.qml lacks the default overlay hold delay"; cat "$shell/ShellConfig.qml"; exit 1; }
   grep -qF 'overlayHoldDelay: 300' "$qshell/ShellConfig.qml" \
     || { echo "ShellConfig.qml lacks the chosen overlay hold delay"; cat "$qshell/ShellConfig.qml"; exit 1; }
+  # The palette's hidden desktop actions (#514): none by default, the home's own otherwise.
+  grep -qF 'paletteHideActions: []' "$shell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks the default palette.hideActions"; cat "$shell/ShellConfig.qml"; exit 1; }
+  grep -qF 'paletteHideActions: ["art.calebstew.NixOSUpdateManager","firefox"]' "$qshell/ShellConfig.qml" \
+    || { echo "ShellConfig.qml lacks the chosen palette.hideActions"; cat "$qshell/ShellConfig.qml"; exit 1; }
   # overlay.key = "ALT", the same key as `modifier`, binds Alt_L (and no
   # longer Super_L) without failing.
   grep -qE '${

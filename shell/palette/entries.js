@@ -1,6 +1,6 @@
 .pragma library
-// The palette's agent sessions, system toggles (#238) and project actions
-// (#256), as pure functions,
+// The palette's agent sessions, system toggles (#238), project actions
+// (#256) and the desktop apps with their actions (#514), as pure functions,
 // so nix/tests/palette-entries.nix can check them without Quickshell.
 // Palette.qml adds them to its entries and ranks them with the rest.
 
@@ -510,6 +510,67 @@ function projectHint(p, agents) {
     if (live > 0)
         parts.push(live + (live === 1 ? " agent" : " agents"));
     return parts.join(" · ");
+}
+
+// The desktop apps (#514): each entry the palette lists, then its desktop
+// actions ("[Desktop Action <id>]", the spec's "Additional application
+// actions"), each a row of its own: "<App>: <Action>". A hidden entry
+// (NoDisplay=true) has no row of its own, but its actions are listed (an
+// update daemon's "Check for updates"). `hideActions`
+// (programs.strata.palette.hideActions) lists desktop ids whose actions are
+// left out; the entry's own row stays. `list` holds Quickshell's
+// DesktopEntry objects or plain objects with the same properties
+// (id, name, genericName, comment, keywords, icon, noDisplay,
+// workingDirectory, runInTerminal, actions: [{id, name, icon,
+// execString}]). `icon(name)` turns an icon name into an image source
+// (Palette.qml's iconFor). The order is the entry, then its actions in the
+// file's order: entries() order decides ties.
+function apps(list, hideActions, icon) {
+    const iconOf = icon ?? (n => n ?? "");
+    const strip = id => String(id ?? "").replace(/\.desktop$/, "");
+    const hidden = new Set((hideActions ?? []).map(strip));
+    const out = [];
+    for (const a of list ?? []) {
+        if (!a.noDisplay) {
+            out.push({
+                kind: "app",
+                icon: iconOf(a.icon),
+                key: a.id,
+                label: a.name,
+                extra: [a.genericName, a.comment, (a.keywords ?? []).join(" ")].join(" "),
+                hint: a.genericName,
+                app: a
+            });
+        }
+        if (hidden.has(strip(a.id)))
+            continue;
+        const acts = a.actions ?? [];
+        for (let i = 0; i < acts.length; i++) {
+            const act = acts[i];
+            // An action may have no Exec (a DBusActivatable app): strata
+            // cannot launch that, so no row rather than one that fails.
+            if (!act || !act.id || !act.name || !String(act.execString ?? "").trim())
+                continue;
+            const label = a.name + ": " + act.name;
+            // No `app` here: activate() would launch the entry's own Exec.
+            out.push({
+                kind: "app",
+                icon: iconOf(act.icon || a.icon),
+                key: a.id + "/" + act.id,
+                label: label,
+                extra: [a.genericName, (a.keywords ?? []).join(" ")].join(" "),
+                hint: a.genericName,
+                desktopAction: {
+                    exec: act.execString,
+                    name: a.id,
+                    cwd: a.workingDirectory || undefined,
+                    terminal: a.runInTerminal === true,
+                    label: label
+                }
+            });
+        }
+    }
+    return out;
 }
 
 // --- timed focus mode (#248) ---------------------------------------------

@@ -43,7 +43,7 @@ programs.strata = {
 | `fonts.sans.family` / `.package` | `"Inter"` / `pkgs.inter` | UI font. A `package` of `null` installs nothing |
 | `fonts.mono.family` / `.package` | `"JetBrains Mono"` / `pkgs.jetbrains-mono` | Monospace font |
 
-`palette` was this option's name before: a config that still sets `palette.base00` to `base0F` fails evaluation with a pointer to `colors`.
+`palette` was this option's name before: a config that still sets `palette.base00` to `base0F` fails evaluation with a pointer to `colors`. `palette.hideActions` is the command palette's ([Palette](#palette)).
 
 Apps follow the palette through the Settings portal ([Portals](design.md#portals)): light or dark (light when `base00` is brighter than `base05`) and the accent (`base0D`). A home-manager switch tells open apps, without restarting them.
 
@@ -362,6 +362,16 @@ It is sent only while the weather card shows (on a workspace with no windows, on
 With `location = "geoclue"`, the coordinates are GeoClue's answer, asked for once an hour at city accuracy; what GeoClue itself sends to find you depends on its [source](#location). Until it first answers, the card shows the last forecast it had.
 
 The last forecast is kept in strata-core's database, with the rounded coordinates it was for, so the card has something to show straight after login. It is deleted when `location` is unset or changed. After 2 hours without a new one, the card shows its age ("as of 07:10 · offline"). Open-Meteo's free API is for non-commercial use; see its terms.
+
+## Palette
+
+```nix
+programs.strata.palette.hideActions = [ "firefox" ];
+```
+
+| Option | Default | |
+|---|---|---|
+| `palette.hideActions` | `[ ]` | Desktop ids (the file's name without `.desktop`) whose desktop actions the [palette](usage.md#palette) does not list. The app's own row stays. Every entry's actions are listed otherwise, a hidden (`NoDisplay=true`) entry's too |
 
 ## Tray
 

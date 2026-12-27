@@ -279,8 +279,8 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
-          # The palette's agent sessions and system toggles: which are
-          # listed, where they go and what they say they will do, offscreen.
+          # The palette's agent sessions, system toggles and the desktop
+          # apps' actions: which are listed, where they go and what they say they will do, offscreen.
           palette-entries = import ./nix/tests/palette-entries.nix {
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;

@@ -29,6 +29,7 @@ let
       overlaySliders = cfg.overlay.sliders;
       overlayHoldDelay = cfg.overlay.holdDelay;
       trayHidden = cfg.tray.hidden;
+      paletteHideActions = cfg.palette.hideActions;
       desktopWidgets = if cfg.desktop.enable then cfg.desktop.widgets else [ ];
       # The scratch as a panel (scratch.nix): the terminal item and the
       # tmux its sessions are attached with.

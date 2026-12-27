@@ -1,6 +1,6 @@
 # Command palette
 
-`Mod+Space` opens one search over everything: projects, windows, desktop apps and system actions. It replaces the launcher, the window switcher and the power menu.
+`Mod+Space` opens one search over everything: projects, windows, desktop apps and their actions, and system actions. It replaces the launcher, the window switcher and the power menu.
 
 ## One list, ranked by habit
 
@@ -17,6 +17,10 @@ The palette also has "Project intake in …", "Open design for …" and "Hand of
 ## The overlay's toggles, from the keyboard
 
 Focus mode, Wi-Fi, Bluetooth and muting the output or the mic are in the palette too, each named for what it will do: "Turn Wi-Fi off", "Unmute mic".
+
+## Apps' own actions
+
+The actions an app's desktop entry declares are rows of their own, named for the app and the action: "Firefox: New Private Window", "NixOS Updates: Check for updates". They work while the app isn't running. A hidden entry's actions are listed too, without the entry itself, so a background service can put a command in the palette. To leave an app's actions out, list it in [`programs.strata.palette.hideActions`](../../docs/configuration.md#palette).
 
 ## Join a Wi-Fi network
 
