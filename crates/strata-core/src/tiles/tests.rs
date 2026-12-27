@@ -638,6 +638,36 @@ async fn register_and_update_update_the_one_card() {
 }
 
 #[tokio::test]
+async fn an_update_before_the_card_is_listed_still_shows() {
+    let r = rig();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    // No await since the register: the card is not listed yet, so the
+    // update cannot push its body; the listing has to.
+    r.tiles
+        .update(":1.1", "sync", &dict(&[("label", s("Folders"))]))
+        .unwrap();
+    let card = r.card().await;
+    assert_eq!(
+        card["body"]["subtitle"],
+        "Syncthing wants a tile: \u{201c}Folders\u{201d}"
+    );
+}
+
+#[tokio::test]
+async fn a_register_that_finds_an_answer_withdraws_the_card() {
+    let r = rig();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    r.shown_card().await;
+    // The store holds an answer, its Changed not yet seen.
+    r.allow(KEY, APP);
+    assert_eq!(
+        r.register(":1.1", APP, "sync", &toggle()).await,
+        Ok(Approval::Approved)
+    );
+    r.no_cards().await;
+}
+
+#[tokio::test]
 async fn the_card_goes_with_the_tile() {
     let r = rig();
     r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
