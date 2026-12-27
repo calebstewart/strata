@@ -2,10 +2,12 @@
 
 Some things belong to no project: your chats, the browser you read in, a quick shell. strata gives each a key that drops it over whatever you're working on, and the same key puts it away again.
 
-## Comms and research
+## Comms, research and your own
 
 - **Comms** (`Mod+C`) holds your Signal and Discord windows side by side. The apps you list can start at login.
 - **Research** (`Mod+R`) is Chromium with a profile of its own, kept across reboots. If you closed it, the key starts it again.
+- **Media** (`Mod+S`), when you turn it on, is Spotify, started on the first press.
+- **Your own**: name a space, give it a key, the windows it holds and the apps it starts. It works like the others.
 
 A space slides over the current project on the focused monitor. `Esc` closes it and takes you back to where you were. Everywhere else, `Esc` reaches the app as usual.
 
@@ -17,6 +19,6 @@ Hiding it doesn't close it. The shell, its history and anything running in it ar
 
 ## In the documentation
 
-- [Comms and research](../../docs/usage.md#comms-and-research) and [Scratch terminal](../../docs/usage.md#scratch-terminal): what each key does.
+- [Spaces](../../docs/usage.md#spaces) and [Scratch terminal](../../docs/usage.md#scratch-terminal): what each key does.
 - [Configuration: Spaces](../../docs/configuration.md#spaces) and [Scratch terminal](../../docs/configuration.md#scratch-terminal): the apps and classes.
-- [Design: Principles](../../docs/design.md#principles): "Projects, plus two fixed spaces".
+- [Design: Principles](../../docs/design.md#principles): "Projects, plus a few spaces".

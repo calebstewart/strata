@@ -69,7 +69,8 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+V` | `clipboard` | [Clipboard history](#clipboard-history) |
 | `Mod+N` | `notifications` | [Notification centre](#notifications) |
 | `Mod+F` | `focus-mode` | Focus mode for the current project |
-| `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the [comms / research space](#comms-and-research) |
+| `Mod+C` / `Mod+R` | `comms` / `research` | Toggle the [comms / research space](#spaces) |
+| `Mod+S` | `media` | Toggle the [media space](#spaces), when `spaces.media.enable` is on |
 | ``Mod+` `` | `scratch` | Show or hide the [scratch terminal](#scratch-terminal) |
 | `Mod+A` | `inbox` | [Agent inbox](agents.md#inbox) |
 | `Mod+M` | `system-monitor` | [System monitor](#system-monitor) |
@@ -82,7 +83,7 @@ strata ships a full keymap, so a host needs no Hyprland binds of its own. Each k
 | `Mod+Q` | `close-window` | Close the window |
 | `Mod+Shift+F` | `fullscreen` | Fullscreen |
 | `Mod+Shift+Space` | `toggle-floating` | Float or tile the window |
-| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before; over comms or research, leaves the space instead |
+| `Mod+Tab` | `previous-project` | Back to the project this monitor showed before; over a space, leaves the space instead |
 | `Mod+Shift+Tab` | `move-to-previous-project` | Send the window to that project, and follow it |
 | `Mod+O` | `move-project-to-monitor` | Move the project to the [other monitor](#two-monitors) |
 | `Mod+Shift+O` | `move-window-to-monitor` | Send the window to the project on the other monitor |
@@ -196,7 +197,7 @@ The slide is Hyprland's `windowsMove` animation. With a curve that overshoots (H
 
 ### The badge
 
-While side windows wait off-screen, a badge in the top right corner of the monitor, under the status line, says how many: "+2". Each monitor has its own badge for the workspace it shows: the project, or the comms or research space while one is open over it.
+While side windows wait off-screen, a badge in the top right corner of the monitor, under the status line, says how many: "+2". Each monitor has its own badge for the workspace it shows: the project, or the space (comms, research, …) while one is open over it.
 
 - It counts every tiled window of the workspace that waits wholly above or below the screen, and updates a moment after a window opens, closes or moves.
 - It takes no input at all: clicks, scrolling and focus go to the window beneath it.
@@ -297,7 +298,7 @@ When the workspace a monitor shows has no windows, Home or a project, widgets si
 - **System**: the CPU over the last minute and the memory in use.
 - **Now playing**, while a player plays or is paused, with the overlay's controls. Dismissing a player in one dismisses it in the other.
 
-Each widget is a glass card, so it reads on any wallpaper. The scratch terminal does not count as a window. Comms and research, and the lock screen, cover the widgets, and nothing of theirs runs then: the clock ticks once a minute while they show, and the system card samples only while it is on screen. Widgets that do not fit (a short screen with every widget on) drop out from the end of the list. They take the pointer, never the keyboard.
+Each widget is a glass card, so it reads on any wallpaper. The scratch terminal does not count as a window. Spaces (comms, research, …) and the lock screen cover the widgets, and nothing of theirs runs then: the clock ticks once a minute while they show, and the system card samples only while it is on screen. Widgets that do not fit (a short screen with every widget on) drop out from the end of the list. They take the pointer, never the keyboard.
 
 ### Camera, microphone, screen and location in use
 
@@ -683,12 +684,14 @@ Home is your home directory, and it is every numbered workspace (`1`, `2`, …).
 - **Terminals** on numbered workspaces are remembered as Home's and started again at the next login.
 - **It has no agents.** There is no repository to make worktrees of. `Mod+Shift+A` there opens the [inbox](agents.md#inbox) instead, and an agent session under `~` that is in no other project stays in none.
 
-## Comms and research
+## Spaces
 
-Two spaces that belong to no project slide over the current one, on the focused monitor:
+Spaces belong to no project and slide over the current one, on the focused monitor:
 
 - **Comms** (`Mod+C`) holds Signal and Discord clients side by side. The classes are set by `spaces.comms.classes`. Apps in `spaces.comms.apps` start at login.
 - **Research** (`Mod+R`) is Chromium with its own profile, kept across reboots. If the browser was closed, the key starts it again.
+- **Media** (`Mod+S`) is Spotify, off until `spaces.media.enable` is on. The first press starts it.
+- **Your own**, under `spaces.custom.<name>`: a key, the window classes it holds and the apps it starts. See [Configuration: Spaces](configuration.md#spaces).
 
 While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`. `Mod+Tab` closes it too, on any config, and never opens one: from a project it goes to the previous project.
 
@@ -697,7 +700,7 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 ``Mod+` `` drops a terminal over the current project, the way the palette opens: a glass box near the top of the screen over a dimmed desktop. Press it again, or click anywhere outside the box, to hide it.
 
 - **One per project.** The first press starts it in the project's root. Hiding it does not close it: the shell, its history and anything running in it are still there next time.
-- **Outside a project**, or over comms or research, the key opens one scratch shared by all of them, in `$HOME`.
+- **Outside a project**, or over a space (comms, research, …), the key opens one scratch shared by all of them, in `$HOME`.
 - **`Esc` goes to the terminal** (vim, fzf, a shell's vi mode), even over a space. `exit` closes it, and the next press starts a fresh one.
 - While it is up it keeps the keyboard, so moving the pointer off it changes nothing. Switching project or workspace hides it, and so does opening the palette.
 - It is the same Alacritty as your other terminals, with your config, plus the glass from `scratch.args`. It is not one of the project's terminals: it is not restored after a reboot, and `strata window list` does not show it. An agent started in it still reports as usual, and jumping to it (its notification, or the inbox) shows the scratch. Notifications from programs in it belong to its project.
@@ -713,7 +716,7 @@ While a space is shown, `Esc` closes it and returns you to where you were. Every
 - **The wheel scrolls tmux's history** (its copy mode, left when you scroll back down or press `q`). A drag selects there and copies to the clipboard when released. `Shift`+drag selects in the terminal itself, and `Ctrl+Shift+C` copies that; `Ctrl+Shift+V` pastes.
 - Programs see `TERM=tmux-256color`. Colours are 256 and 24-bit; inline images (kitty, sixel) are not drawn.
 - **Changing the backend** leaves the other one's scratches where they are, out of reach of the key: exit your open scratches first (or close their windows, or `tmux -L strata-scratch kill-server`).
-- **`Esc` goes to the terminal**, even over comms or research, as with the window (Lua config, where `Esc` closes a space at all). The pop-in is the palette's fade, not Alacritty's.
+- **`Esc` goes to the terminal**, even over a space, as with the window (Lua config, where `Esc` closes a space at all). The pop-in is the palette's fade, not Alacritty's.
 
 ## Lock and idle
 

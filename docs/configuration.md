@@ -164,16 +164,30 @@ The bind names are in [usage.md](usage.md#keys).
 
 | Option | Default | |
 |---|---|---|
-| `spaces.escape` | `true` | `Esc` closes a shown space (Lua config only) |
+| `spaces.escape` | `true` | `Esc` closes a shown space (Lua config only); each space can opt out with its own `.escape` |
 | `spaces.comms.enable` / `.key` | `true` / `"C"` | The comms space |
 | `spaces.comms.classes` | `signal`, `vesktop`, `equibop`, `legcord`, `discord` | Window classes placed in comms |
-| `spaces.comms.apps` | `{ }` | Apps started at login, each in its own unit `app-strata-<appId>.service`: `name = command`, or `name = { command; appId; }` when the desktop id differs from the name |
+| `spaces.comms.apps` | `{ }` | Apps started at login, each in its own unit `app-strata-<appId>.service`: `name = command`, or `name = { command; appId; autostart; environment; }` when the desktop id differs from the name, the app should start only on the key (`autostart = false`, with `startOnToggle`), or its unit needs environment variables |
 | `spaces.research.enable` / `.key` | `true` / `"R"` | The research space |
 | `spaces.research.package` | `programs.chromium`'s, else Chromium | The research browser |
 | `spaces.research.dataDir` | `$XDG_DATA_HOME/strata/research-chromium` | Its profile |
 | `spaces.research.extraArgs` | `[ "--restore-last-session" ]` | More Chromium arguments |
 | `spaces.research.autostart` | `true` | Start it at login |
-| `spaces.research.startOnToggle` | `true` | Start it when the key is pressed |
+| `spaces.research.startOnToggle` | `true` | Start it, and `research.apps`, when the key is pressed |
+| `spaces.media.enable` / `.key` | `false` / `"S"` | The media space, with Spotify |
+| `spaces.media.classes` | `[ "spotify" ]` | Window classes placed in media |
+| `spaces.media.apps` | `spotify`: `pkgs.spotify`, `autostart = false`, `NIXOS_OZONE_WL=1` | Spotify is unfree: allow it, or set `media.apps.spotify.command`. It starts on the first `Mod+S`, natively on Wayland |
+| `spaces.custom.<name>` | `{ }` | A space of your own, `special:<name>`, bound as `binds.space-<name>` |
+
+Every space, the built-in ones and yours, has the same options: `enable`, `key` (`null` binds nothing), `classes`, `apps`, `startOnToggle` (start the space's apps when its key is pressed) and `escape`. A class or an app id may be in one space only. A custom space is on once you define it, has no key until you give it one, and its name is lowercase letters, digits and `-` (not `comms`, `research`, `media`, nor one starting with `strata-`):
+
+```nix
+programs.strata.spaces.custom.notes = {
+  key = "B";
+  classes = [ "obsidian" ];
+  apps.obsidian = lib.getExe pkgs.obsidian;
+};
+```
 
 ## Scratch terminal
 
