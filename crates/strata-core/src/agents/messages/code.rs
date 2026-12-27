@@ -348,6 +348,9 @@ pub enum Call {
     Agent(String),
     /// A `SendMessage`: its result is JSON ([`peer::send_result`]).
     Send,
+    /// An `ExitPlanMode`: its result may carry the user's reply
+    /// (`transcript::plan_reply`).
+    Plan,
 }
 
 /// Calls seen while reading a transcript whose results are read
@@ -362,11 +365,15 @@ pub struct Calls {
     pending: VecDeque<(String, Call)>,
     pub names: peer::Names,
     pub after_compaction: bool,
+    /// The config's approve message, if it has one: an approved plan's
+    /// result has the user's words after it (`transcript::plan_reply`).
+    pub approve_message: Option<String>,
 }
 
 impl Calls {
     /// Notes a call of `tool` with `input`, if it is a Read of a file with
-    /// an extension, an `Agent` (or `Task`) call, or a `SendMessage`.
+    /// an extension, an `Agent` (or `Task`) call, a `SendMessage` or an
+    /// `ExitPlanMode`.
     pub fn note(&mut self, id: &str, tool: &str, input: &Value) {
         if id.is_empty() {
             return;
@@ -378,6 +385,7 @@ impl Calls {
                 .filter(|d| !d.trim().is_empty())
                 .map(|d| Call::Agent(d.to_owned())),
             "SendMessage" => Some(Call::Send),
+            crate::agents::requests::PLAN_TOOL => Some(Call::Plan),
             _ => None,
         };
         let Some(call) = call else { return };

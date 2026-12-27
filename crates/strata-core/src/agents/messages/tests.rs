@@ -3,6 +3,7 @@
 
 use serde_json::json;
 
+use super::super::requests::KEEP_PLANNING;
 use super::code::Calls;
 use super::transcript::{self, Locator};
 use super::*;
@@ -925,4 +926,124 @@ fn a_prompt_is_markdown_made_safe_its_code_coloured() {
     );
     assert!(alone[0]["designNotes"].is_object());
     assert!(alone[0].get("blocks").is_none());
+}
+
+/// A plan's call and its result, as Claude Code 2.1.353 writes them (from
+/// real transcripts, shortened).
+fn plan_answered(result: &str, is_error: bool) -> [Value; 2] {
+    [
+        json!({"type": "assistant", "uuid": "p1", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_plan", "name": "ExitPlanMode", "input": {"plan": "# Drives\n\nMount on plug-in."}}
+        ]}}),
+        json!({"type": "user", "uuid": "p2", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_plan", "content": result, "is_error": is_error}
+        ]}}),
+    ]
+}
+
+/// What the user said in answer to a plan (#530): their prompt, after the
+/// plan's result, with the design's notes and the marker apart.
+#[test]
+fn a_reply_to_a_plan_shows_as_the_users_prompt() {
+    let notes = "<design-notes file=\".strata/design/drives.html\" rev=\"2\">\n1. element  button  \"#b\"\n   text: \"Save\"   box: 1,2 3×4 (page px)\n   note: Smaller\n</design-notes>";
+    let marker = "<design-approved design=\"36\" title=\"Drives\" file=\".strata/design/drives.html\" rev=\"2\">\n</design-approved>";
+
+    // Keep planning, with a reply and the notes.
+    let denied = format!("{KEEP_PLANNING}\n\nShould the overlay list them?\n\n{notes}");
+    let items = conversation(&plan_answered(&denied, true));
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[1]["kind"], "toolResult");
+    assert_eq!(items[1]["output"], denied);
+    assert_eq!(items[2]["kind"], "prompt");
+    assert_eq!(items[2]["id"], "p2:0:reply");
+    assert_eq!(items[2]["text"], "Should the overlay list them?");
+    assert_eq!(items[2]["designNotes"]["rev"], 2);
+    assert_eq!(items[2]["uuid"], Value::Null);
+    // The notes alone: a prompt of them, as Send with only notes makes.
+    let items = conversation(&plan_answered(&format!("{KEEP_PLANNING}\n\n{notes}"), true));
+    assert_eq!(items[2]["text"], "");
+    assert_eq!(items[2]["designNotes"]["rev"], 2);
+    // Nothing said: nothing shown.
+    assert_eq!(conversation(&plan_answered(KEEP_PLANNING, true)).len(), 2);
+
+    // Approved, with the user's words after the approval's message.
+    let approved = |append: &str| {
+        format!(
+            "User has approved your plan. You can now start coding.\n\n## Approved Plan (edited by user):\n# Drives\n\nMount on plug-in.\n\n{append}"
+        )
+    };
+    let said = crate::agents::approve::message(true, false, None, true);
+    let items = conversation(&plan_answered(
+        &approved(&format!(
+            "{said}\n\nUse the toggle.\n\nAnd a test.\n\n{notes}\n\n{marker}"
+        )),
+        false,
+    ));
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[2]["kind"], "prompt");
+    assert_eq!(items[2]["text"], "Use the toggle.\n\nAnd a test.");
+    assert_eq!(items[2]["designNotes"]["rev"], 2);
+    assert_eq!(items[2]["designApproved"]["design"], 36);
+    // A design's message, and the user's words alone.
+    let design = crate::agents::approve::Approved {
+        design: 36,
+        title: "Drives".into(),
+        file: ".strata/design/drives.html".into(),
+        rev: 2,
+    };
+    let said = crate::agents::approve::message(false, true, Some(&design), false);
+    let items = conversation(&plan_answered(
+        &approved(&format!("{said}\n\nShip it.")),
+        false,
+    ));
+    assert_eq!(items[2]["text"], "Ship it.");
+    // Approved with no words: only the marker, nothing shown.
+    let items = conversation(&plan_answered(
+        &approved(&format!("{said}\n\n{marker}")),
+        false,
+    ));
+    assert_eq!(items.len(), 2);
+
+    // The config's own message, over two paragraphs.
+    let custom = "Approved.\n\nGo ahead.";
+    let mut calls = Calls::default();
+    calls.approve_message = Some(custom.to_owned());
+    let items: Vec<Value> =
+        plan_answered(&approved(&format!("{custom}\n\nUse the toggle.")), false)
+            .iter()
+            .enumerate()
+            .flat_map(|(n, e)| {
+                transcript::items(&e.to_string(), &format!("line-{n}"), 0, &mut calls)
+            })
+            .map(|i| serde_json::to_value(i).unwrap())
+            .collect();
+    assert_eq!(items[2]["text"], "Use the toggle.");
+
+    // Not a plan's answer: an error that only quotes the sentence, and an
+    // approval's message in another tool's output.
+    let quoted = format!("Error: {KEEP_PLANNING}\n\nhi");
+    assert_eq!(conversation(&plan_answered(&quoted, true)).len(), 2);
+    let said = crate::agents::approve::message(false, false, None, false);
+    let read = [
+        json!({"type": "assistant", "uuid": "r1", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_read", "name": "Bash", "input": {"command": "cat log"}}
+        ]}}),
+        json!({"type": "user", "uuid": "r2", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_read", "content": format!("x\n\n{said}\n\nhi"), "is_error": false}
+        ]}}),
+    ];
+    assert_eq!(conversation(&read).len(), 2);
+
+    // The archive and history search keep the reply as a turn.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let lines: Vec<String> = plan_answered(&denied, true)
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    assert_eq!(
+        transcript::turns(&path).unwrap(),
+        vec![(true, "Should the overlay list them?".to_owned())]
+    );
 }
