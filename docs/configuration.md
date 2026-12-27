@@ -470,7 +470,7 @@ programs.strata.notifications = {
 | `notifications.sound.duckMedia.enable` | `false` | Lower music and video while a strata notification sound plays, and bring them back after. See [media ducking](#media-ducking) |
 | `notifications.sound.duckMedia.level` | `0.3` | The level ducked media plays at, 0 to 1 |
 | `notifications.sound.duckMedia.roles` | `[ "Music" "Movie" "Game" ]` | The stream roles (`media.role`) that duck. Calls (`Communication`) never do |
-| `notifications.sound.duckMedia.untaggedRole` | `"Music"` | The role given to streams that set none (Chrome, Firefox, Electron apps), so they duck too. `null` leaves them alone |
+| `notifications.sound.duckMedia.untaggedRole` | `"Music"` | The role given to PulseAudio apps' streams that set none (Chrome, Firefox, Electron apps), so they duck too. `null` leaves them alone |
 | `notifications.sound.events.screenshot` | `{ enable = true; name = "screen-capture"; }` | The [feedback](usage.md#sounds) sound when a screenshot is taken |
 | `notifications.sound.events.powerPlug` | `{ enable = true; name = "power-plug"; }` | Feedback when power is plugged in. Not when strata starts, nor for a cable changed while the machine slept |
 | `notifications.sound.events.powerUnplug` | `{ enable = true; name = "power-unplug"; }` | Feedback when power is unplugged, as for `powerPlug` |
@@ -524,13 +524,14 @@ The name is the theme's directory under `share/sounds`, in its case. A theme you
 With `duckMedia.enable`, music and video drop to `level` while a strata notification sound plays and come back when it ends. WirePlumber does the ducking with its role-based linking policy. strata only sets it up and never changes another app's volume itself, so a crash cannot leave your music quiet. The setup has two parts:
 
 - `strata-media-roles.service`, a small PipeWire client under `strata.target`, adds two sinks: "strata: media" for streams of `roles`, and "strata: notification sounds" for strata's sounds (`media.role = Notification`). Their output follows your default sink, so headphones and HDMI work as before.
-- `~/.config/wireplumber/wireplumber.conf.d/50-strata-media-roles.conf` holds the level and `untaggedRole`. WirePlumber reads it only when it starts, so a switch that changes it restarts WirePlumber, and every stream pauses for a moment, once.
+- `~/.config/wireplumber/wireplumber.conf.d/50-strata-media-roles.conf` holds the level. WirePlumber reads it only when it starts, so a switch that changes it restarts WirePlumber, and every stream pauses for a moment, once.
+- `~/.config/pipewire/pipewire-pulse.conf.d/50-strata-media-roles.conf` gives `untaggedRole` to PulseAudio apps' streams that set no role. pipewire-pulse reads it when it starts, and strata does not restart it, since that would disconnect every PulseAudio app. Untagged apps duck from the next login on, or right away after `systemctl --user restart pipewire-pulse`.
 
 Things to know with it on:
 
 - `wpctl status` and pavucontrol list the two sinks, with apps playing into them. The overlay leaves them out. The volume keys, the OSD and per-app volumes work as before.
 - strata's feedback sounds (the volume keys', the screenshot shutter, the plug) never duck, so you hear the music at the level you are setting.
-- `untaggedRole` tags every stream that sets no role. That includes a call in an Electron app, which is then ducked for the length of a sound.
+- `untaggedRole` tags every PulseAudio stream that sets no role. That includes a call in an Electron app, which is then ducked for the length of a sound. Native PipeWire streams are left alone, so an equaliser or other filter you set as the default sink keeps working.
 - Other apps' event sounds through PulseAudio (role `event`) duck media too.
 - The sinks are stereo, so 5.1 audio is downmixed. A stream you moved to a device by hand is not ducked.
 - To rule it out, run `systemctl --user stop strata-media-roles`: streams go straight to the default sink at full level.

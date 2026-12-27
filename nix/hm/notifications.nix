@@ -342,10 +342,13 @@ in
             bring it back after. WirePlumber does it, with its role-based
             linking policy: strata adds two sinks, "strata: media" and
             "strata: notification sounds" (strata-media-roles.service, a
-            client of your PipeWire), and WirePlumber settings in
-            `~/.config/wireplumber/wireplumber.conf.d`. A change to those
-            restarts WirePlumber, so streams pause briefly once. Streams of
-            `roles` (and untagged ones, with `untaggedRole`) play through the
+            client of your PipeWire), the level in
+            `~/.config/wireplumber/wireplumber.conf.d` (a change restarts
+            WirePlumber, so streams pause briefly once), and `untaggedRole`
+            in `~/.config/pipewire/pipewire-pulse.conf.d` (read when
+            pipewire-pulse starts: at the next login, or restart it, which
+            reconnects every PulseAudio app). Streams of `roles` (and
+            untagged ones, with `untaggedRole`) play through the
             media sink, whose output follows the default sink. The volume
             keys, the overlay and per-app volumes work as before.
 
@@ -380,11 +383,14 @@ in
           type = lib.types.nullOr mediaRoleType;
           default = "Music";
           description = ''
-            The role WirePlumber gives a stream that sets none
-            (`node.stream.default-media-role`), so Chrome, Firefox and
-            Electron apps duck too. It tags every untagged stream, a call in
-            an Electron app included, which is then ducked for the length of
-            the sound. null: untagged streams are left alone and never duck.
+            The role given to a PulseAudio app's stream that sets none
+            (pipewire-pulse's `stream.rules`), so Chrome, Firefox and
+            Electron apps duck too. A call in such an app is ducked too, for
+            the length of the sound. Native PipeWire streams are left alone:
+            not WirePlumber's `node.stream.default-media-role`, which would
+            also tag filter-chains' and loopbacks' outputs (an equaliser as
+            the default sink) and duck all audio. null: untagged streams
+            never duck.
           '';
         };
       };
@@ -429,19 +435,21 @@ in
     # pipewire.conf.d fragment, so a switch starts, stops or restarts them
     # without restarting the user's audio server, and if they stop, streams
     # go straight to the default sink at full level: nothing is left ducked.
-    # WirePlumber reads its settings only when it starts, so a change to
-    # them restarts it (home-manager runs onChange only for a new or
-    # changed file; with the option off, the settings it read stay until it
-    # restarts, and do nothing without the sinks).
+    # BindsTo, and wanted by pipewire.service: the loopbacks lose their
+    # sinks when PipeWire goes (a crash, a restart, socket activation) and
+    # the client stays up without them, so it stops and starts with
+    # PipeWire. WirePlumber reads its settings only when it starts, so a
+    # change to them restarts it (home-manager runs onChange only for a new
+    # or changed file; with the option off, the level it read stays until
+    # it restarts, and does nothing without the sinks). pipewire-pulse is
+    # not restarted for untaggedRole: that drops every PulseAudio app's
+    # connection, and not all of them reconnect.
     systemd.user.services.strata-media-roles = lib.mkIf duck.enable {
       Unit = {
         Description = "strata: the role sinks WirePlumber ducks media with";
         Documentation = [ "https://github.com/calebstewart/strata/issues/536" ];
-        PartOf = [
-          "strata.target"
-          "pipewire.service"
-        ];
-        Wants = [ "pipewire.service" ];
+        PartOf = [ "strata.target" ];
+        BindsTo = [ "pipewire.service" ];
         After = [
           "pipewire.service"
           "wireplumber.service"
@@ -451,8 +459,19 @@ in
         ExecStart = "${lib.getExe' pkgs.pipewire "pipewire"} -c ${mediaRolesConf}";
         Restart = "on-failure";
       };
-      Install.WantedBy = [ "strata.target" ];
+      Install.WantedBy = [
+        "strata.target"
+        "pipewire.service"
+      ];
     };
+    xdg.configFile."pipewire/pipewire-pulse.conf.d/50-strata-media-roles.conf" =
+      lib.mkIf (duck.enable && mediaRoles.pulse != null)
+        {
+          text = mediaRoles.pulse;
+          onChange = ''
+            noteEcho "strata: untaggedRole takes effect when pipewire-pulse restarts: at the next login, or systemctl --user restart pipewire-pulse"
+          '';
+        };
     xdg.configFile."wireplumber/wireplumber.conf.d/50-strata-media-roles.conf" = lib.mkIf duck.enable {
       text = mediaRoles.wireplumber;
       onChange = ''

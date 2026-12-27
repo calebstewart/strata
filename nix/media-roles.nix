@@ -51,10 +51,17 @@ let
           "priority.driver" = 0;
           # Idle, it lets the real sink suspend.
           "node.passive" = true;
+          "state.restore-props" = false;
         };
         "playback.props" = {
           "node.name" = "strata.role.${name}.out";
           "node.passive" = true;
+          # WirePlumber's stream state would save the ducked volume and
+          # bring the next loopback back at it (after a crash, or a
+          # restart mid-sound), with nothing to restore it.
+          "state.restore-props" = false;
+          # It follows the default sink, never one remembered.
+          "state.restore-target" = false;
           # A role of its own, so `untaggedRole` does not make the output
           # a media stream too (canLink refuses that link anyway).
           "media.role" = "Loopback";
@@ -104,11 +111,26 @@ in
 
   # A wireplumber.conf.d fragment, read when WirePlumber starts.
   wireplumber = builtins.toJSON {
-    "wireplumber.settings" = {
-      "linking.role-based.duck-level" = level;
-    }
-    // lib.optionalAttrs (untaggedRole != null) {
-      "node.stream.default-media-role" = untaggedRole;
-    };
+    "wireplumber.settings"."linking.role-based.duck-level" = level;
   };
+
+  # A pipewire-pulse.conf.d fragment, read when pipewire-pulse starts, or
+  # null: `untaggedRole` for the streams of PulseAudio clients (Chrome,
+  # Firefox, Electron apps) that set no role. Not WirePlumber's
+  # node.stream.default-media-role, which tags every stream without one:
+  # the outputs of filter-chains and loopbacks too (an equaliser set as the
+  # default sink), which would then play through the media sink and duck
+  # all audio, strata's sounds included.
+  pulse =
+    if untaggedRole == null then
+      null
+    else
+      builtins.toJSON {
+        "stream.rules" = [
+          {
+            matches = [ { "media.role" = null; } ];
+            actions.update-props."media.role" = untaggedRole;
+          }
+        ];
+      };
 }
