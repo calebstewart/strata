@@ -171,6 +171,7 @@ The message is at most 32 KiB. Unknown keys are ignored; a known key of the wron
 A long or remote list (packages, search results) is better filtered by the app. The app opts in with `filter` `app` in `OpenView`. strata then ranks nothing: what the user types goes to the app, and the rows are its answer.
 
 - strata sends the app `Query(view_id, text, serial)`, to its connection only, 120 ms after the last key and at most 8 times a second. Only the last text is held back and sent. A text equal to the one sent last is not sent again. The text is at most 256 characters, with line breaks as spaces and other control characters dropped. It may be empty (the user deleted what they typed).
+- When the user goes back to a view the app filters, its input is empty again. If the last text sent for it was not empty, strata sends `Query` with an empty text, so the rows are never an answer to text that is no longer typed.
 - `serial` is per view, `1` for the first query, and only goes up. The items of `OpenView` answer `0`, the empty query. Only the open (top) view of a live app is asked.
 - The app answers with `UpdateView(view_id, changes)`, `changes` carrying `items` and the `serial` of the `Query` they answer. Other keys may come with them.
 - An `UpdateView` whose `items` carry a `serial` lower than the last `Query` sent (or none, which is 0) is stale: its items are dropped, and its other keys still apply. A `serial` strata never sent is refused with `InvalidView`, and nothing in the call is applied. So an answer to old text never replaces a newer one.

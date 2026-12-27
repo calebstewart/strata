@@ -379,6 +379,12 @@ TestCase {
         const calm = appview();
         compare(Commands.canChoose(sessionOf(calm), vpart([calm]), { disabled: false }), "");
         compare(Commands.canChoose(sessionOf(calm), vpart([calm]), { disabled: true }), "disabled");
+        // A key typed, the part not told yet: the rows are of the old text.
+        compare(Commands.canChoose(sessionOf(calm), vpart([calm]), { disabled: false }, true), "pending");
+        compare(Commands.canChoose(sessionOf(calm), vpart([calm]), { disabled: false }, false), "");
+        // A view strata filters has no such wait.
+        const own = appview({ filter: "strata" });
+        compare(Commands.canChoose(sessionOf(own), vpart([own]), { disabled: false }, true), "");
     }
 
     function test_app_filter_empty() {

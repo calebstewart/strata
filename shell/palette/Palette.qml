@@ -381,6 +381,9 @@ PanelWindow {
     // The palette's own commands.* calls in flight: the part is reconciled
     // once they answer.
     property int appViewCalls: 0
+    // The commands.query calls in flight (#528): until they answer the part
+    // may not say yet that the view waits for the app, and Enter waits.
+    property int appViewTyping: 0
     // The JSON of the top view as last drawn, to tell when it changed.
     property string appViewShown: ""
     // strata-core's `commands` part, or null while not connected.
@@ -2061,8 +2064,13 @@ PanelWindow {
     // which sends it on to the app, spaced; the answer comes in the part.
     function appViewQuery(text) {
         const call = Commands.queryCall(appView, commandsPart, text);
-        if (call)
-            StrataState.call(call.method, call.params, () => {});
+        if (!call)
+            return;
+        appViewTyping++;
+        // strata-core publishes the part before it answers.
+        StrataState.call(call.method, call.params, () => {
+            appViewTyping--;
+        });
     }
 
     // The top view's items as rows: the app's order and its sections with
@@ -2161,7 +2169,7 @@ PanelWindow {
         const entry = results[index]?.entry;
         if (!entry || entry.header)
             return;
-        const why = Commands.canChoose(appView, commandsPart, entry);
+        const why = Commands.canChoose(appView, commandsPart, entry, appViewTyping > 0);
         if (why === "waiting" || why === "gone" || why === "pending")
             return;
         if (why === "disabled") {

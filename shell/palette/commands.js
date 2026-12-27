@@ -176,14 +176,16 @@ function back(state, part) {
 // Whether Enter may choose `entry` (a viewEntries entry): "" when it may,
 // else "waiting" (waiting, or no view shown), "gone" (the top view's app
 // left), "pending" (the app filters the view and has not answered what was
-// typed, so the rows are of older text) or "disabled".
-function canChoose(state, part, entry) {
+// typed, so the rows are of older text) or "disabled". `typing` is true from
+// a key until the part has heard of it: the part says `pending` a moment
+// after the key, and Enter in between must not pick a row of the old text.
+function canChoose(state, part, entry, typing) {
     const view = top(state, part);
     if (state.waiting || !view)
         return "waiting";
     if (view.gone === true)
         return "gone";
-    if (view.filter === "app" && view.pending === true)
+    if (view.filter === "app" && (view.pending === true || typing === true))
         return "pending";
     return entry.disabled ? "disabled" : "";
 }

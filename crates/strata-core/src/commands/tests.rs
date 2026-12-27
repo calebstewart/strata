@@ -1705,6 +1705,93 @@ async fn serials_only_go_up_per_view() {
     assert_eq!(r.signals.take(), vec![format!(":1.1 query {c} 1 z")]);
 }
 
+/// Lets the spawned `run` loop work.
+async fn settle() {
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_run_loop_sends_a_query_when_it_is_due() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.signals.take();
+    tokio::spawn(r.commands.clone().run());
+    settle().await;
+    // 30 ms after a tick: due at 150 ms, between the ticks at 100 and 200.
+    ms(30).await;
+    settle().await;
+    r.commands.query(&v, "a").unwrap();
+    ms(119).await;
+    settle().await;
+    assert_eq!(r.signals.take(), Vec::<String>::new());
+    ms(2).await;
+    settle().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 query {v} 1 a")]);
+    // The next one waits for the gap, 125 ms after the send, which is not a
+    // tick either (the send was at 150 ms, so the gap ends at 275 ms).
+    r.commands.query(&v, "b").unwrap();
+    ms(120).await;
+    settle().await;
+    assert_eq!(r.signals.take(), Vec::<String>::new());
+    ms(4).await;
+    settle().await;
+    assert_eq!(r.signals.take(), Vec::<String>::new());
+    ms(2).await;
+    settle().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 query {v} 2 b")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn going_back_asks_the_view_below_for_nothing_again() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.commands.query(&v, "mo").unwrap();
+    ms(200).await;
+    r.commands.tick().await;
+    r.commands
+        .update_view(
+            ":1.1",
+            &v,
+            &dict(&[
+                ("serial", Val::Num(1.0)),
+                ("items", Val::Dicts(vec![opener_item("more", "More")])),
+            ]),
+        )
+        .unwrap();
+    r.signals.take();
+    // Pick an item that opens a view of the app's own, then go back.
+    r.commands.choose(&v, "more", "").await.unwrap();
+    let token = r.signals.take().pop().unwrap();
+    let token = token.rsplit(' ').next().unwrap().to_owned();
+    let c = r
+        .commands
+        .open_view(":1.1", &token, &view(vec![it("c", "C")]))
+        .await
+        .unwrap();
+    r.signals.take();
+    r.commands.back(&c).await.unwrap();
+    assert_eq!(r.signals.take(), vec![format!(":1.1 dismissed {c} back")]);
+    // The rows are the answer to "mo" under an empty input: pending now.
+    assert_eq!(views_part(&r.part().await)["pending"], true);
+    ms(200).await;
+    r.commands.tick().await;
+    assert_eq!(r.signals.take(), vec![format!(":1.1 query {v} 2 ")]);
+    r.answer_with(&v, 2, "a").unwrap();
+    assert_eq!(views_part(&r.part().await)["pending"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_part_says_pending_when_the_key_is_typed() {
+    let r = rig();
+    let v = r.open_app_root().await;
+    r.commands.query(&v, "f").unwrap();
+    // Not at the next tick: the call's own publish.
+    let part = r.hub.snapshot().parts[PART].clone();
+    assert_eq!(views_part(&part)["pending"], true);
+}
+
 #[tokio::test(start_paused = true)]
 async fn stale_answers_keep_the_newer_rows() {
     let r = rig();

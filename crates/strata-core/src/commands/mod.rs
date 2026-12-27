@@ -1250,6 +1250,16 @@ impl Commands {
             let v = inner.views.pop();
             inner.token = None;
             inner.dirty = true;
+            // The view below shows again with an empty input, but its rows
+            // answer the text typed there before: ask for "" again.
+            if let Some(below) = inner.views.last_mut() {
+                if !below.gone
+                    && below.props.filter == FILTER_APP
+                    && !below.query.sent_text.is_empty()
+                {
+                    below.query.held = Some((String::new(), Instant::now()));
+                }
+            }
             v.filter(|v| !v.gone)
         };
         if let (Some(v), Some(s)) = (popped, self.signals.get()) {
@@ -1309,8 +1319,11 @@ impl Commands {
                 ));
             }
             v.query.held = Some((query_text(text), Instant::now()));
-            inner.dirty = true;
+            inner.dirty = false;
         }
+        // The part says `pending` before this call answers, not at the next
+        // tick: the palette must not act on the rows of the old text.
+        self.publish();
         self.wake.notify_one();
         Ok(())
     }
