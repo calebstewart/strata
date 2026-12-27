@@ -144,11 +144,17 @@ Rectangle {
             value: Math.min(1, tile.progress)
             restoreMode: Binding.RestoreNone
         }
+        // Set while the hidden fill goes back to 0, so that is not animated.
+        property bool resetting: false
         onVisibleChanged: {
-            if (!visible)
+            if (!visible) {
+                resetting = true;
                 level = 0;
+                resetting = false;
+            }
         }
         Behavior on level {
+            enabled: !progressFill.resetting
             NumberAnimation {
                 duration: Theme.motionMove(Theme.motionNormal)
                 easing.type: Theme.motionEasing

@@ -2753,6 +2753,9 @@ Rectangle {
             verify(!t.progressMuted);
             verify(Math.abs(fill.width - t.width * 0.8) < 1);
             tryVerify(() => !fill.visible);
+            // Hidden, it is back at 0 at once, so the next progress grows
+            // from the left.
+            compare(fill.level, 0);
             // Its app left: no stale progress.
             block.external = tile({ progress: 0.3 });
             tryVerify(() => fill.visible);
