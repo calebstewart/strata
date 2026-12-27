@@ -711,15 +711,24 @@ services.nixos-update-manager = {
   frontend = "strata";               # the overlay tile, not a tray icon
 };
 
-# Optional: place the tile and approve it without asking.
+# Place the tile and approve it without asking: the default list, with
+# the tile second. A list replaces the default, so keep the rest.
 programs.strata.overlay.tiles = [
   "network"
   "external:art.calebstew.NixOSUpdateManager/updates"
+  "bluetooth"
+  "keep-awake"
+  "timers"
+  "spend"
+  "power-mode"
+  "charge-limit"
+  "night-light"
+  "location"
   "external"
 ];
 ```
 
-Without the `overlay.tiles` entry, the overlay asks once whether to allow the tile, and `external` (in the default list) shows it after that. An apply asks for your password through polkit, which strata's [polkit agent](#polkit) answers. For a prompt that names the system being activated, import its NixOS module too (`nixos-update-manager.nixosModules.default`, with `services.nixos-update-manager.enable = true`). Don't also turn on `system.autoUpgrade`: both would switch the system.
+Name the tile. Without that, the overlay asks once whether to allow it, and then `external`, at the end of the default list, shows it. But the shade shows at most 8 tiles, so on a laptop with every device the tiles before it fill the shade and the tile never shows. An apply asks for your password through polkit, which strata's [polkit agent](#polkit) answers. For a prompt that names the system being activated, import its NixOS module too (`nixos-update-manager.nixosModules.default`, with `services.nixos-update-manager.enable = true`). Don't also turn on `system.autoUpgrade`: both would switch the system.
 
 ## Removable drives
 
