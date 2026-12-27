@@ -9,7 +9,9 @@
 //!   `invoked run <token>` (a command that opens a view has a token),
 //!   `view <id>` (a view was opened), `chosen <view> <item> <action|-> [<token>]`
 //!   (`-` is Enter; the token is for the view the item opens) and
-//!   `dismissed <view> <reason>` (`back`, `closed` or `expired`).
+//!   `dismissed <view> <reason>` (`back`, `closed` or `expired`) and
+//!   `query <view> <serial> <text>` (what was typed in a view with filter
+//!   `app`; the text comes last and may be empty).
 //! - stdin takes `commands <json>` per line: a JSON array of objects with
 //!   `id`, `label` and the other keys (strings and booleans), which replaces
 //!   the whole set; `commands []` removes them. A set strata refuses is
@@ -18,7 +20,8 @@
 //! - Views: `open <token> <json>` opens a view from the pick of a token (a
 //!   JSON object of strings and booleans, and `items`, an array of such
 //!   objects), `update <view> <json>` sets keys of it, `close <view>` closes
-//!   it and those above it.
+//!   it and those above it. `update` may carry `serial`, a whole number: the
+//!   `query` its `items` answer.
 //! - Only signals from the service's own connection are believed.
 //! - When strata-core starts again, the commands are set again.
 
@@ -104,8 +107,9 @@ pub fn from_json(raw: &str) -> Result<Commands, String> {
     Ok(out)
 }
 
-/// A JSON object as a view or its changes: strings and booleans, and
-/// `items`, an array of objects of the same.
+/// A JSON object as a view or its changes: strings and booleans, `serial`
+/// (a whole number, sent as `u`), and `items`, an array of objects of the
+/// same.
 pub fn view_from_json(raw: &str) -> Result<HashMap<String, OwnedValue>, String> {
     let row: serde_json::Map<String, Json> =
         serde_json::from_str(raw).map_err(|e| format!("the view must be a JSON object ({e})"))?;
@@ -114,6 +118,15 @@ pub fn view_from_json(raw: &str) -> Result<HashMap<String, OwnedValue>, String> 
         let v = match v {
             Json::String(s) => Value::from(s),
             Json::Bool(b) => Value::from(b),
+            Json::Number(n) if k == "serial" => {
+                let n = n
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        "serial must be a whole number from 0 to 4294967295".to_owned()
+                    })?;
+                Value::from(n)
+            }
             Json::Array(rows) if k == "items" => {
                 let mut items: Commands = Vec::with_capacity(rows.len());
                 for r in rows {
@@ -227,6 +240,13 @@ pub fn chosen_line(view: &str, item: &str, action: &str, token: &str) -> String 
 
 pub fn dismissed_line(view: &str, reason: &str) -> String {
     format!("dismissed {view} {reason}")
+}
+
+/// `query <view> <serial> <text>`: the text last, so `read -r` keeps its
+/// spaces; it may be empty.
+pub fn query_line(view: &str, serial: u32, text: &str) -> String {
+    let text = text.replace(['\n', '\r'], " ");
+    format!("query {view} {serial} {text}")
 }
 
 fn error_text(err: zbus::Error) -> String {
@@ -412,6 +432,13 @@ async fn serve(args: Args) -> Result<(), String> {
                             println!("{}", dismissed_line(&view, &reason));
                         }
                     }
+                    Some("Query") => {
+                        if let Ok((view, text, serial)) =
+                            body.deserialize::<(String, String, u32)>()
+                        {
+                            println!("{}", query_line(&view, serial, &text));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -510,7 +537,19 @@ mod tests {
             input("close v1"),
             Ok(Input::Close { view }) if view == "v1"
         ));
+        let Ok(Input::Update { changes, .. }) = input(r#"update v1 {"serial":3,"items":[]}"#)
+        else {
+            panic!("not an update");
+        };
+        assert_eq!(
+            changes.get("serial").unwrap().value_signature().to_string(),
+            "u"
+        );
         for bad in [
+            r#"update v1 {"serial":-1}"#,
+            r#"update v1 {"serial":1.5}"#,
+            r#"update v1 {"serial":4294967296}"#,
+            r#"open t0k {"items":[{"serial":1}]}"#,
             "open t0k",
             r#"open {"a":1}"#,
             r#"open t0k {"n":1}"#,
@@ -538,6 +577,13 @@ mod tests {
             "chosen v1 gen-42 delete"
         );
         assert_eq!(dismissed_line("v1", "back"), "dismissed v1 back");
+    }
+
+    #[test]
+    fn query_lines() {
+        assert_eq!(query_line("v1", 3, "gen 42"), "query v1 3 gen 42");
+        assert_eq!(query_line("v1", 1, "a\nb"), "query v1 1 a b");
+        assert_eq!(query_line("v1", 1, ""), "query v1 1 ");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The `commands.*` methods (docs/protocol.md): the user's pick of an
-//! external command.
+//! external command, and what is typed in a view the app filters.
 
 use std::sync::Arc;
 
@@ -31,6 +31,13 @@ struct BackParams {
     view: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryParams {
+    view: String,
+    text: String,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct NoParams {}
@@ -42,6 +49,14 @@ pub fn register(registry: &mut Registry, commands: Arc<Commands>) {
         async move {
             let opens = c.choose(&p.view, &p.item, &p.action).await?;
             Ok::<Value, RpcError>(json!({ "opens": opens }))
+        }
+    });
+    let c = commands.clone();
+    registry.register("commands.query", move |p: QueryParams| {
+        let c = c.clone();
+        async move {
+            c.query(&p.view, &p.text)?;
+            Ok::<Value, RpcError>(json!({}))
         }
     });
     let c = commands.clone();

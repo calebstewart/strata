@@ -203,6 +203,17 @@ impl Service {
         view_id: &str,
         reason: &str,
     ) -> zbus::Result<()>;
+
+    /// What the user typed in a view with `filter` `app`; answer with an
+    /// `UpdateView` whose `items` carry `serial`. Sent to the app's
+    /// connection only.
+    #[zbus(signal)]
+    async fn query(
+        emitter: &SignalEmitter<'_>,
+        view_id: &str,
+        text: &str,
+        serial: u32,
+    ) -> zbus::Result<()>;
 }
 
 /// Unicast signals on the service's connection.
@@ -265,6 +276,18 @@ impl Signals for Bus {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.emit(owner, "Dismissed", &(view, reason)).await;
+        })
+    }
+
+    fn query<'a>(
+        &'a self,
+        owner: &'a str,
+        view: &'a str,
+        text: &'a str,
+        serial: u32,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.emit(owner, "Query", &(view, text, serial)).await;
         })
     }
 }
