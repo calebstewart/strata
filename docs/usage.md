@@ -421,7 +421,7 @@ Press `m` on one of the app's notifications in the drawer to step through the ru
 
 **Battery warnings** come from strata itself, on battery only: one notification at 20% and a critical one at 10%, which stays until you dismiss it or plug in. Each warns at most once per discharge. strata can also suspend or hibernate a minute after the critical warning if you are still on battery (off by default). The thresholds and the action are [options](configuration.md#lock-and-idle).
 
-**Plugging in and unplugging** show the same small pill as the volume keys, for two seconds: "Charging 64%" (or, with the [charge limit](#status-line-and-overlay) on, "Plugged in · held at 80%" at the limit and "Plugged in · not charging 97%" above it), "On battery 64%", and once per charge "Charged 100%" or "Charged to 80%" when charging stops at the limit. Not while the overlay is up or the screen is locked. Low and critical warnings stay notifications.
+**Plugging in and unplugging** show the same small pill as the volume keys, for two seconds: "Charging 64%" (or, with the [charge limit](#status-line-and-overlay) on, "Plugged in · held at 80%" at the limit and "Plugged in · not charging 97%" above it), "On battery 64%", and once per plug-in "Charged 100%" or "Charged to 80%" when charging stops at the limit. Not while the overlay is up or the screen is locked. Low and critical warnings stay notifications.
 
 ```sh
 strata notifications list [--limit 20]

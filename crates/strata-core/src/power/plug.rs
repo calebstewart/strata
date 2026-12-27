@@ -1,6 +1,10 @@
 //! Power plugged in or unplugged (#420): the edge in the battery's readings
 //! that plays `power-plug` or `power-unplug`, the same edge as the shell's
-//! charging pill (`shell/osd/PowerState.qml`).
+//! charging pill (`shell/osd/PowerState.qml`). Both read "plugged in" the
+//! same way ([`crate::attention::battery::power`]): UPower's `OnBattery`
+//! first, which flips with the cable, then the battery's state (charging,
+//! full or pending charge), which can lag seconds behind it. So the sound
+//! comes with the pill.
 //!
 //! UPower's Unknown state (the display device passes through it while it
 //! recomputes) says nothing about the cable and is skipped. The first
@@ -8,7 +12,10 @@
 //! sleep signal ([`Plug::sleeping`], logind's `PrepareForSleep` both
 //! ways), the first change only moves the baseline, however late UPower
 //! re-reads the line power, so a cable plugged or pulled while asleep
-//! makes no sound on waking (KDE bug 511455 is that mistake). That holds
+//! makes no sound on waking (KDE bug 511455 is that mistake). `OnBattery`
+//! and the battery's state may change at different moments on waking, but
+//! either one alone reads as plugged in, so they make one change between
+//! them, not two. That holds
 //! for at most [`SETTLE`]. The baseline itself is kept: UPower sends
 //! nothing on waking if nothing changed, and a real plug or unplug after
 //! the window still sounds.
