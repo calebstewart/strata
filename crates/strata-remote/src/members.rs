@@ -9,6 +9,10 @@
 
 use std::collections::HashSet;
 
+/// The most others setup lists for the owner to confirm (strata-core
+/// keeps as many). A server with more is refused outright.
+pub const MAX_LISTED: usize = 50;
+
 /// Someone in the server other than the owner and this bot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Other {
@@ -135,9 +139,20 @@ impl Kind {
 }
 
 /// This bot's category of `kind`: one it made (its own overwrite is on it),
-/// whatever it is called now. Another bot's, of the same name, is not.
+/// whatever it is called now, as long as the intake's still says "intake".
+/// Another bot's, of the same name, is not. Of several, one with strata's
+/// own name first, then the highest.
 pub fn ours(categories: &[Category], kind: Kind) -> Option<&Category> {
-    categories.iter().find(|c| c.ours && kind.is(&c.name))
+    categories
+        .iter()
+        .filter(|c| c.ours && kind.is(&c.name))
+        .min_by_key(|c| {
+            (
+                !c.name.to_lowercase().starts_with(kind.base()),
+                c.position,
+                c.id,
+            )
+        })
 }
 
 /// The name for a new category of `kind`: plain while no other category
@@ -282,6 +297,18 @@ mod tests {
         let one = [cat(1, "strata intake", true), cat(2, "strata", true)];
         assert_eq!(ours(&one, Kind::Intake).map(|c| c.id), Some(1));
         assert_eq!(ours(&one, Kind::Sessions).map(|c| c.id), Some(2));
+        // Of two, strata's own name, then the highest.
+        let two = [
+            cat(9, "Old phone", true),
+            cat(8, "strata", true),
+            cat(7, "Phone", true),
+        ];
+        assert_eq!(ours(&two, Kind::Sessions).map(|c| c.id), Some(8));
+        assert_eq!(ours(&two[..1], Kind::Sessions).map(|c| c.id), Some(9));
+        assert_eq!(
+            ours(&[two[0].clone(), two[2].clone()], Kind::Sessions).map(|c| c.id),
+            Some(7)
+        );
         // A host's name says nothing about the kind.
         let host = [
             cat(5, "strata intake · intake-box", true),

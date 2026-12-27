@@ -832,6 +832,13 @@ async fn check_members(
     };
     match members::check(full.id.get(), others, unnamed, confirmed) {
         Verdict::Go(others) => Ok(others),
+        // More than the dialog can list: they could never all be
+        // confirmed, so none are offered.
+        Verdict::Ask(others) if others.len() > members::MAX_LISTED => Err(SetupError::new(format!(
+            "\"{}\" has {} others in it, too many to confirm: remote access needs a server of your own",
+            full.name,
+            others.len()
+        ))),
         Verdict::Ask(others) => Err(SetupError {
             message: format!(
                 "\"{}\" has others in it: confirm them to go on, or remove them",

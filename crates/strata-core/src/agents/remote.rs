@@ -102,7 +102,7 @@ pub struct Closed {
 /// How many outcomes `closed` keeps.
 pub const MAX_CLOSED: usize = 32;
 
-/// The most others the bridge may report.
+/// The most others the bridge may report (strata-remote's `MAX_LISTED`).
 pub const MAX_OTHERS: usize = 50;
 /// The longest member or server name kept, in characters.
 const MAX_NAME_CHARS: usize = 100;

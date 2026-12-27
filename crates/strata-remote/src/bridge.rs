@@ -90,7 +90,7 @@ pub fn found_params(found: &discord::Found) -> (Value, Value) {
     let others: Vec<Value> = found
         .others
         .iter()
-        .take(50)
+        .take(crate::members::MAX_LISTED)
         .map(|o| {
             json!({
                 "id": o.id.to_string(),
