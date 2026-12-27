@@ -5,6 +5,14 @@
 // can check them without Quickshell. Every string is the app's, so it is
 // plain text: a row's label stays raw, and markup() escapes it once, where
 // the palette shows it.
+//
+// App views (#527): a command or an item that `opens` keeps the palette open
+// until the app answers with a view. The palette's part of that is a session
+// state, a plain object (start() lists its fields) that these functions take
+// and return as a copy: nothing here changes its arguments, because the QML
+// binds to them. Every string a view holds is the app's, so it stays plain
+// text here too. The app bar's name is the one strata-core verified (`app`,
+// `appName`), never a view's own property.
 
 // One row for each command of the part, in its order. `themeIcon(name)` and
 // `appIcon(appId)` give an image source, or "" when there is none.
@@ -46,4 +54,264 @@ function markup(text, positions, accent) {
         out += hit.has(i) ? "<font color=\"" + accent + "\"><b>" + esc(c) + "</b></font>" : esc(c);
     });
     return out;
+}
+
+// How long the palette waits for an app's view (ms): strata-core's token is
+// good for 3 s, and the part is published every 100 ms.
+var WAIT_MS = 3250;
+
+// The part's views (bottom first), [] for none.
+function views(part) {
+    return (part && part.views) || [];
+}
+
+// Their ids.
+function viewIds(part) {
+    return views(part).map(v => v.id);
+}
+
+// A session for the user's pick of `command` (a part command). `known` is
+// viewIds(part) before the pick: those views are never adopted as its view.
+function start(command, known) {
+    return {
+        app: command.app,
+        appName: command.appName || command.app,
+        ids: [],
+        labels: [],
+        waiting: true,
+        waitLabel: command.label,
+        seen: false,
+        known: (known || []).slice(),
+        dropped: [],
+        failed: false,
+        ended: false
+    };
+}
+
+// The session after choosing `item` (a view item) answered {opens: true}.
+// `known` is viewIds(part) before the choose call.
+function picked(state, item, known) {
+    return Object.assign({}, state, { waiting: true, waitLabel: item.label, seen: false, known: (known || []).slice(), failed: false });
+}
+
+// The view shown: the part's view whose id is the last of `ids`, else null.
+function top(state, part) {
+    if (!state || state.ids.length === 0)
+        return null;
+    const id = state.ids[state.ids.length - 1];
+    return views(part).find(v => v.id === id) || null;
+}
+
+// The session against the part: drops what the app closed, adopts the view
+// a wait is for, and names a view the palette no longer wants (a late child
+// of a cancelled wait). Returns { state, back, ended, entered }.
+function sync(state, part) {
+    const s = Object.assign({}, state, { ids: state.ids.slice(), labels: state.labels.slice(), known: state.known.slice(), dropped: state.dropped.slice() });
+    const vs = views(part).filter(v => !s.dropped.includes(v.id));
+    const had = s.ids.length;
+    let n = 0;
+    while (n < s.ids.length && vs[n] && vs[n].id === s.ids[n])
+        n++;
+    s.ids.length = n;
+    s.labels.length = n;
+    const out = { state: s, back: "", ended: false, entered: false };
+    if (had > 0 && n === 0) {
+        out.ended = true;
+        return out;
+    }
+    if (s.waiting) {
+        const waits = !!(part && part.waiting);
+        if (waits)
+            s.seen = true;
+        const next = vs[s.ids.length];
+        if (next && !s.known.includes(next.id) && next.app === s.app) {
+            s.ids.push(next.id);
+            s.labels.push(s.waitLabel);
+            s.waiting = false;
+            s.failed = false;
+            out.entered = true;
+        } else if (s.seen && !waits) {
+            s.waiting = false;
+            s.failed = true;
+        }
+    }
+    if (!s.waiting && vs.length > s.ids.length) {
+        out.back = vs[vs.length - 1].id;
+        s.dropped.push(out.back);
+    }
+    return out;
+}
+
+// The wait ran out (the timer): failed, if still waiting.
+function expired(state) {
+    if (!state.waiting)
+        return state;
+    return Object.assign({}, state, { waiting: false, failed: true });
+}
+
+// Esc, or Backspace on an empty line. Returns { state, call, toSearch }:
+// `call` is null or { method, params } for strata-core. From the first view
+// the call is commands.back alone (not also dismiss: two calls could be
+// handled out of order and tell the app "closed" instead of "back").
+function back(state, part) {
+    const depth = state.ids.length;
+    const dismiss = { method: "commands.dismiss", params: {} };
+    if (state.waiting && depth === 0)
+        return { state, call: dismiss, toSearch: true };
+    if (state.waiting)
+        return { state: Object.assign({}, state, { waiting: false, failed: false }), call: null, toSearch: false };
+    if (depth === 0)
+        return { state, call: dismiss, toSearch: true };
+    const id = state.ids[depth - 1];
+    const next = Object.assign({}, state, { ids: state.ids.slice(0, depth - 1), labels: state.labels.slice(0, depth - 1), dropped: state.dropped.concat([id]) });
+    return { state: next, call: { method: "commands.back", params: { view: id } }, toSearch: depth === 1 };
+}
+
+// Whether Enter may choose `entry` (a viewEntries entry): "" when it may,
+// else "waiting" (waiting, or no view shown), "gone" (the top view's app
+// left) or "disabled".
+function canChoose(state, part, entry) {
+    const view = top(state, part);
+    if (state.waiting || !view)
+        return "waiting";
+    if (view.gone === true)
+        return "gone";
+    return entry.disabled ? "disabled" : "";
+}
+
+// The app bar: { app, appName, busy }. The app is the one strata-core
+// verified, from the top view, else from the session.
+function bar(state, part) {
+    const view = top(state, part);
+    return {
+        app: view ? view.app : state.app,
+        appName: view ? (view.appName || view.app) : state.appName,
+        busy: state.waiting || !!(view && view.busy)
+    };
+}
+
+// What the line under the rows says, whatever the rows: { text, alert }.
+function notice(state, part) {
+    const name = bar(state, part).appName;
+    if (state.waiting)
+        return { text: "Waiting for " + name + "…", alert: false };
+    if (state.failed)
+        return { text: name + " did not answer", alert: true };
+    const view = top(state, part);
+    if (view && view.gone === true)
+        return { text: name + " closed", alert: true };
+    return { text: "", alert: false };
+}
+
+// The line when there are no rows: "" while waiting, with no view, or while
+// `pending` (ranking); "No matches" with a query; else the view's `empty`.
+function emptyText(state, part, query, pending) {
+    const view = top(state, part);
+    if (state.waiting || !view || pending)
+        return "";
+    if ((query ?? "").trim() !== "")
+        return "No matches";
+    return view.empty || "Nothing here";
+}
+
+// The input's hint: "" while waiting or with no view; else the view's
+// `placeholder`, or "Search <App>…".
+function placeholder(state, part) {
+    const view = top(state, part);
+    if (state.waiting || !view)
+        return "";
+    return view.placeholder || "Search " + bar(state, part).appName + "…";
+}
+
+// The crumbs: for each shown view, its `title`, else the label that opened
+// it; then the label of the pick being waited for. Empty ones are skipped.
+function crumbs(state, part) {
+    const vs = views(part);
+    const out = state.ids.map((id, i) => {
+        const v = vs.find(x => x.id === id);
+        return (v && v.title) || state.labels[i] || "";
+    });
+    if (state.waiting)
+        out.push(state.waitLabel || "");
+    return out.filter(c => c !== "");
+}
+
+// The crumbs as one line: "› a › b", "" for none.
+function crumbText(state, part) {
+    return crumbs(state, part).map(c => "› " + c).join(" ");
+}
+
+// Whether the part no longer holds what the palette shows (strata-core
+// restarted): a shown id missing from its views, or a wait for a pick the
+// part knows nothing of and that has no view to adopt.
+function restarted(state, part) {
+    const vs = views(part).filter(v => !state.dropped.includes(v.id));
+    if (state.ids.some(id => !vs.some(v => v.id === id)))
+        return true;
+    if (state.waiting && !(part && part.waiting)) {
+        const next = vs[state.ids.length];
+        return !(next && !state.known.includes(next.id) && next.app === state.app);
+    }
+    return false;
+}
+
+// The entries of `view`'s items, in its order, as the palette's rows take
+// them. `themeIcon(name)` gives an image source, or "" when there is none.
+// An entry never carries `power`, `glyph` or `command`: those make the
+// palette treat a row as one of strata's own.
+function viewEntries(view, themeIcon) {
+    if (!view)
+        return [];
+    const byTheme = themeIcon || (() => "");
+    return (view.items || []).map(i => ({
+        kind: i.tag || "",
+        key: i.id,
+        label: i.label + (i.opens ? "…" : ""),
+        extra: [i.keywords || "", i.meta || ""].filter(s => s !== "").join(" "),
+        hint: i.meta || "",
+        ticked: i.current === true,
+        disabled: i.enabled === false || view.gone === true,
+        confirm: i.confirm === true,
+        confirmHint: "Enter again",
+        section: i.section || "",
+        glyphName: i.glyph === "power" ? "" : (i.glyph || ""),
+        glyphPath: i.glyphPath || "",
+        icon: i.icon ? (byTheme(i.icon) || "") : "",
+        appItem: i
+    }));
+}
+
+// The items palette.rank takes for `entries`. The kind is "item", never the
+// app's tag, so nothing is ranked or recorded under it.
+function rankItems(entries) {
+    return entries.map(e => ({ kind: "item", key: e.key, label: e.label, extra: e.extra }));
+}
+
+// The rows ({entry, positions}) for `entries`. With no query: the app's
+// order, with a header row over each run of a section. With one: `ranked`
+// (palette.rank's [{index, score, positions}]) best first and no headers,
+// since ranked results scatter the sections; a substring match on the label
+// when `ranked` is null (the ranking failed).
+function viewRows(entries, ranked, query) {
+    const q = (query ?? "").trim();
+    if (q === "") {
+        const out = [];
+        entries.forEach((entry, index) => {
+            const prev = index > 0 ? entries[index - 1].section : "";
+            if (entry.section !== "" && (index === 0 || entry.section !== prev))
+                out.push({ entry: { header: true, key: "section:" + index + ":" + entry.section, label: entry.section }, positions: [] });
+            out.push({ entry, positions: [] });
+        });
+        return out;
+    }
+    if (Array.isArray(ranked))
+        return ranked.map(r => ({ entry: entries[r.index], positions: r.positions ?? [] })).filter(r => r.entry);
+    const low = q.toLowerCase();
+    return entries.filter(e => e.label.toLowerCase().includes(low)).map(entry => ({ entry, positions: [] }));
+}
+
+// The first row that is not a header; 0 for none.
+function firstRow(rows) {
+    const i = rows.findIndex(r => !r.entry.header);
+    return i < 0 ? 0 : i;
 }

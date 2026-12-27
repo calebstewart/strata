@@ -183,6 +183,15 @@
 // overlay). The menu is fetched again when the app changes it
 // (`menuRevision` in the `tray` part). An app in the background (#297)
 // has Stop last (`background.stop`).
+//
+// App views (#527): a command or an item of an app's that `opens` keeps the
+// palette open, waiting for the app to draw a view (`appView`, commands.js).
+// A bar above the search names the app, from the id strata-core verified, so
+// a view cannot pass for strata's own list. The view's items are searched as
+// typed and never remembered. Enter chooses one (`commands.choose`); Esc, or
+// Backspace on an empty line, goes back a view (`commands.back`), and from
+// the first view back to the search. Closing the palette any other way is
+// `commands.dismiss`. A view whose app left is dimmed.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -361,6 +370,31 @@ PanelWindow {
     // null; `revision` the menu's `menuRevision` when read (-1 before).
     property var trayMenu: null
     property int trayMenuSeq: 0
+    // An app's view (#527): the session (commands.js) while one is up, else
+    // null.
+    property var appView: null
+    // The palette's own commands.* calls in flight: the part is reconciled
+    // once they answer.
+    property int appViewCalls: 0
+    // The JSON of the top view as last drawn, to tell when it changed.
+    property string appViewShown: ""
+    // strata-core's `commands` part, or null while not connected.
+    readonly property var commandsPart: StrataState.connected ? (StrataState.parts.commands ?? null) : null
+    // What the session depends on in it: its views and what it waits for.
+    readonly property string appViewPart: appView && commandsPart ? JSON.stringify({ views: commandsPart.views ?? [], waiting: commandsPart.waiting ?? null }) : ""
+
+    // Reconciled after the change, so a resync (onResynced) is seen first.
+    onAppViewPartChanged: {
+        if (appViewPart !== "")
+            Qt.callLater(syncAppView);
+    }
+
+    // An app that does not show its view in time.
+    Timer {
+        id: appViewWait
+        interval: Commands.WAIT_MS
+        onTriggered: root.appViewTimedOut()
+    }
     property bool designsLoading: false
     property bool designsError: false
     // The conversation search mode: while set, the list is
@@ -564,7 +598,7 @@ PanelWindow {
     readonly property string driveLabels: Drv.entries(StrataState.connected ? (StrataState.parts.drives ?? null) : null).map(e => e.label + " " + e.hint).join("\n")
 
     onDriveLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
             refresh(false);
     }
 
@@ -572,7 +606,7 @@ PanelWindow {
     readonly property string commandRows: JSON.stringify(StrataState.connected ? (StrataState.parts.commands?.commands ?? []) : [])
 
     onCommandRowsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
             refresh(false);
     }
 
@@ -581,12 +615,12 @@ PanelWindow {
     readonly property string timerIds: (StrataState.parts.timers ?? []).map(t => t.id).join(",")
 
     onTimerIdsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
             refresh(false);
     }
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
             refresh(false);
     }
 
@@ -687,7 +721,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !choosing && !filing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !searchingHistory && !trayMenu) {
+        if (!sending && !sharing && !choosing && !filing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !searchingHistory && !trayMenu && !appView) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -873,6 +907,7 @@ PanelWindow {
         endWifiState();
         endSecretState();
         endTrayMenuState();
+        endAppViewState();
         focusFor = null;
         recordSound = false;
         opensFor = null;
@@ -1340,6 +1375,10 @@ PanelWindow {
             refreshHistory(resetSelection);
             return;
         }
+        if (appView) {
+            refreshAppView(resetSelection);
+            return;
+        }
         if (trayMenu) {
             refreshTrayMenu(resetSelection);
             return;
@@ -1436,6 +1475,11 @@ PanelWindow {
         const entry = item.entry;
         if (entry.header)
             return;
+        // An app's view: its items are never strata's own rows.
+        if (appView) {
+            activateAppItem(index);
+            return;
+        }
 
         // Reboot, power off and log out take a second Enter on the same row
         // (and suspend while an app holds it off); the apps are asked first.
@@ -1490,13 +1534,28 @@ PanelWindow {
             }, err => err ? fail("Cannot launch " + act.label + ": " + err.message) : done(entry));
         } else if (entry.command) {
             // A running app's command (#524): the app does the work on Invoked.
-            // One that opens a view of the app's closes the palette too, until
-            // app views (#527).
+            // One that opens a view keeps the palette open for it (#527).
             if (!Commands.available(entry)) {
                 fail("Not available now");
                 return;
             }
-            StrataState.call("commands.invoke", { key: entry.key }, err => err ? fail("Cannot run " + entry.label + ": " + err.message) : done(entry));
+            const known = Commands.viewIds(commandsPart);
+            StrataState.call("commands.invoke", { key: entry.key }, (err, result) => {
+                if (err) {
+                    fail("Cannot run " + entry.label + ": " + err.message);
+                    return;
+                }
+                if (!result || !result.opens) {
+                    done(entry);
+                    return;
+                }
+                StrataState.call("palette.record", { kind: entry.kind, key: entry.key });
+                // Closed meanwhile: the token is not left to run out.
+                if (!open)
+                    StrataState.call("commands.dismiss", {}, () => {});
+                else
+                    beginAppView(entry.command, known);
+            });
         } else if (entry.app) {
             const app = entry.app;
             StrataState.call("app.launch", {
@@ -1837,7 +1896,7 @@ PanelWindow {
     // A menu, from "<app> menu…" (`from` "palette") or the overlay's chips
     // (`from` "overlay"). `target` is { id, name, stop }: TrayMenus.show's.
     function showTrayMenu(target, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         trayMenu = {
             id: target.id ?? "",
@@ -1976,6 +2035,214 @@ PanelWindow {
             fetchTrayMenu(false);
     }
 
+    // --- app views (#527) -------------------------------------------------
+
+    // The pick of `command` opens a view: wait for the app to show it.
+    // `known` is the part's views before the pick.
+    function beginAppView(command, known) {
+        appView = Commands.start(command, known);
+        status = "";
+        query = "";
+        input.text = "";
+        confirming = -1;
+        appViewShown = "";
+        appViewWait.restart();
+        refresh(true);
+        input.forceActiveFocus();
+        Qt.callLater(syncAppView);
+    }
+
+    // The top view's items as rows: the app's order and its sections with
+    // nothing typed, else ranked by strata-core as the search is.
+    function refreshAppView(resetSelection) {
+        const view = Commands.top(appView, commandsPart);
+        if (appView.waiting || !view) {
+            rankSeq++;
+            rankPending = false;
+            activateWhenRanked = false;
+            resetOnRank = false;
+            results = [];
+            current = 0;
+            confirming = -1;
+            appViewShown = JSON.stringify(view);
+            return;
+        }
+        const all = Commands.viewEntries(view, iconFor);
+        const selected = results[current]?.entry ?? null;
+        const wasConfirming = confirming >= 0 && confirming === current;
+        appViewShown = JSON.stringify(view);
+        const place = (rows, reset) => {
+            results = rows;
+            const at = !reset && selected && !selected.header ? rows.findIndex(r => !r.entry.header && r.entry.key === selected.key) : -1;
+            current = at >= 0 ? at : Commands.firstRow(rows);
+            confirming = at >= 0 && wasConfirming && rows[at].entry.confirm && !rows[at].entry.disabled ? at : -1;
+        };
+        if (query.trim() === "") {
+            rankSeq++;
+            rankPending = false;
+            activateWhenRanked = false;
+            resetOnRank = false;
+            place(Commands.viewRows(all, null, ""), resetSelection);
+            return;
+        }
+        const seq = ++rankSeq;
+        resetOnRank = resetOnRank || resetSelection;
+        rankPending = true;
+        const q = query;
+        StrataState.call("palette.rank", { query: q, items: Commands.rankItems(all), limit: 200 }, (err, ranked) => {
+            if (seq !== rankSeq || !appView)
+                return;
+            rankPending = false;
+            const reset = resetOnRank;
+            resetOnRank = false;
+            place(Commands.viewRows(all, err ? null : ranked, q), reset);
+            if (activateWhenRanked) {
+                activateWhenRanked = false;
+                activate(current);
+            }
+        });
+    }
+
+    // The session against the part, after a change to it or an answer.
+    function syncAppView() {
+        if (!open || !appView || appViewCalls > 0 || !commandsPart)
+            return;
+        const r = Commands.sync(appView, commandsPart);
+        if (r.ended) {
+            leaveAppView(Commands.bar(appView, commandsPart).appName + " closed the view", true);
+            return;
+        }
+        appView = r.state;
+        if (!appView.waiting)
+            appViewWait.stop();
+        if (r.back) {
+            appViewCalls++;
+            StrataState.call("commands.back", { view: r.back }, () => {
+                appViewCalls--;
+                Qt.callLater(syncAppView);
+            });
+        }
+        if (r.entered) {
+            query = "";
+            input.text = "";
+            status = "";
+            confirming = -1;
+            refresh(true);
+        } else if (JSON.stringify(Commands.top(appView, commandsPart)) !== appViewShown) {
+            refresh(false);
+        }
+    }
+
+    // The app did not show its view in time.
+    function appViewTimedOut() {
+        if (!appView || !appView.waiting)
+            return;
+        appView = Commands.expired(appView);
+        refresh(true);
+    }
+
+    // Enter on an item of the view: choose it (a second Enter first when
+    // the app asked for one). An item that opens waits for the app's next view.
+    function activateAppItem(index) {
+        const entry = results[index]?.entry;
+        if (!entry || entry.header)
+            return;
+        const why = Commands.canChoose(appView, commandsPart, entry);
+        if (why === "waiting" || why === "gone")
+            return;
+        if (why === "disabled") {
+            fail("Not available now");
+            return;
+        }
+        if (entry.confirm && confirming !== index) {
+            confirming = index;
+            return;
+        }
+        const view = Commands.top(appView, commandsPart);
+        const known = Commands.viewIds(commandsPart);
+        appViewCalls++;
+        StrataState.call("commands.choose", { view: view.id, item: entry.key }, (err, result) => {
+            appViewCalls--;
+            if (!open || !appView)
+                return;
+            if (err) {
+                fail("Cannot choose " + entry.appItem.label + ": " + err.message);
+                Qt.callLater(syncAppView);
+                return;
+            }
+            if (result && result.opens) {
+                appView = Commands.picked(appView, entry.appItem, known);
+                appViewWait.restart();
+                query = "";
+                input.text = "";
+                status = "";
+                confirming = -1;
+                refresh(true);
+                Qt.callLater(syncAppView);
+            } else {
+                // strata-core ended the session; items are not remembered.
+                appView = Object.assign({}, appView, { ended: true });
+                close();
+            }
+        });
+    }
+
+    // Esc (or Backspace on an empty line): back a view, then to the search.
+    function appViewBack() {
+        if (!appView || appViewCalls > 0)
+            return;
+        const r = Commands.back(appView, commandsPart);
+        if (r.call) {
+            appViewCalls++;
+            StrataState.call(r.call.method, r.call.params, () => {
+                appViewCalls--;
+                if (appView)
+                    Qt.callLater(syncAppView);
+            });
+        }
+        if (r.toSearch) {
+            // r.call has ended the session in strata-core already.
+            leaveAppView("", false);
+            return;
+        }
+        appView = r.state;
+        status = "";
+        query = "";
+        input.text = "";
+        confirming = -1;
+        if (!appView.waiting)
+            appViewWait.stop();
+        refresh(true);
+    }
+
+    // Back to the search, saying why when `note` is set.
+    function leaveAppView(note, dismiss) {
+        endAppViewState(dismiss);
+        query = "";
+        input.text = "";
+        confirming = -1;
+        refresh(true);
+        // After the input is cleared: its change clears the status.
+        status = note;
+    }
+
+    // What leaving the mode clears; strata-core is told, unless it ended the
+    // session itself (`dismiss` false, or a choice that closed it).
+    function endAppViewState(dismiss) {
+        const v = appView;
+        appView = null;
+        appViewWait.stop();
+        appViewShown = "";
+        if (v && !v.ended && dismiss !== false)
+            StrataState.call("commands.dismiss", {}, () => {});
+    }
+
+    // strata-core restarted: its views are gone.
+    function appViewResynced() {
+        if (open && appView && Commands.restarted(appView, commandsPart))
+            leaveAppView("strata restarted", true);
+    }
+
     // --- app shortcuts ----------------------------------------------------
 
     // The rows: shortcuts.js's, named by their apps' desktop entries.
@@ -1992,7 +2259,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -2104,7 +2371,7 @@ PanelWindow {
     // "Pair a Bluetooth device…" (`from` "palette": Esc goes back to the
     // search) or `palette bluetooth` (`from` "bind": Esc closes).
     function showDevices(from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         listingDevices = true;
         devicesFrom = from;
@@ -2209,7 +2476,7 @@ PanelWindow {
     // closes). `target` is WifiJoin.show's: { ssid } goes straight to that
     // network's join, { other } to a hidden one's name.
     function showWifi(from, target) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         listingWifi = true;
         wifiFrom = from;
@@ -2741,7 +3008,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || focusFor || recordSound || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -2893,7 +3160,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || searchingHistory || focusFor || recordSound || opensFor || trayMenu))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         clipping = true;
         clipsFrom = from;
@@ -2986,6 +3253,7 @@ PanelWindow {
         endWifiState();
         endSecretState();
         endTrayMenuState();
+        endAppViewState();
         focusFor = null;
         recordSound = false;
         opensFor = null;
@@ -3898,6 +4166,7 @@ PanelWindow {
                 root.loadPermissions();
             root.choosersDone = {};
             root.syncChooser();
+            root.appViewResynced();
         }
     }
 
@@ -3983,6 +4252,100 @@ PanelWindow {
                 text: root.filing ? Files.heading(root.filing.app, root.filing.body) : ""
                 color: Theme.text2
                 font: Theme.eyebrow
+            }
+
+            // An app's view (#527): who draws what is below. The name and icon
+            // are those strata-core verified, never a view's own, and the
+            // app's text is plain.
+            Item {
+                id: appBar
+
+                readonly property var bar: root.appView ? Commands.bar(root.appView, root.commandsPart) : null
+
+                visible: !!root.appView
+                width: parent.width
+                height: visible ? Theme.controlHeight : 0
+
+                Rectangle {
+                    x: Theme.spaceL
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 2 * Theme.hairline
+                    height: parent.height - 2 * Theme.spaceXs
+                    color: Theme.attention
+                }
+
+                Item {
+                    id: barIcon
+
+                    x: Theme.spaceL + Theme.spaceM
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.iconSize
+                    height: Theme.iconSize
+
+                    Image {
+                        id: barImage
+
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectFit
+                        source: appBar.bar ? root.appIconFor(appBar.bar.app) : ""
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: barImage.status !== Image.Ready
+                        textFormat: Text.PlainText
+                        text: appBar.bar ? (appBar.bar.appName ?? "").charAt(0).toUpperCase() : ""
+                        color: Theme.text2
+                        font: Theme.label
+                    }
+                }
+
+                Text {
+                    id: barName
+
+                    x: barIcon.x + barIcon.width + Theme.spaceS
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: appBar.bar ? appBar.bar.appName : ""
+                    color: Theme.foreground
+                    font: Theme.label
+                }
+
+                Text {
+                    anchors.left: barName.right
+                    anchors.leftMargin: Theme.spaceS
+                    anchors.right: barEyebrow.left
+                    anchors.rightMargin: Theme.spaceM
+                    anchors.verticalCenter: parent.verticalCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: root.appView ? Commands.crumbText(root.appView, root.commandsPart) : ""
+                    color: Theme.text2
+                    font: Theme.label
+                }
+
+                Text {
+                    id: barEyebrow
+
+                    anchors.right: barSpinner.visible ? barSpinner.left : parent.right
+                    anchors.rightMargin: barSpinner.visible ? Theme.spaceS : Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: "APP VIEW"
+                    color: Theme.attention
+                    font: Theme.eyebrow
+                }
+
+                Spinner {
+                    id: barSpinner
+
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceL + Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: !!appBar.bar && appBar.bar.busy
+                    running: visible
+                    color: Theme.attention
+                }
             }
 
             Item {
@@ -4104,9 +4467,9 @@ PanelWindow {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: (!!root.secretFor || root.wifiNaming || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu) && input.text === ""
+                        visible: (!!root.secretFor || root.wifiNaming || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu || !!root.appView) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.secretFor ? Wifi.placeholder(root.secretFor.request, root.secretFor.step) : root.wifiNaming ? "Network name" : root.listingWifi ? "Search networks nearby…" : root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.recordSound ? "Record with which sound…" : root.sending ? (root.sending.recording ? "Send recording to…" : "Send screenshot to…") : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.recording ? "Choose what to record…" : root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.appView ? Commands.placeholder(root.appView, root.commandsPart) : root.secretFor ? Wifi.placeholder(root.secretFor.request, root.secretFor.step) : root.wifiNaming ? "Network name" : root.listingWifi ? "Search networks nearby…" : root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.recordSound ? "Record with which sound…" : root.sending ? (root.sending.recording ? "Send recording to…" : "Send screenshot to…") : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.recording ? "Choose what to record…" : root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -4191,10 +4554,14 @@ PanelWindow {
                         } else if ((root.sharing || root.choosing) && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                             // Shift+Enter is "bring here" elsewhere: here, Enter.
                             root.activate(root.current);
+                        } else if (root.appView && event.key === Qt.Key_Backspace && input.text === "") {
+                            root.appViewBack();
                         } else if (root.trayMenu && event.key === Qt.Key_Backspace && input.text === "" && root.trayMenu.path.length > 0) {
                             root.trayBack();
                         } else if (event.key === Qt.Key_Escape) {
-                            if (root.trayMenu)
+                            if (root.appView)
+                                root.appViewBack();
+                            else if (root.trayMenu)
                                 root.trayBack();
                             else if (root.clipping && root.clipsFrom === "palette")
                                 root.endClipboard();
@@ -4226,7 +4593,7 @@ PanelWindow {
                             root.removeShortcut();
                         } else if (root.listingPermissions && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.changePermission("remove");
-                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.listingDevices && !root.listingWifi && !root.searchingHistory && !root.trayMenu && !root.opensFor && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.listingDevices && !root.listingWifi && !root.searchingHistory && !root.trayMenu && !root.appView && !root.opensFor && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -4313,6 +4680,10 @@ PanelWindow {
 
                     readonly property bool selected: index === root.current
                     readonly property bool confirming: index === root.confirming
+                    // Strata's own red confirm; an app's item asks again with
+                    // an amber outline instead (#527).
+                    readonly property bool alarm: confirming && !modelData.entry.appItem
+                    readonly property bool askAgain: confirming && !!modelData.entry.appItem
                     // A project's name over its agents (picking an agent).
                     readonly property bool header: !!modelData.entry.header
                     // The apps that asked to finish first, listed under it.
@@ -4366,7 +4737,9 @@ PanelWindow {
                             anchors.leftMargin: Theme.spaceS
                             anchors.rightMargin: Theme.spaceS
                             radius: Theme.radiusRow
-                            color: row.confirming ? Theme.error : row.selected && !row.header ? Theme.surfaceHigh : "transparent"
+                            color: row.alarm ? Theme.error : row.selected && !row.header ? Theme.surfaceHigh : "transparent"
+                            border.width: row.askAgain ? Theme.hairline : 0
+                            border.color: Theme.warn
                         }
 
                         Row {
@@ -4460,8 +4833,9 @@ PanelWindow {
                             anchors.verticalCenter: parent.verticalCenter
                             // A row ticked with Tab (what a project opens
                             // with, firstopen.js): a tick for its kind.
+                            textFormat: Text.PlainText
                             text: row.modelData.entry.ticked ? "✓ " + row.modelData.entry.kind : row.modelData.entry.kind
-                            color: row.confirming ? Theme.background : row.modelData.entry.ticked ? Theme.accent : Theme.text3
+                            color: row.alarm ? Theme.background : row.modelData.entry.ticked ? Theme.accent : Theme.text3
                             font: Theme.eyebrow
                         }
 
@@ -4477,7 +4851,7 @@ PanelWindow {
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: row.confirming ? root.confirmHint(row.modelData.entry) : row.selected && root.canBringHere(row.modelData.entry) ? row.modelData.entry.hint + "  -  Shift+Enter here" : row.selected && row.modelData.entry.selectedHint ? row.modelData.entry.selectedHint : (row.modelData.entry.hint || "")
-                            color: row.confirming ? Theme.background : row.modelData.entry.failed ? Theme.error : Theme.text3
+                            color: row.alarm ? Theme.background : row.askAgain ? Theme.warn : row.modelData.entry.failed ? Theme.error : Theme.text3
                             font: Theme.hint
                         }
 
@@ -4490,8 +4864,8 @@ PanelWindow {
                             anchors.verticalCenter: parent.verticalCenter
                             elide: Text.ElideRight
                             textFormat: Text.StyledText
-                            text: row.asked ? root.highlighted(Ending.label(root.endAskers), []) : root.highlighted(row.modelData.entry.label, row.confirming ? [] : row.modelData.positions)
-                            color: row.confirming ? Theme.background : row.modelData.entry.disabled ? Theme.text3 : Theme.foreground
+                            text: row.asked ? root.highlighted(Ending.label(root.endAskers), []) : root.highlighted(row.modelData.entry.label, row.alarm ? [] : row.modelData.positions)
+                            color: row.alarm ? Theme.background : row.modelData.entry.disabled ? Theme.text3 : Theme.foreground
                             font: Theme.body
                         }
 
@@ -4644,7 +5018,10 @@ PanelWindow {
             }
 
             Text {
-                readonly property string emptyText: root.opensFor ? (root.rankPending ? "" : "No matches") : root.trayMenu ? (root.trayMenu.loading ? "Reading the menu…" : root.trayMenu.error ? root.trayMenu.error : root.query !== "" ? "No matches" : "Nothing in this menu") : root.focusFor ? "Not a duration: try 45, 45m, 2h or 1h30m (a week at most)" : root.clipping ? Clips.emptyText({
+                // What an app's view says about itself (#527): waiting,
+                // silent or gone; shown even with rows (a gone view's).
+                readonly property var notice: root.appView ? Commands.notice(root.appView, root.commandsPart) : null
+                readonly property string emptyText: root.appView ? Commands.emptyText(root.appView, root.commandsPart, root.query, root.rankPending) : root.opensFor ? (root.rankPending ? "" : "No matches") : root.trayMenu ? (root.trayMenu.loading ? "Reading the menu…" : root.trayMenu.error ? root.trayMenu.error : root.query !== "" ? "No matches" : "Nothing in this menu") : root.focusFor ? "Not a duration: try 45, 45m, 2h or 1h30m (a week at most)" : root.clipping ? Clips.emptyText({
                     error: root.clipsError,
                     enabled: root.clipsEnabled,
                     loading: root.clipsLoading,
@@ -4669,14 +5046,14 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.filing ? (root.fileError !== "" ? root.fileError : root.fileListing === null || root.rankPending ? "" : root.query === "" ? "Nothing here" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu) && emptyText !== "")
+                visible: root.status !== "" || (!!notice && notice.text !== "") || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu || !!root.appView) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
-                text: root.status !== "" ? root.status : emptyText
-                color: root.status !== "" ? Theme.error : Theme.text3
+                text: root.status !== "" ? root.status : notice && notice.text !== "" ? notice.text : emptyText
+                color: root.status !== "" || (notice && notice.alert) ? Theme.error : Theme.text3
                 font: Theme.body
             }
 

@@ -96,7 +96,7 @@ An approved app's commands are rows of the palette's search, ranked with every o
 - A row reads "<App>: <label>", with "…" after it when the command `opens` a view. The `hint` sits at the row's end, and the `keywords` are searched.
 - The icon is the `glyph`, else the `glyph-path`, else the `icon`, else the app's desktop-entry icon, else the first letter.
 - Rows are ranked by the match and by how often and how recently they are picked. The ranking is kept by `<app-id>/<id>`, so a command ranks where it was when the app comes back.
-- Enter sends `Invoked` and closes the palette, `opens` commands too until app views.
+- Enter sends `Invoked` and closes the palette. On a command that `opens`, the palette stays open and waits for the app's view ([Views](#views)).
 - A disabled command is dimmed, and Enter on it says "Not available now".
 
 ## Invoked
@@ -116,6 +116,19 @@ A command (or an item of a view) that `opens` shows the app's own rows in the pa
 5. `Dismissed(view_id, reason)` says strata ended a view: `back` (Esc, the top view only), `closed` (the palette closed: every view, top first; or the pick of a command replaced them) or `expired` (the user revoked the app).
 
 A view whose app has left stays, dimmed, until the palette leaves it; its signals go nowhere.
+
+### In the palette
+
+The view takes the palette's place until it ends.
+
+- A bar above the search names the app. strata draws it from the verified app id: the app's icon and name, the views' titles as crumbs, "app view", and a mauve rule on the left. A spinner turns while the app is `busy` or strata waits for it. A view cannot hide the bar or style it.
+- Until the view arrives the palette says "Waiting for <App>…". With no view after 3 seconds it says "<App> did not answer".
+- With nothing typed, the rows are in the app's order, with a heading for each run of a `section`. The `tag` sits beside the label and the `meta` at the end. A `current` item has a ✓, a not `enabled` one is dimmed, and one that `opens` ends in "…".
+- Typing ranks the items as the search ranks its rows, without headings. The picks are not remembered.
+- An item with `confirm` takes a second Enter. Its row is outlined in amber and says "Enter again".
+- Esc, or Backspace on an empty line, goes back a view (`Dismissed` with "back"), and from the first view back to the search. Closing the palette any other way sends `Dismissed` with "closed".
+- A view whose app left is dimmed and says "<App> closed".
+- After strata-core restarts, the palette leaves the view and says "strata restarted".
 
 ### The view's keys
 

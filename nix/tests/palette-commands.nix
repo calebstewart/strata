@@ -1,7 +1,7 @@
-# Palette commands apps add over D-Bus (#524: shell/palette/commands.js, which
-# Palette.qml ranks with the rest) under qmltestrunner, offscreen: no window
-# opens, no Quickshell runs, and no strata-core is asked. The `commands` part
-# is synthetic.
+# Palette commands apps add over D-Bus and their app views (#524, #527:
+# shell/palette/commands.js, which Palette.qml ranks with the rest) under
+# qmltestrunner, offscreen: no window opens, no Quickshell runs, and no
+# strata-core is asked. The `commands` part is synthetic.
 {
   pkgs,
   shell,

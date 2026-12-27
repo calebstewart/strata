@@ -26,6 +26,8 @@ The actions an app's desktop entry declares are rows of their own, named for the
 
 A running app, or a script through `strata command`, can add rows of its own, such as "Backup: Back up now", once you allow it on a card. They go when the app quits. The apps you allowed are listed in "Permissions…", where you can deny or forget them. See [External commands](../../docs/external-commands.md).
 
+A command marked with "…" opens a view of the app's own: a list it fills, such as the generations to roll back to. A bar above the search names the app, so its list can't be taken for strata's own. Type to search it, and press `Enter` to choose. A choice that needs care asks for a second `Enter`. `Esc` goes back a view at a time. See [Views](../../docs/external-commands.md#views).
+
 ## Join a Wi-Fi network
 
 "Join Wi-Fi network…" lists the networks nearby, with "Other network…" for a hidden one. `Enter` joins: when the network needs a password, the palette's input becomes a masked password field. Any other password NetworkManager needs (a changed one, a VPN that asks every time, an 802.1x login) is asked for the same way. See [Joining a Wi-Fi network](../../docs/usage.md#joining-a-wi-fi-network).
