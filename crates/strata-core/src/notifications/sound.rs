@@ -411,8 +411,13 @@ impl PlayerConfig {
     }
 }
 
-/// `pw-play`'s arguments: a notification stream at `volume`, from stdin.
-pub fn pw_play_args(volume: f64) -> Vec<String> {
+/// `pw-play`'s arguments: a stream at `volume`, from stdin. Notification
+/// sounds carry `media.role = Notification`, which ducks media where
+/// `notifications.sound.duckMedia` set up WirePlumber's role sinks (#536).
+/// Feedback plays as `Accessibility`, which no role sink claims, so it goes
+/// straight to the default sink and never ducks the music whose level the
+/// volume keys are setting.
+pub fn pw_play_args(volume: f64, kind: Kind) -> Vec<String> {
     let volume = if volume.is_finite() {
         volume.clamp(0.0, 1.0)
     } else {
@@ -420,7 +425,11 @@ pub fn pw_play_args(volume: f64) -> Vec<String> {
     };
     vec![
         "--media-role".into(),
-        "Notification".into(),
+        match kind {
+            Kind::Feedback => "Accessibility",
+            Kind::Normal | Kind::Critical => "Notification",
+        }
+        .into(),
         "--volume".into(),
         format!("{volume:.2}"),
         "-".into(),
@@ -905,7 +914,7 @@ async fn run(
         // Read as it starts, so a change since the request counts.
         let volume = level.borrow().level;
         let child = tokio::process::Command::new(&config.program)
-            .args(pw_play_args(volume))
+            .args(pw_play_args(volume, request.kind))
             .stdin(Stdio::from(input))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1388,11 +1397,13 @@ mod tests {
     #[test]
     fn pw_play_arguments() {
         assert_eq!(
-            pw_play_args(0.8),
+            pw_play_args(0.8, Kind::Normal),
             ["--media-role", "Notification", "--volume", "0.80", "-"]
         );
-        assert_eq!(pw_play_args(3.0)[3], "1.00");
-        assert_eq!(pw_play_args(f64::NAN)[3], "1.00");
+        assert_eq!(pw_play_args(0.8, Kind::Critical)[1], "Notification");
+        assert_eq!(pw_play_args(0.8, Kind::Feedback)[1], "Accessibility");
+        assert_eq!(pw_play_args(3.0, Kind::Normal)[3], "1.00");
+        assert_eq!(pw_play_args(f64::NAN, Kind::Normal)[3], "1.00");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1842,7 +1853,7 @@ mod tests {
         player.chime(feedback_request("dialog-warning"));
         assert_eq!(
             played(&log, 2).await[1],
-            "--media-role Notification --volume 0.35 -"
+            "--media-role Accessibility --volume 0.35 -"
         );
     }
 

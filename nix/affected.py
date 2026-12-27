@@ -220,6 +220,10 @@ def plan_for(root, changed, deleted):
             if "hypr" in path or path == "nix/hm/keymap.nix":
                 plan.checks.add("hm-hyprlang")
             covered = True
+        elif path == "nix/media-roles.nix":
+            # Media ducking's role sinks: the module writes them, the check runs them.
+            plan.checks.update(["hm-lua", "media-ducking"])
+            covered = True
         elif path == "nix/nixos-module.nix":
             plan.checks.add("nixos-module")
             covered = True

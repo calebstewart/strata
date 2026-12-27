@@ -261,6 +261,40 @@ let
     (hm.extendModules {
       modules = [ { programs.strata.notifications.sound.disableKdeSounds = false; } ];
     }).config.home.activation.strataKdeSounds.data;
+  # Media ducking (#536): off by default; on, the role sinks' unit and
+  # WirePlumber's settings, which restart it on a change. Without
+  # untaggedRole, no default role. It needs strata's sounds.
+  duckHm =
+    (hm.extendModules {
+      modules = [ { programs.strata.notifications.sound.duckMedia.enable = true; } ];
+    }).config;
+  duckFiles = duckHm.home-files;
+  duckUntaggedOff =
+    (hm.extendModules {
+      modules = [
+        {
+          programs.strata.notifications.sound.duckMedia = {
+            enable = true;
+            level = 0.5;
+            untaggedRole = null;
+          };
+        }
+      ];
+    }).config.home-files;
+  duckSilent = evaluatesWith {
+    programs.strata.notifications.sound = {
+      enable = false;
+      duckMedia.enable = true;
+    };
+  };
+  duckNotification = evaluatesWith {
+    programs.strata.notifications.sound.duckMedia = {
+      enable = true;
+      roles = [ "Notification" ];
+    };
+  };
+  duckWpFragment = "wireplumber/wireplumber.conf.d/50-strata-media-roles.conf";
+  duckOnChange = duckHm.xdg.configFile.${duckWpFragment}.onChange;
   soundInstalled = builtins.any (p: "${p}/share/sounds" == soundThemes) hm.config.home.packages;
   # The toolkits' theme (#447). The main home has it as it comes: on, with
   # the default (dark) palette. Then a light palette, the theme off, a home
@@ -1245,6 +1279,41 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     } = strata \
       || { echo "dconf's sound theme-name is not the generated theme"; exit 1; }
   ''}
+  # Media ducking (#536).
+  test ! -e ${files}/.config/systemd/user/strata-media-roles.service \
+    && test ! -e ${files}/.config/${duckWpFragment} \
+    || { echo "media ducking is on by default"; exit 1; }
+  duckUnit=${duckFiles}/.config/systemd/user/strata-media-roles.service
+  grep -qx 'PartOf=strata.target' "$duckUnit" \
+    && grep -qx 'PartOf=pipewire.service' "$duckUnit" \
+    && grep -qx 'After=wireplumber.service' "$duckUnit" \
+    && test -e ${duckFiles}/.config/systemd/user/strata.target.wants/strata-media-roles.service \
+    || { echo "strata-media-roles.service is not under strata.target after PipeWire"; cat "$duckUnit"; exit 1; }
+  rolesConf=$(grep -o -- '-c /nix/store/[^ ]*' "$duckUnit" | cut -d' ' -f2)
+  ${pkgs.lib.getExe pkgs.jq} -e '[."context.modules"[] | select(.name == "libpipewire-module-loopback") | .args."capture.props"]
+    | length == 2
+    and (map(select(."node.name" == "strata.role.media"))[0] | ."device.intended-roles" == ["Music", "Movie", "Game"]
+         and ."policy.role-based.target" and ."policy.role-based.action.lower-priority" == "mix")
+    and (map(select(."node.name" == "strata.role.notification"))[0] | ."device.intended-roles" == ["Notification"]
+         and ."policy.role-based.target" and ."policy.role-based.action.lower-priority" == "duck")
+    and all(has("policy.role-based.preferred-target") | not)' "$rolesConf" >/dev/null \
+    || { echo "the role sinks are not as WirePlumber needs them"; cat "$rolesConf"; exit 1; }
+  ${pkgs.lib.getExe pkgs.jq} -e '."wireplumber.settings" == {"linking.role-based.duck-level": 0.3, "node.stream.default-media-role": "Music"}' \
+    ${duckFiles}/.config/${duckWpFragment} >/dev/null \
+    || { echo "WirePlumber's ducking settings are wrong"; cat ${duckFiles}/.config/${duckWpFragment}; exit 1; }
+  ${pkgs.lib.getExe pkgs.jq} -e '."wireplumber.settings" == {"linking.role-based.duck-level": 0.5}' \
+    ${duckUntaggedOff}/.config/${duckWpFragment} >/dev/null \
+    || { echo "untaggedRole = null still sets a default role"; cat ${duckUntaggedOff}/.config/${duckWpFragment}; exit 1; }
+  grep -qF 'try-restart wireplumber.service' ${pkgs.writeText "duck-onchange" duckOnChange} \
+    || { echo "a change to the ducking settings does not restart WirePlumber"; exit 1; }
+  ${if duckSilent then ''echo "duckMedia evaluates with sound.enable = false"; exit 1'' else ""}
+  ${
+    if duckNotification then
+      ''echo "duckMedia evaluates with Notification among the ducked roles"; exit 1''
+    else
+      ""
+  }
+
   # External tiles named in Nix are approved in strata-core's config (#367).
   altCore=$(grep -o -- '--config /nix/store/[^ ]*' ${altFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
   ${pkgs.lib.getExe pkgs.jq} -e '.tiles == {"approved": ["org.syncthing.Syncthing/sync"]}' "$altCore" >/dev/null \

@@ -75,6 +75,17 @@ let
       '';
   themeNameType = lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9._+-]*";
 
+  # Media ducking (#536): the role sinks, run by strata-media-roles.service
+  # as a client of the user's PipeWire, and WirePlumber's settings for them
+  # (nix/media-roles.nix, which the media-ducking check runs too).
+  duck = sound.duckMedia;
+  mediaRoles = import ../media-roles.nix {
+    inherit lib;
+    inherit (duck) roles level untaggedRole;
+  };
+  mediaRolesConf = pkgs.writeText "strata-media-roles.conf" mediaRoles.pipewire;
+  mediaRoleType = lib.types.strMatching "[A-Za-z][A-Za-z0-9_-]*";
+
   # The full store path rather than `strata` from PATH: Hyprland's exec
   # environment is whatever started the compositor, which need not include
   # the home profile.
@@ -322,6 +333,61 @@ in
           only plays a sound (no popup) is silent while this is on.
         '';
       };
+      duckMedia = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Lower media audio while a strata notification sound plays, and
+            bring it back after. WirePlumber does it, with its role-based
+            linking policy: strata adds two sinks, "strata: media" and
+            "strata: notification sounds" (strata-media-roles.service, a
+            client of your PipeWire), and WirePlumber settings in
+            `~/.config/wireplumber/wireplumber.conf.d`. A change to those
+            restarts WirePlumber, so streams pause briefly once. Streams of
+            `roles` (and untagged ones, with `untaggedRole`) play through the
+            media sink, whose output follows the default sink. The volume
+            keys, the overlay and per-app volumes work as before.
+
+            Side effects: `wpctl status` and pavucontrol list the two sinks,
+            with apps playing into them; they are stereo, so 5.1 audio is
+            downmixed; a stream moved to a device by hand is not ducked.
+            strata's feedback sounds (the volume keys', the shutter) never
+            duck. Stop the unit to rule it out: streams go straight to the
+            default sink again.
+          '';
+        };
+        level = lib.mkOption {
+          type = lib.types.numbers.between 0 1;
+          default = 0.3;
+          description = "The level ducked media plays at, 0 to 1 (WirePlumber's `linking.role-based.duck-level`).";
+        };
+        roles = lib.mkOption {
+          type = lib.types.nonEmptyListOf mediaRoleType;
+          default = [
+            "Music"
+            "Movie"
+            "Game"
+          ];
+          description = ''
+            The `media.role`s that duck. Spotify tags `Music`, mpv `Movie`
+            (a PulseAudio app's `video`), games `Game`. Calls
+            (`Communication`) and other roles play straight to the default
+            sink and never duck.
+          '';
+        };
+        untaggedRole = lib.mkOption {
+          type = lib.types.nullOr mediaRoleType;
+          default = "Music";
+          description = ''
+            The role WirePlumber gives a stream that sets none
+            (`node.stream.default-media-role`), so Chrome, Firefox and
+            Electron apps duck too. It tags every untagged stream, a call in
+            an Electron app included, which is then ducked for the length of
+            the sound. null: untagged streams are left alone and never duck.
+          '';
+        };
+      };
       # strata's own events (#420). The screenshot and the plug are
       # feedback: a short gap of their own, never over a notification
       # sound, and not silenced by focus mode. The battery warnings are
@@ -344,6 +410,57 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = duck.enable -> sound.enable;
+        message = "programs.strata.notifications.sound.duckMedia needs notifications.sound.enable: it ducks for strata's sounds.";
+      }
+      {
+        # Notification is the sink that ducks, and Loopback the role sinks'
+        # own outputs (nix/media-roles.nix).
+        assertion = lib.all (r: r != "Notification" && r != "Loopback") (
+          duck.roles ++ lib.optional (duck.untaggedRole != null) duck.untaggedRole
+        );
+        message = "programs.strata.notifications.sound.duckMedia: roles and untaggedRole cannot be Notification or Loopback.";
+      }
+    ];
+
+    # Media ducking (#536). The sinks are a unit of their own rather than a
+    # pipewire.conf.d fragment, so a switch starts, stops or restarts them
+    # without restarting the user's audio server, and if they stop, streams
+    # go straight to the default sink at full level: nothing is left ducked.
+    # WirePlumber reads its settings only when it starts, so a change to
+    # them restarts it (home-manager runs onChange only for a new or
+    # changed file; with the option off, the settings it read stay until it
+    # restarts, and do nothing without the sinks).
+    systemd.user.services.strata-media-roles = lib.mkIf duck.enable {
+      Unit = {
+        Description = "strata: the role sinks WirePlumber ducks media with";
+        Documentation = [ "https://github.com/calebstewart/strata/issues/536" ];
+        PartOf = [
+          "strata.target"
+          "pipewire.service"
+        ];
+        Wants = [ "pipewire.service" ];
+        After = [
+          "pipewire.service"
+          "wireplumber.service"
+        ];
+      };
+      Service = {
+        ExecStart = "${lib.getExe' pkgs.pipewire "pipewire"} -c ${mediaRolesConf}";
+        Restart = "on-failure";
+      };
+      Install.WantedBy = [ "strata.target" ];
+    };
+    xdg.configFile."wireplumber/wireplumber.conf.d/50-strata-media-roles.conf" = lib.mkIf duck.enable {
+      text = mediaRoles.wireplumber;
+      onChange = ''
+        run ${pkgs.coreutils}/bin/env XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-/run/user/$UID}" \
+          ${pkgs.systemd}/bin/systemctl --user try-restart wireplumber.service || true
+      '';
+    };
+
     warnings =
       lib.optional (sound.theme != null) ''
         programs.strata.notifications.sound.theme is deprecated. It now only puts
