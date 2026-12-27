@@ -16,6 +16,7 @@ const BYPASS: &str = "bypassPermissions";
 const BYPASS_WARNING: &str = "bypassPermissions lets Claude Code run every tool without asking, \
      commands and edits included, in the agent's worktree; add --yes to confirm";
 
+mod command;
 mod dialog;
 mod hook;
 mod share_picker;
@@ -33,6 +34,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::enum_variant_names)]
 enum Command {
     /// Projects: a repository with its own workspace and terminals.
     #[command(subcommand)]
@@ -128,6 +130,11 @@ enum Command {
     /// (`approval approved`, `action toggle true`) and takes one update per
     /// line on stdin (`value=Running…`), until stopped.
     Tile(TileArgs),
+    /// Offer palette commands from a script (docs/external-commands.md): owns
+    /// the bus name APP, sets the commands, prints one line per event
+    /// (`approval approved`, `invoked <id>`) and takes `commands <json>` on
+    /// stdin to replace them, until stopped.
+    Command(CommandArgs),
     /// Print the state the UI draws (and follow it with --watch).
     State {
         /// Keep printing updates, one JSON object per line.
@@ -709,6 +716,21 @@ struct TileArgs {
     items_title: Option<String>,
 }
 
+#[derive(clap::Args)]
+struct CommandArgs {
+    /// The app id, also the bus name the command owns
+    /// (`org.example.Backup`).
+    #[arg(long)]
+    app: String,
+    /// A command, `<id>=<label>` (id: a-z, 0-9 and -); repeatable.
+    #[arg(long = "command", value_name = "ID=LABEL")]
+    commands: Vec<String>,
+    /// A command that opens a view of the app's (reserved for app views);
+    /// repeatable.
+    #[arg(long = "opens", value_name = "ID")]
+    opens: Vec<String>,
+}
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum TileKind {
     Toggle,
@@ -889,6 +911,24 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("strata tile: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // So are a script's palette commands.
+    if matches!(cli.command, Command::Command(_)) {
+        let Command::Command(args) = cli.command else {
+            unreachable!()
+        };
+        let args = command::Args {
+            app: args.app,
+            commands: args.commands,
+            opens: args.opens,
+        };
+        return match command::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("strata command: {err}");
                 ExitCode::FAILURE
             }
         };
@@ -1215,7 +1255,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::SharePicker { .. } => unreachable!("handled in main"),
         Command::Dialog { .. } => unreachable!("handled in main"),
         Command::Completions { .. } => unreachable!("handled in main"),
-        Command::Tile(_) => unreachable!("handled in main"),
+        Command::Tile(_) | Command::Command(_) => unreachable!("handled in main"),
         Command::Screenshot { target } => {
             call(
                 &mut client,

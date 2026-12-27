@@ -11,7 +11,7 @@
 //! QML and no pixels come from the app (docs/external-tiles.md).
 //!
 //! **Identity.** A tile is `<app-id>/<tile-id>`. The app names its app id,
-//! and the claim is checked ([`verify`]): a Flatpak must name its own id
+//! and the claim is checked ([`crate::extapp::verify`]): a Flatpak must name its own id
 //! (`.flatpak-info`, as the Background portal reads it); a host process
 //! must own the claimed well-known name, or run in a systemd unit named for
 //! the app (`app-…-<id>-….scope`, [`crate::tray::scope_app_id`]). Host
@@ -48,8 +48,6 @@ pub mod rpc;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -57,9 +55,12 @@ use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
 use tokio::time::Instant;
 
+use crate::extapp::{
+    clip, plain_id, valid_icon, valid_path, want_bool, want_num, want_str, Approval, Invalid, Val,
+    GLYPH_MAX, PATH_MAX,
+};
+pub use crate::extapp::{BoxFuture, Grants, ServerStatus};
 use crate::state::StateHub;
-
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub const NAME: &str = "art.calebstew.Strata.Tiles";
 pub const PATH: &str = "/art/calebstew/Strata/Tiles";
@@ -85,10 +86,6 @@ pub const ITEMS_MAX: usize = 12;
 pub const ITEM_LABEL_MAX: usize = 48;
 pub const ITEM_META_MAX: usize = 24;
 pub const ITEMS_TITLE_MAX: usize = 40;
-pub const GLYPH_MAX: usize = 32;
-pub const ICON_MAX: usize = 64;
-pub const PATH_MAX: usize = 1024;
-pub const APP_ID_MAX: usize = 255;
 pub const TILE_ID_MAX: usize = 32;
 
 /// How often the part is published, and timers checked.
@@ -134,44 +131,6 @@ impl Kind {
     fn has_items(self) -> bool {
         matches!(self, Self::Toggle | Self::Menu)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Approval {
-    Approved,
-    Pending,
-    Denied,
-}
-
-impl Approval {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Approved => "approved",
-            Self::Pending => "pending",
-            Self::Denied => "denied",
-        }
-    }
-
-    /// From an app's values in the store: `yes`, `no`, or none.
-    pub fn from_values(values: Option<&[String]>) -> Self {
-        match values.and_then(|v| v.first()).map(String::as_str) {
-            Some("yes") => Self::Approved,
-            Some("no") => Self::Denied,
-            _ => Self::Pending,
-        }
-    }
-}
-
-/// A value from the app's dictionary, out of its D-Bus variant.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Val {
-    Str(String),
-    Bool(bool),
-    Num(f64),
-    /// An array of dictionaries (`aa{sv}`): menu rows.
-    Dicts(Vec<BTreeMap<String, Val>>),
-    /// Any other type.
-    Other,
 }
 
 /// One menu row.
@@ -229,89 +188,8 @@ impl Default for Props {
     }
 }
 
-/// Plain text: control characters and bidi overrides dropped, line breaks
-/// and tabs as spaces, trimmed, and cut to `max` characters with "…".
-pub fn clip(raw: &str, max: usize) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter_map(|c| match c {
-            '\n' | '\r' | '\t' => Some(' '),
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' => None,
-            c if c.is_control() => None,
-            c => Some(c),
-        })
-        .collect();
-    let cleaned = cleaned.trim();
-    if cleaned.chars().count() <= max {
-        return cleaned.to_owned();
-    }
-    let mut out: String = cleaned.chars().take(max.saturating_sub(1)).collect();
-    out.truncate(out.trim_end().len());
-    out.push('…');
-    out
-}
-
-/// `[a-z0-9-]`, 1 to `max`.
-fn plain_id(s: &str, max: usize) -> bool {
-    !s.is_empty()
-        && s.len() <= max
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
 pub fn valid_tile_id(s: &str) -> bool {
     plain_id(s, TILE_ID_MAX)
-}
-
-/// `[A-Za-z0-9_.-]`, 1 to 255, as Flatpak ids and bus names have.
-pub fn valid_app_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= APP_ID_MAX
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
-/// A theme icon name: `[A-Za-z0-9_.-]`, 1 to [`ICON_MAX`].
-fn valid_icon(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= ICON_MAX
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
-/// SVG path data: the path commands, numbers, and separators only.
-fn valid_path(s: &str) -> bool {
-    s.len() <= PATH_MAX
-        && s.bytes().all(|b| {
-            b.is_ascii_digit()
-                || b" \t\n,.-+eE".contains(&b)
-                || b"MmLlHhVvCcSsQqTtAaZz".contains(&b)
-        })
-}
-
-/// What the dictionary got wrong.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Invalid(pub String);
-
-fn want_str<'a>(key: &str, v: &'a Val) -> Result<&'a str, Invalid> {
-    match v {
-        Val::Str(s) => Ok(s),
-        _ => Err(Invalid(format!("{key} must be a string"))),
-    }
-}
-
-fn want_bool(key: &str, v: &Val) -> Result<bool, Invalid> {
-    match v {
-        Val::Bool(b) => Ok(*b),
-        _ => Err(Invalid(format!("{key} must be a boolean"))),
-    }
-}
-
-fn want_num(key: &str, v: &Val) -> Result<f64, Invalid> {
-    match v {
-        Val::Num(n) if n.is_finite() => Ok(*n),
-        _ => Err(Invalid(format!("{key} must be a number"))),
-    }
 }
 
 fn item(row: &BTreeMap<String, Val>) -> Result<Item, Invalid> {
@@ -419,34 +297,6 @@ impl Props {
     }
 }
 
-/// Whether `claim` is the caller's app id (see the module docs): `flatpak`
-/// is the Flatpak the caller runs in, `owns_claim` whether it owns the
-/// well-known name `claim`, `unit` the app id of its systemd unit.
-pub fn verify(
-    claim: &str,
-    flatpak: Option<&str>,
-    owns_claim: bool,
-    unit: Option<&str>,
-) -> Result<(), String> {
-    if !valid_app_id(claim) {
-        return Err("the app id must be 1 to 255 of A-Z, a-z, 0-9, _, . and -".into());
-    }
-    if let Some(f) = flatpak {
-        return if f == claim {
-            Ok(())
-        } else {
-            Err(format!("a Flatpak registers as its own app id, {f}"))
-        };
-    }
-    if owns_claim || unit == Some(claim) {
-        Ok(())
-    } else {
-        Err(format!(
-            "{claim} is not the caller's: own the bus name {claim}, or run in its app unit"
-        ))
-    }
-}
-
 /// Why a call was refused, each its own D-Bus error ([`dbus`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -479,44 +329,6 @@ pub trait Signals: Send + Sync {
         tile: &'a str,
         approval: Approval,
     ) -> BoxFuture<'a, ()>;
-}
-
-/// The permission store's [`TABLE`], as tiles use it.
-pub trait Grants: Send + Sync {
-    /// The app's values for `key`, `None` when it has none.
-    fn lookup<'a>(
-        &'a self,
-        key: &'a str,
-        app: &'a str,
-    ) -> BoxFuture<'a, zbus::Result<Option<Vec<String>>>>;
-    /// Stores `yes` or `no` for the app, and the tile's label.
-    fn answer<'a>(
-        &'a self,
-        key: &'a str,
-        app: &'a str,
-        allow: bool,
-        label: &'a str,
-    ) -> BoxFuture<'a, zbus::Result<()>>;
-}
-
-/// Whether the service has its name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServerStatus {
-    Starting,
-    Owned,
-    Taken,
-    Unavailable,
-}
-
-impl ServerStatus {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Starting => "starting",
-            Self::Owned => "owned",
-            Self::Taken => "taken",
-            Self::Unavailable => "unavailable",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
