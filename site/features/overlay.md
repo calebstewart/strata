@@ -20,7 +20,7 @@ Hold `Super` and a shade pulls down from the status line on the focused monitor,
 
 ## Choose what it shows
 
-Apps can add tiles of their own over D-Bus, a toggle, menu, button, text or slider in strata's look, once you allow them ([External tiles](../../docs/external-tiles.md)).
+Apps can add tiles of their own over D-Bus, a toggle, menu, button, text or slider in strata's look, once you allow them ([External tiles](../../docs/external-tiles.md)). One is [NixOS updates](updates.md), a tile that checks, builds and applies your flake's updates.
 
 Super is the overlay's own key, apart from the `Mod` of strata's shortcuts, which is Alt. Any key you hold with Super shows the shade too, for as long as Super is down; a short hold delay, an option, stops that.
 

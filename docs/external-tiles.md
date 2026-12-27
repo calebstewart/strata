@@ -40,6 +40,10 @@ A Flatpak needs `--talk-name=art.calebstew.Strata.Tiles` in its `finish-args`.
 
 The app calls strata, and strata answers with signals sent to the app's connection only. strata never calls the app. Any peer on the bus can send the app a signal, so check that a signal's sender is the owner of `art.calebstew.Strata.Tiles` (`GetNameOwner`, again after it changes). `strata tile` does this. Errors are `art.calebstew.Strata.Tiles1.Error.` followed by `UnknownApp` (the app id is not the caller's), `InvalidTile` (a bad id, kind, key or size), `TooMany`, `InUse` (another live connection holds that tile) or `NoSuchTile` (no tile of that id from this connection).
 
+## Compatibility
+
+`Tiles1` only grows. A later strata can add keys, kinds and actions, which an app that doesn't know them ignores, and an app can send keys this version doesn't know, which strata ignores. Nothing is removed or changes meaning. A change that would break an app ships as `Tiles2`, served beside `Tiles1` for at least one release.
+
 ## Who the app is
 
 `Register` names the app id, and strata checks it against the calling connection:

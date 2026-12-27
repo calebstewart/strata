@@ -258,6 +258,16 @@ name = "power"
 caption = "The Power mode and Charge limit tiles with the limit's list open, and the pill shown on plugging in."
 
 [[feature]]
+source = "updates.md"
+title = "NixOS updates"
+summary = "An overlay tile that checks, builds and applies your flake's updates, with nixos-update-manager. Review the changes, then switch now or on the next boot."
+
+[[feature.figure]]
+after = "NixOS updates"
+name = "updates"
+caption = "nixos-update-manager's Updates tile: a built update with its list open, and the same tile while it builds."
+
+[[feature]]
 source = "apps.md"
 title = "Apps fit in"
 summary = "Apps take your palette, ask for the camera or global keys on one card, pick files in the palette, and the status line shows when they use your camera, mic or screen."
