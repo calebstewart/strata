@@ -2,10 +2,11 @@
 //! threshold, and a critical one (a toast that stays until dismissed) at
 //! the critical threshold, optionally followed by a suspend or hibernate.
 //!
-//! The charge comes from UPower's display device on the system bus
-//! ([`follow_upower`]). [`Watch`] decides, from each reading, what to say:
-//! nothing while charging (or full, or with no battery), and at most one
-//! warning per threshold per discharge. Plugging in (charging, full or
+//! The charge comes from UPower's display device on the system bus, and
+//! whether it is plugged in from UPower's `OnBattery` too ([`follow_upower`],
+//! [`power`]). [`Watch`] decides, from each reading, what to say: nothing
+//! while plugged in (or with no battery), and at most one warning per
+//! threshold per discharge. Plugging in (line power, or charging, full or
 //! about to charge) starts a new discharge, and withdraws the warning, which
 //! no longer applies. A state UPower does not know, or a battery missing for
 //! a moment, is no new discharge: the warning stands, but a pending
@@ -14,8 +15,8 @@
 //!
 //! The critical action is off by default. When it is on, it runs
 //! [`ACTION_GRACE`] after the critical warning, and only if the battery is
-//! still discharging and at or below the critical threshold then: plugging
-//! in meanwhile calls it off. It never runs while charging.
+//! still on battery and at or below the critical threshold then: plugging
+//! in meanwhile calls it off. It never runs while plugged in.
 //!
 //! The warnings go through the attention router like any notification, so
 //! the router's other rules hold: while the screen is shared or locked the
@@ -43,9 +44,12 @@ pub const ACTION_GRACE: Duration = Duration::from_secs(60);
 /// Where the power comes from, as UPower last reported it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {
-    /// Running on the battery: discharging, empty or about to discharge.
+    /// Running on the battery: `OnBattery`, and the battery discharging,
+    /// empty or about to discharge.
     Battery,
-    /// Plugged in: charging, full or about to charge.
+    /// Plugged in: line power (not `OnBattery`), or the battery charging,
+    /// full or about to charge. A weak charger whose battery still drains
+    /// counts too, as for UPower's own warnings and the shell's.
     Plugged,
     /// No battery, or UPower does not know (state 0, which the display
     /// device passes through while it recomputes).
@@ -167,7 +171,7 @@ impl Watch {
     }
 
     /// The grace period ran out: the action to take, if the battery is
-    /// still discharging at or below the critical threshold. It runs once
+    /// still on battery at or below the critical threshold. It runs once
     /// per discharge.
     pub fn due(&mut self) -> Option<CriticalAction> {
         if !std::mem::take(&mut self.armed) {
@@ -307,12 +311,35 @@ trait Device {
     fn state(&self) -> zbus::Result<u32>;
 }
 
-/// Where the power comes from, from UPower's `IsPresent` and `State`.
-pub fn power(present: bool, state: u32) -> Power {
+/// UPower itself, for its `OnBattery`: whether the machine runs on battery
+/// power (no line power online). It flips as soon as the cable does.
+#[zbus::proxy(
+    interface = "org.freedesktop.UPower",
+    default_service = "org.freedesktop.UPower",
+    default_path = "/org/freedesktop/UPower"
+)]
+trait Manager {
+    #[zbus(property)]
+    fn on_battery(&self) -> zbus::Result<bool>;
+}
+
+/// Where the power comes from, from the battery's `IsPresent` and `State`
+/// and UPower's `OnBattery` (`None` if it could not be read): the charging
+/// pill's rule (`pluggedIn` in shell/Battery.qml).
+///
+/// `OnBattery` comes first. On plugging in it flips at once, while the
+/// battery's state stays discharging (or pending) until the battery reports
+/// charging, seconds later; above the charge limit (#244) a plugged-in
+/// battery may read discharging for good. Charging, full or pending charge
+/// count as plugged in too, should `OnBattery` be missing or lag. No
+/// battery, or a state UPower does not know, is Unknown whatever the line
+/// power says, as the pill skips those readings.
+pub fn power(present: bool, state: u32, on_battery: Option<bool>) -> Power {
     match state {
         _ if !present => Power::Unknown,
-        2 | 3 | 6 => Power::Battery,
+        1..=6 if on_battery == Some(false) => Power::Plugged,
         1 | 4 | 5 => Power::Plugged,
+        2 | 3 | 6 => Power::Battery,
         _ => Power::Unknown,
     }
 }
@@ -329,19 +356,29 @@ pub async fn follow_upower(tx: mpsc::Sender<Reading>) {
 async fn follow(tx: &mpsc::Sender<Reading>) -> zbus::Result<()> {
     let connection = zbus::Connection::system().await?;
     let device = DeviceProxy::new(&connection).await?;
+    let manager = ManagerProxy::new(&connection).await?;
     // Subscribe before reading, so a change in between is not lost. The
-    // values come from the proxy's cache, which the changes update.
+    // values come from the proxies' caches, which the changes update.
     use futures_util::stream::select;
     let changes = select(
         select(
-            device.receive_is_present_changed().await.map(|_| ()),
-            device.receive_percentage_changed().await.map(|_| ()),
+            select(
+                device.receive_is_present_changed().await.map(|_| ()),
+                device.receive_percentage_changed().await.map(|_| ()),
+            ),
+            device.receive_state_changed().await.map(|_| ()),
         ),
-        device.receive_state_changed().await.map(|_| ()),
+        manager.receive_on_battery_changed().await.map(|_| ()),
     );
     let read = || async {
+        // An unreadable OnBattery leaves the battery's state to decide.
+        let on_battery = manager.on_battery().await.ok();
         Ok::<_, zbus::Error>(Reading {
-            power: power(device.is_present().await?, device.state().await?),
+            power: power(
+                device.is_present().await?,
+                device.state().await?,
+                on_battery,
+            ),
             // 0 to 100 on the bus, as UPower's interface says. (Quickshell's
             // wrapper, which shell/Battery.qml reads, gives 0 to 1; scaling
             // here as it does would read a real 1% as 100%.)
@@ -548,15 +585,36 @@ mod tests {
 
     #[test]
     fn upower_states() {
-        for state in [2, 3, 6] {
-            assert_eq!(power(true, state), Power::Battery);
+        // Without OnBattery, or on battery: the battery's state decides.
+        for on_battery in [None, Some(true)] {
+            for state in [2, 3, 6] {
+                assert_eq!(power(true, state, on_battery), Power::Battery);
+            }
+            for state in [1, 4, 5] {
+                assert_eq!(power(true, state, on_battery), Power::Plugged);
+            }
         }
-        for state in [1, 4, 5] {
-            assert_eq!(power(true, state), Power::Plugged);
+        for on_battery in [None, Some(true), Some(false)] {
+            assert_eq!(power(true, 0, on_battery), Power::Unknown);
+            assert_eq!(power(true, 7, on_battery), Power::Unknown);
+            assert_eq!(power(false, 2, on_battery), Power::Unknown);
+            assert_eq!(power(false, 1, on_battery), Power::Unknown);
         }
-        assert_eq!(power(true, 0), Power::Unknown);
-        assert_eq!(power(true, 7), Power::Unknown);
-        assert_eq!(power(false, 2), Power::Unknown);
+    }
+
+    #[test]
+    fn line_power_counts_before_the_battery_charges() {
+        // Just plugged in: OnBattery is false while the battery still reads
+        // discharging, then pending charge, then charging.
+        for state in [2, 6, 5, 1, 4] {
+            assert_eq!(power(true, state, Some(false)), Power::Plugged);
+        }
+        // Held above the charge limit: plugged in, reading discharging.
+        assert_eq!(power(true, 2, Some(false)), Power::Plugged);
+        // Just unplugged: OnBattery is true while the battery still reads
+        // charging. Plugged until the state follows, as the pill.
+        assert_eq!(power(true, 1, Some(true)), Power::Plugged);
+        assert_eq!(power(true, 2, Some(true)), Power::Battery);
     }
 
     struct Fixture {

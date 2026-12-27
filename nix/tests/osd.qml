@@ -226,6 +226,7 @@ Rectangle {
             power.power = null;
             power.wasPlugged = null;
             power.charging = false;
+            power.charged = false;
             power.event = "";
             powerChanged.clear();
         }
@@ -278,6 +279,44 @@ Rectangle {
             compare(power.event, "charged");
             compare(power.word, "Charged to");
             compare(power.percent, 80);
+        }
+
+        function test_charged_to_the_limit_once_while_the_firmware_flips() {
+            power.power = { profiles: null, charge: { enabled: true, end: 80, once: false } };
+            power.battery = reading({ percent: 70 });
+            power.battery = charging(70);
+            power.battery = charging(79);
+            power.battery = reading({ percent: 79, charging: true, pluggedIn: true });
+            compare(powerChanged.count, 2);
+            compare(power.event, "charged");
+            // Held at the limit, the battery reads charging, discharging and
+            // pending charge in turn, every few seconds: no pill.
+            for (let i = 0; i < 3; i++) {
+                power.battery = charging(79);
+                power.battery = reading({ percent: 79, pluggedIn: true });
+                power.battery = reading({ percent: 80, charging: true, pluggedIn: true });
+            }
+            compare(powerChanged.count, 2);
+            // Plugged in again after an unplug: charged again, once.
+            power.battery = reading({ percent: 79 });
+            power.battery = charging(79);
+            power.battery = reading({ percent: 80, charging: true, pluggedIn: true });
+            compare(powerChanged.count, 5);
+            compare(power.event, "charged");
+            power.battery = charging(79);
+            power.battery = reading({ percent: 80, charging: true, pluggedIn: true });
+            compare(powerChanged.count, 5);
+        }
+
+        function test_charged_at_full_once_through_a_top_up() {
+            power.battery = reading({});
+            power.battery = charging(99);
+            power.battery = reading({ percent: 100, full: true, pluggedIn: true });
+            compare(powerChanged.count, 2);
+            // A top-up: charging a moment, full again.
+            power.battery = charging(99);
+            power.battery = reading({ percent: 100, full: true, pluggedIn: true });
+            compare(powerChanged.count, 2);
         }
 
         function test_plugged_in_at_the_limit_is_held_and_never_charged() {

@@ -203,7 +203,10 @@ pub fn parse_charge(props: &HashMap<String, OwnedValue>) -> Option<Charge> {
     Some(Charge {
         enabled: boolean(props, "ChargeThresholdEnabled"),
         end: uint(props, "ChargeEndThreshold"),
-        power: battery::power(boolean(props, "IsPresent"), uint(props, "State")),
+        // This one battery's state only: the line power is UPower's, not
+        // the device's. Unplugging (what "charge to 100% once" waits for)
+        // reads discharging on its own.
+        power: battery::power(boolean(props, "IsPresent"), uint(props, "State"), None),
     })
 }
 

@@ -560,3 +560,70 @@ async fn a_refused_restore_is_tried_again() {
     assert_eq!(fake.take(), ["profile balanced"]);
     assert_eq!(part(&hub)["profiles"]["auto"], Value::Null);
 }
+
+/// The plug sound's edge from UPower's raw values (`IsPresent`, `State`,
+/// `OnBattery`), as the follower derives them.
+fn plug_edges(
+    plug: &mut super::plug::Plug,
+    readings: &[(u32, bool)],
+    at: tokio::time::Instant,
+) -> Vec<Option<crate::notifications::sound::Event>> {
+    readings
+        .iter()
+        .map(|&(state, on_battery)| {
+            let power = crate::attention::battery::power(true, state, Some(on_battery));
+            plug.reading(power, at)
+        })
+        .collect()
+}
+
+#[test]
+fn the_plug_sound_comes_with_line_power_not_the_battery_state() {
+    use crate::notifications::sound::Event;
+    let t = tokio::time::Instant::now();
+    let mut plug = super::plug::Plug::default();
+    // On battery; plugged in: OnBattery flips while the battery still reads
+    // discharging, then pending charge, then charging. One sound, at once.
+    let edges = plug_edges(
+        &mut plug,
+        &[(2, true), (2, false), (5, false), (1, false), (4, false)],
+        t,
+    );
+    assert_eq!(edges, [None, Some(Event::PowerPlug), None, None, None]);
+    // Unplugged: the battery may read charging a moment longer.
+    let edges = plug_edges(&mut plug, &[(1, true), (2, true)], t);
+    assert_eq!(edges, [None, Some(Event::PowerUnplug)]);
+}
+
+#[test]
+fn line_power_and_state_changing_apart_on_waking_stay_silent() {
+    use std::time::Duration;
+    let t = tokio::time::Instant::now();
+    // Plugged in while asleep: OnBattery first on waking, the state later.
+    let mut plug = super::plug::Plug::default();
+    plug_edges(&mut plug, &[(2, true)], t);
+    plug.sleeping(t);
+    let edges = plug_edges(
+        &mut plug,
+        &[(2, false), (5, false), (1, false)],
+        t + Duration::from_secs(2),
+    );
+    assert_eq!(edges, [None, None, None]);
+    // Unplugged while asleep: the state first, OnBattery later, one change.
+    let mut plug = super::plug::Plug::default();
+    plug_edges(&mut plug, &[(1, false)], t);
+    plug.sleeping(t);
+    let edges = plug_edges(
+        &mut plug,
+        &[(2, false), (2, true)],
+        t + Duration::from_secs(2),
+    );
+    assert_eq!(edges, [None, None]);
+    // A real unplug afterwards still sounds.
+    plug_edges(&mut plug, &[(1, false)], t + Duration::from_secs(60));
+    let edges = plug_edges(&mut plug, &[(2, true)], t + Duration::from_secs(61));
+    assert_eq!(
+        edges,
+        [Some(crate::notifications::sound::Event::PowerUnplug)]
+    );
+}
