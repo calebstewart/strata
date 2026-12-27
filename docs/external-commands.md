@@ -66,7 +66,7 @@ In the palette's Permissions mode, Tab denies an allowed app, and its commands l
 
 Text is plain: control characters are dropped, line breaks become spaces, and longer text is cut with "…". Unknown keys are ignored. A known key with the wrong type fails the call, and nothing in it is applied. `[]` removes all of the app's commands.
 
-An app has at most 16 commands, and there are 64 in all for apps that have an answer. Separately, at most 8 apps can wait for an answer. A call's commands are at most 16 KiB. strata publishes at most ten changes a second.
+An app has at most 16 commands, and there are 64 in all for apps that have an answer. Commands waiting for an answer are not counted, so the total is applied when the answer comes: an app allowed when the others already hold the room keeps only the commands that fit, maybe none, and its next `SetCommands` that is too big fails with `TooMany`. Separately, at most 8 apps can wait for an answer. A call's commands are at most 16 KiB. strata publishes at most ten changes a second.
 
 ## Invoked
 

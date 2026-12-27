@@ -186,8 +186,24 @@ impl Rig {
         panic!("no card");
     }
 
+    /// The one card, once it is listed, marked as shown: no shell timeout
+    /// (`SHOWN_TIMEOUT`) can take it down on its own.
+    async fn shown_card(&self) -> Value {
+        let card = self.card().await;
+        self.dialogs.shown(card["id"].as_u64().unwrap()).unwrap();
+        card
+    }
+
+    /// The cards are gone well inside `SHOWN_TIMEOUT` (2 s): only the
+    /// withdrawal can have taken them down.
     async fn no_cards(&self) {
-        until(|| self.cards().is_empty()).await;
+        for _ in 0..40 {
+            if self.cards().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the card is still up");
     }
 
     /// Whether `app` has no card of its own any more.
@@ -346,6 +362,36 @@ async fn limits() {
         Ok(Approval::Pending)
     );
 
+    // An app that is allowed later is cut to what the total leaves.
+    let r = rig();
+    for n in 0..4 {
+        let app = format!("org.example.A{n}");
+        r.allow(&app);
+        r.set(&format!(":1.{n}"), &app, &many(16)).await.unwrap();
+    }
+    for n in 0..PENDING_APPS_MAX {
+        let app = format!("org.example.P{n}");
+        r.set(&format!(":2.{n}"), &app, &many(16)).await.unwrap();
+    }
+    for n in 0..PENDING_APPS_MAX {
+        let app = format!("org.example.P{n}");
+        let yes = HashMap::from([(app.clone(), vec!["yes".to_owned()])]);
+        r.commands.store_changed(&app, Some(&yes)).await;
+    }
+    assert_eq!(
+        r.part().await["commands"].as_array().unwrap().len(),
+        TOTAL_MAX
+    );
+    // The cut app can still send a set that fits, and no more.
+    assert!(matches!(
+        r.set(":2.0", "org.example.P0", &many(16)).await,
+        Err(Refused::TooMany(_))
+    ));
+    assert_eq!(
+        r.set(":2.0", "org.example.P0", &[]).await,
+        Ok(Approval::Approved)
+    );
+
     // 8 apps wait for an answer, not 9.
     let r = rig();
     for n in 0..PENDING_APPS_MAX {
@@ -438,7 +484,7 @@ async fn a_later_set_updates_the_one_card() {
 async fn the_card_goes_when_the_app_leaves() {
     let r = rig();
     r.set(":1.1", APP, &two()).await.unwrap();
-    r.card().await;
+    r.shown_card().await;
     r.commands.owner_gone(":1.1");
     r.no_cards().await;
     assert!(r.grants.answers.lock().unwrap().is_empty());
@@ -446,7 +492,7 @@ async fn the_card_goes_when_the_app_leaves() {
 
     // An empty set takes it down too.
     r.set(":1.2", APP, &two()).await.unwrap();
-    r.card().await;
+    r.shown_card().await;
     assert_eq!(r.set(":1.2", APP, &[]).await, Ok(Approval::Pending));
     r.no_cards().await;
     assert!(r.grants.answers.lock().unwrap().is_empty());
@@ -538,7 +584,7 @@ async fn store_changes_take_effect_at_once() {
 
     // Forgotten: it asks again.
     r.commands.store_changed(APP, None).await;
-    r.card().await;
+    r.shown_card().await;
     assert_eq!(r.part().await["commands"], json!([]));
 
     // Allowed from outside: the card goes.

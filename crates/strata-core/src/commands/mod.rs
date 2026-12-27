@@ -565,6 +565,25 @@ impl Commands {
             let owner = a.owner.clone();
             if now != Approval::Pending {
                 a.drop_card();
+                // Pending sets are not counted, so the total is applied
+                // as the app leaves that state: what does not fit is cut,
+                // and the app learns on its next `SetCommands`.
+                let others: usize = inner
+                    .apps
+                    .iter()
+                    .filter(|(k, x)| k.as_str() != id && x.approval != Approval::Pending)
+                    .map(|(_, x)| x.commands.len())
+                    .sum();
+                if let Some(a) = inner.apps.get_mut(id) {
+                    let room = TOTAL_MAX.saturating_sub(others);
+                    if a.commands.len() > room {
+                        tracing::warn!(
+                            "commands: {id} keeps {room} of {} commands: at most {TOTAL_MAX} in all",
+                            a.commands.len()
+                        );
+                        a.commands.truncate(room);
+                    }
+                }
             } else if a.card.is_none() {
                 self.ask(&mut inner, id);
             }
