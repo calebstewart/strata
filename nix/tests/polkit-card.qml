@@ -238,6 +238,35 @@ Item {
             compare(card.focusIndex, 0);
         }
 
+        // The visible text on the card, walked from `item`.
+        function shownText(item) {
+            if (!item.visible)
+                return [];
+            let out = typeof item.text === "string" && item.text !== "" ? [item.text] : [];
+            for (let i = 0; i < item.children.length; i++)
+                out = out.concat(shownText(item.children[i]));
+            return out;
+        }
+
+        function test_a_command_named_in_the_message_stays_hidden_while_sharing() {
+            const command = "/run/current-system/sw/bin/nixos-rebuild switch --flake /home/caleb/git/stewos";
+            // strata-core has put the reference in the command's place.
+            const stewos = {
+                actionId: "org.stewos.elevate",
+                message: "Run as root: the command below in /home/caleb/git/stewos",
+                commandLine: command
+            };
+            set([request(25, stewos)], { capture: { uses: [{ kind: "screen" }] } });
+            verify(shownText(card).some(t => t.startsWith("Run as root: the command below")));
+            verify(!shownText(card).some(t => t.includes(command)));
+            // Show command: the one way to it.
+            keyClick(Qt.Key_Backtab);
+            compare(card.focusIndex, 4);
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Return);
+            verify(shownText(card).some(t => t.includes(command)));
+        }
+
         function test_the_share_ending_leaves_the_toggle() {
             set([request(17)], { capture: { uses: [{ kind: "screen" }] } });
             keyClick(Qt.Key_Backtab);

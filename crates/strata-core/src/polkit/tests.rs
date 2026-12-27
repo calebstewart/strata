@@ -294,6 +294,10 @@ async fn the_view_names_pkexec_its_command_and_puts_the_user_first() {
     assert_eq!(r["program"], "pkexec");
     assert_eq!(r["pid"], 10);
     assert_eq!(r["commandLine"], "/bin/bash -c true");
+    assert_eq!(
+        r["message"],
+        "Authentication is needed to run `/bin/bash' as the super user"
+    );
     // polkit.* and what the card shows itself are not hint lines.
     assert_eq!(r["details"], json!([]));
     assert_eq!(r["uid"], 1000);
@@ -308,6 +312,53 @@ async fn the_view_names_pkexec_its_command_and_puts_the_user_first() {
     assert_eq!(r["maxFailures"], 3);
     assert!(agent.cancel(r["id"].as_u64().unwrap()));
     assert_eq!(run.await.unwrap(), Outcome::Cancelled);
+}
+
+#[tokio::test]
+async fn a_command_line_in_the_message_shows_only_in_the_command_box() {
+    let (hub, agent) = agent(Fake::new(Script::Password), 3);
+    let command = "/run/current-system/sw/bin/nixos-rebuild switch --flake /home/caleb/git/stewos";
+    // stewos.elevate's "Run as root: $(command_line) in $(directory)",
+    // as polkitd expands it.
+    let request = Request {
+        action_id: "org.stewos.elevate".into(),
+        message: format!("Run as root: {command} in /home/caleb/git/stewos"),
+        icon_name: "".into(),
+        details: HashMap::from([
+            ("polkit.caller-pid".into(), "10".into()),
+            ("polkit.subject-pid".into(), "20".into()),
+            ("command_line".into(), command.into()),
+            ("directory".into(), "/home/caleb/git/stewos".into()),
+        ]),
+        cookie: COOKIE.into(),
+        uids: vec![1000],
+    };
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.authenticate(request).await }
+    });
+    let r = until(&hub, |_| true).await;
+    assert_eq!(
+        r["message"],
+        "Run as root: the command below in /home/caleb/git/stewos"
+    );
+    assert_eq!(r["commandLine"], command);
+    agent.cancel(r["id"].as_u64().unwrap());
+    assert_eq!(run.await.unwrap(), Outcome::Cancelled);
+}
+
+#[test]
+fn a_message_without_the_command_line_is_unchanged() {
+    // pkexec's: the program, not the command line.
+    let pkexec = "Authentication is needed to run `/bin/bash' as the super user";
+    assert_eq!(message_without(pkexec, "/bin/bash -c true"), pkexec);
+    assert_eq!(message_without("Mount T7", ""), "Mount T7");
+    assert_eq!(message_without("Run  now", " "), "Run  now");
+    // Every occurrence goes.
+    assert_eq!(
+        message_without("Run ls -l, then ls -l", "ls -l"),
+        "Run the command below, then the command below"
+    );
 }
 
 #[tokio::test]

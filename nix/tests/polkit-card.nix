@@ -8,9 +8,10 @@
 # cancels, also with no prompt; the lock hides the card and drops what was
 # typed; the card and the portal card take turns; a failure empties the
 # field and shows the error; the identities change with ← →; and pkexec's
-# command line stays off while the screen is shared. polkit.js is checked
-# on its own too. The cards are saved as $out/polkit.png,
-# $out/identities.png, $out/failed.png and $out/fingerprint.png.
+# command line stays off while the screen is shared, also when the message
+# named it. polkit.js is checked on its own too. The cards are saved as
+# $out/polkit.png, $out/identities.png, $out/failed.png and
+# $out/fingerprint.png.
 {
   pkgs,
   shell,

@@ -178,6 +178,21 @@ struct View {
     since: u64,
 }
 
+/// What the card says for the command line inside a message.
+const COMMAND_REFERENCE: &str = "the command below";
+
+/// `message` with each verbatim `command_line` in it replaced by a
+/// reference to the command box. A caller can name the command in the
+/// message for agents that show only the message (polkitd expands
+/// `$(command_line)`); here the box shows it, and collapses while the
+/// screen is shared, which the message would not.
+fn message_without(message: &str, command_line: &str) -> String {
+    if command_line.trim().is_empty() {
+        return message.to_owned();
+    }
+    message.replace(command_line, COMMAND_REFERENCE)
+}
+
 /// What the shell sends a request.
 enum Event {
     Respond(Secret),
@@ -386,7 +401,7 @@ impl Agent {
         View {
             id,
             action_id: request.action_id.clone(),
-            message: request.message.clone(),
+            message: message_without(&request.message, &command_line),
             icon_name: request.icon_name.clone(),
             program,
             pid,
