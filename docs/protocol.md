@@ -405,7 +405,6 @@ strata-core follows NetworkManager's saved connections of type `vpn` (any plugin
 
 Tiles that apps ask for over D-Bus (#367, [External tiles](external-tiles.md)), in the [`tiles` part](#parts). `key` is a tile's `<app-id>/<tile-id>` there.
 
-- **`tiles.approve`**: params `{"key": string, "allow": bool}`. Answers a request row: stores `yes` or `no` in the permission store's `strata-tiles` table (id `key`, app the app id, and the tile's label as the id's data), and tells the app (`Approval`). Returns `{}`; -32001 for a key the part doesn't have, -32602 for a tile that isn't pending, -32603 when the store cannot be reached (the tile stays pending).
 - **`tiles.action`**: params `{"key": string, "action": string, "value"?: any}`. The user acted on an approved tile; strata-core sends the app `Action`. `toggle` (a toggle; the value sent is the opposite of its `on`, and the tile is `waiting` until the app sends `on`, at most 3 s), `select` (a toggle or menu; `value` a row's `id`), `open` (`value` a bool), `press` (a button), `level` (a slider; `value` 0 to 1, sent at most every 50 ms, the last one held back and sent after). Returns `{}`; -32001 for a key the part doesn't have, -32602 for an action the kind doesn't take, a tile that is gone, disabled or not approved, or a bad value.
 
 ### External commands
@@ -1496,12 +1495,10 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
             "kind": "toggle", "label": "Sync", "value": "Up to date", "detail": "3 folders", "glyph": "check",
             "glyphPath": "", "icon": "", "on": true, "enabled": true, "level": -1, "step": 0.05,
             "items": [{"id": "docs", "label": "Documents", "meta": "synced", "current": true, "glyph": ""}],
-            "itemsTitle": "", "nix": false, "gone": false, "waiting": false}],
- "requests": [{"key": "org.example.Fan/speed", "app": "org.example.Fan", "id": "speed", "kind": "slider",
-               "label": "Fan", "glyph": "", "glyphPath": "", "icon": "", "items": false}]}
+            "itemsTitle": "", "nix": false, "gone": false, "waiting": false}]}
 ```
 
-`tiles` are the approved ones, by key; `requests` the ones waiting for an answer, in the order they registered (`items`: whether it has rows). `kind` is `toggle`, `menu`, `button`, `text` or `slider`. Text is plain and cut to its limits; `glyph` is a name strata may not know (the shell then tries `glyphPath`, SVG path data, then `icon`, a theme name). `level` is below 0 for none. `nix`: answered by being named in Nix (only approved tiles are in `tiles`). `gone`: its app's connection closed less than 10 s ago (it is then dropped). `waiting`: a toggle the user clicked whose app has not yet sent `on`. Published at most every 100 ms.
+`tiles` are the approved ones, by key (a tile waiting for an answer is asked about on the Access card, a `portalDialogs` dialog of kind `access`). `kind` is `toggle`, `menu`, `button`, `text` or `slider`. Text is plain and cut to its limits; `glyph` is a name strata may not know (the shell then tries `glyphPath`, SVG path data, then `icon`, a theme name). `level` is below 0 for none. `nix`: answered by being named in Nix (only approved tiles are in `tiles`). `gone`: its app's connection closed less than 10 s ago (it is then dropped). `waiting`: a toggle the user clicked whose app has not yet sent `on`. Published at most every 100 ms.
 
 **`commands`**: palette commands apps registered ([External commands](#external-commands)). `server` is as for `tiles`, for `art.calebstew.Strata.Commands`.
 

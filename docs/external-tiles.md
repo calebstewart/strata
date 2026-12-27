@@ -55,7 +55,9 @@ A tile's identity is `<app-id>/<tile-id>`. That is the key for its approval and 
 
 ## Approval
 
-The first time a tile registers, `Register` returns `pending` and the overlay shows a row under the tiles: "Syncthing wants a tile: “Sync”", with Deny and Allow. The answer is stored in the XDG permission store, table `strata-tiles`, id `<app-id>/<tile-id>`. The app hears it as `Approval(tile_id, "approved")` or `"denied"`, and a denied tile never asks again. In the palette's Permissions mode, Tab denies an allowed tile, which leaves the overlay at once (`Approval(…, "denied")`), and Shift+Delete forgets the answer, so the tile asks again (`Approval(…, "pending")`). `flatpak permission-reset <app-id>` forgets them too.
+The first time a tile registers, `Register` returns `pending` and strata asks on the Access card: "Add a tile to the overlay?", "Syncthing wants a tile: “Sync”", with the tile's kind and Allow and Deny. Esc denies. The answer is stored in the XDG permission store, table `strata-tiles`, id `<app-id>/<tile-id>`. The app hears it as `Approval(tile_id, "approved")` or `"denied"`, and a denied tile never asks again. In the palette's Permissions mode, Tab denies an allowed tile, which leaves the overlay at once (`Approval(…, "denied")`), and Shift+Delete forgets the answer, so the tile asks again (`Approval(…, "pending")`, and the card). `flatpak permission-reset <app-id>` forgets them too.
+
+A pending tile never shows. There is one card for each tile: a later `Register` or `Update` updates it, and it goes when the tile does (its app leaves, or it is removed). A card that no shell showed is no answer, and the tile asks again at its next `Register`. A store that doesn't answer leaves the tile pending and shows no card.
 
 A tile named in Nix (`programs.strata.overlay.tiles` or `.sliders`, or `programs.strata.permissions.tiles`, below) is answered without asking, and `permissions.tiles` can say `false`, which denies it.
 
@@ -79,7 +81,7 @@ A tile named in Nix (`programs.strata.overlay.tiles` or `.sliders`, or `programs
 | `items` | aa{sv} | toggle, menu | the rows of the tile's list: `id` (s, `[a-z0-9-]`), `label` (s), `meta` (s, small at the right), `current` (b), `glyph` (s) | 12 rows; label 48, meta 24 |
 | `items-title` | s | toggle, menu | the list's title | 40 |
 
-The first icon that draws wins: `glyph`, then `glyph-path`, then `icon`. Text is plain: control characters are dropped, line breaks become spaces, and longer text is cut with "…". Unknown keys are ignored, so an app can send keys a later version adds. A known key with the wrong type fails the call, and nothing in it is applied. A `Register` or `Update` dictionary is at most 16 KiB. An app has at most 4 tiles, and there are 32 in all. Separately, at most 8 tiles can wait for an answer, 2 per app. The request rows show one tile from each app before showing a second from any. strata draws at most ten updates a second, and only the last value of each key counts.
+The first icon that draws wins: `glyph`, then `glyph-path`, then `icon`. Text is plain: control characters are dropped, line breaks become spaces, and longer text is cut with "…". Unknown keys are ignored, so an app can send keys a later version adds. A known key with the wrong type fails the call, and nothing in it is applied. A `Register` or `Update` dictionary is at most 16 KiB. An app has at most 4 tiles, and there are 32 in all. Separately, at most 8 tiles can wait for an answer, 2 per app. The Access card asks about them one at a time, oldest first. strata draws at most ten updates a second, and only the last value of each key counts.
 
 ## Actions
 

@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use strata_ipc::codes;
 
 use super::*;
 use crate::extapp::{valid_app_id, verify};
+use crate::portal::dialog::{BoxFuture as DialogFuture, Dialogs, Placer};
 use crate::state::StateHub;
 
 /// The permission store's table, in memory.
@@ -100,9 +101,18 @@ impl Signals for FakeSignals {
     }
 }
 
+struct NoPlace;
+
+impl Placer for NoPlace {
+    fn monitor<'a>(&'a self, _: &'a str) -> DialogFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+}
+
 struct Rig {
     tiles: Arc<Tiles>,
     hub: Arc<StateHub>,
+    dialogs: Arc<Dialogs>,
     grants: Arc<FakeGrants>,
     signals: Arc<FakeSignals>,
 }
@@ -115,13 +125,19 @@ fn rig_with(grants: FakeGrants, nix: &[&str]) -> Rig {
 /// `nix`: the tiles named in Nix, approved (`true`) or denied.
 fn rig_nix(grants: FakeGrants, nix: &[(&str, bool)]) -> Rig {
     let hub = Arc::new(StateHub::new());
-    let tiles = Tiles::new(hub.clone(), nix.iter().map(|(s, a)| ((*s).to_owned(), *a)));
+    let dialogs = Dialogs::new(hub.clone(), Arc::new(NoPlace));
+    let tiles = Tiles::new(
+        hub.clone(),
+        dialogs.clone(),
+        nix.iter().map(|(s, a)| ((*s).to_owned(), *a)),
+    );
     let grants = Arc::new(grants);
     let signals = Arc::new(FakeSignals::default());
     tiles.attach(grants.clone(), signals.clone());
     Rig {
         tiles,
         hub,
+        dialogs,
         grants,
         signals,
     }
@@ -131,7 +147,85 @@ fn rig() -> Rig {
     rig_with(FakeGrants::default(), &[])
 }
 
+/// Waits (not long) for `cond`.
+async fn until(cond: impl Fn() -> bool) {
+    for _ in 0..400 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("it never came about");
+}
+
 impl Rig {
+    async fn register(
+        &self,
+        owner: &str,
+        app: &str,
+        id: &str,
+        changes: &BTreeMap<String, Val>,
+    ) -> Result<Approval, Refused> {
+        self.tiles
+            .register(owner, app, "Syncthing", id, changes)
+            .await
+    }
+
+    /// The Access cards in the part.
+    fn cards(&self) -> Vec<Value> {
+        self.hub
+            .snapshot()
+            .parts
+            .get("portalDialogs")
+            .and_then(|l| l.as_array().cloned())
+            .unwrap_or_default()
+    }
+
+    /// The first card, once it is listed.
+    async fn card(&self) -> Value {
+        for _ in 0..200 {
+            if let Some(c) = self.cards().into_iter().next() {
+                return c;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no card");
+    }
+
+    /// The first card, once it is listed, marked as shown: no shell timeout
+    /// (`SHOWN_TIMEOUT`) can take it down on its own.
+    async fn shown_card(&self) -> Value {
+        let card = self.card().await;
+        self.dialogs.shown(card["id"].as_u64().unwrap()).unwrap();
+        card
+    }
+
+    /// The cards are gone well inside `SHOWN_TIMEOUT` (2 s): only the
+    /// withdrawal can have taken them down.
+    async fn no_cards(&self) {
+        for _ in 0..40 {
+            if self.cards().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the card is still up");
+    }
+
+    /// Whether tile `key` has no card of its own any more.
+    fn cardless(&self, key: &str) -> bool {
+        self.tiles
+            .lock()
+            .tiles
+            .get(key)
+            .is_some_and(|t| t.card.is_none())
+    }
+
+    async fn answer(&self, id: u64, response: u32) {
+        self.dialogs.shown(id).unwrap();
+        self.dialogs.answer(id, response, Map::new()).unwrap();
+    }
+
     async fn part(&self) -> Value {
         self.tiles.tick().await;
         self.hub.snapshot().parts[PART].clone()
@@ -340,10 +434,7 @@ fn busy_is_a_bool_and_not_for_sliders() {
 async fn busy_is_in_the_part() {
     let r = rig();
     r.allow(KEY, APP);
-    r.tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
     assert_eq!(r.part().await["tiles"][0]["busy"], false);
     r.tiles
         .update(":1.1", "sync", &dict(&[("busy", Val::Bool(true))]))
@@ -355,10 +446,7 @@ async fn busy_is_in_the_part() {
 async fn progress_is_in_the_part() {
     let r = rig();
     r.allow(KEY, APP);
-    r.tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
     assert_eq!(r.part().await["tiles"][0]["progress"], -1.0);
     r.tiles
         .update(":1.1", "sync", &dict(&[("progress", Val::Num(0.25))]))
@@ -395,36 +483,38 @@ fn glyph_paths() {
 #[tokio::test]
 async fn register_refuses_bad_tiles() {
     let r = rig();
-    let bad_id = r.tiles.register(":1.1", APP, "Sync", &toggle()).await;
+    let bad_id = r.register(":1.1", APP, "Sync", &toggle()).await;
     assert!(matches!(bad_id, Err(Refused::InvalidTile(_))));
     let no_kind = r
-        .tiles
         .register(":1.1", APP, "sync", &dict(&[("label", s("x"))]))
         .await;
     assert!(matches!(no_kind, Err(Refused::InvalidTile(_))));
     let odd_kind = r
-        .tiles
         .register(":1.1", APP, "sync", &dict(&[("kind", s("wheel"))]))
         .await;
     assert!(matches!(odd_kind, Err(Refused::InvalidTile(_))));
 }
 
 #[tokio::test]
-async fn a_new_tile_waits_for_the_user() {
+async fn a_new_tile_asks_on_the_card() {
     let r = rig();
-    let a = r
-        .tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
+    let a = r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
     assert_eq!(a, Approval::Pending);
+    let card = r.card().await;
     let part = r.part().await;
     assert_eq!(part["tiles"], json!([]));
+    assert!(part.get("requests").is_none());
+    assert_eq!(r.cards().len(), 1);
+    assert_eq!(card["kind"], "access");
+    assert_eq!(card["appId"], APP);
+    assert_eq!(card["body"]["title"], CARD_TITLE);
     assert_eq!(
-        part["requests"],
-        json!([{ "key": KEY, "app": APP, "id": "sync", "kind": "toggle", "label": "Sync",
-                 "glyph": "sync", "glyphPath": "", "icon": "", "items": false }])
+        card["body"]["subtitle"],
+        "Syncthing wants a tile: \u{201c}Sync\u{201d}"
     );
+    assert_eq!(card["body"]["body"], "Toggle");
+    assert_eq!(card["body"]["grantLabel"], "Allow");
+    assert_eq!(card["body"]["denyLabel"], "Deny");
     // A pending tile takes no action.
     let err = r
         .tiles
@@ -433,34 +523,178 @@ async fn a_new_tile_waits_for_the_user() {
         .unwrap_err();
     assert_eq!(err.code, codes::INVALID_PARAMS);
 
-    r.tiles.approve(KEY, true).await.unwrap();
+    r.answer(card["id"].as_u64().unwrap(), 0).await;
+    until(|| !r.signals.0.lock().unwrap().is_empty()).await;
     assert_eq!(
         *r.grants.answers.lock().unwrap(),
         vec![(KEY.to_owned(), APP.to_owned(), true, "Sync".to_owned())]
     );
     assert_eq!(r.signals.take(), vec![":1.1 sync approval approved"]);
     let part = r.part().await;
-    assert_eq!(part["requests"], json!([]));
     let tile = &part["tiles"][0];
     assert_eq!(tile["key"], KEY);
     assert_eq!(tile["value"], "Up to date");
     assert_eq!(tile["gone"], false);
-    // Answered once.
-    assert!(r.tiles.approve(KEY, true).await.is_err());
+    r.no_cards().await;
 }
 
 #[tokio::test]
-async fn deny_is_stored_and_shows_nothing() {
+async fn deny_and_esc_never_ask_again() {
     let r = rig();
-    r.tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
-    r.tiles.approve(KEY, false).await.unwrap();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    let card = r.card().await;
+    r.answer(card["id"].as_u64().unwrap(), 1).await;
+    until(|| !r.signals.0.lock().unwrap().is_empty()).await;
     assert!(!r.grants.answers.lock().unwrap()[0].2);
-    let part = r.part().await;
-    assert_eq!(part["tiles"], json!([]));
-    assert_eq!(part["requests"], json!([]));
+    assert_eq!(r.signals.take(), vec![":1.1 sync approval denied"]);
+    assert_eq!(r.part().await["tiles"], json!([]));
+    // The store keeps the answer: asked about no more.
+    r.grants
+        .values
+        .lock()
+        .unwrap()
+        .insert((KEY.to_owned(), APP.to_owned()), vec!["no".to_owned()]);
+    assert_eq!(
+        r.register(":1.1", APP, "sync", &toggle()).await,
+        Ok(Approval::Denied)
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
+    r.tiles.owner_gone(":1.1");
+    assert_eq!(
+        r.register(":1.2", APP, "sync", &toggle()).await,
+        Ok(Approval::Denied)
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
+}
+
+#[tokio::test]
+async fn no_shell_leaves_it_pending() {
+    let r = rig();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    let first = r.card().await["id"].as_u64().unwrap();
+    // No shell showed the card: response 2, which is no answer.
+    r.dialogs.answer(first, 2, Map::new()).unwrap();
+    until(|| r.cardless(KEY)).await;
+    assert!(r.grants.answers.lock().unwrap().is_empty());
+    assert!(r.signals.take().is_empty());
+    assert_eq!(r.part().await["tiles"], json!([]));
+    // It asks again at its next Register.
+    assert_eq!(
+        r.register(":1.1", APP, "sync", &toggle()).await,
+        Ok(Approval::Pending)
+    );
+    let again = r.card().await["id"].as_u64().unwrap();
+    assert_ne!(again, first);
+}
+
+#[tokio::test]
+async fn register_and_update_update_the_one_card() {
+    let r = rig();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    let card = r.shown_card().await;
+    let id = card["id"].clone();
+    r.tiles
+        .update(":1.1", "sync", &dict(&[("label", s("Folders"))]))
+        .unwrap();
+    let cards = r.cards();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["id"], id);
+    assert_eq!(
+        cards[0]["body"]["subtitle"],
+        "Syncthing wants a tile: \u{201c}Folders\u{201d}"
+    );
+    r.tiles
+        .update(
+            ":1.1",
+            "sync",
+            &dict(&[("items", Val::Dicts(vec![row("a")]))]),
+        )
+        .unwrap();
+    let cards = r.cards();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["body"]["body"], "Toggle with a menu");
+    // The same tile registered again by its owner: still one card.
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    let cards = r.cards();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["id"], id);
+    assert_eq!(cards[0]["body"]["body"], "Toggle");
+    assert_eq!(
+        cards[0]["body"]["subtitle"],
+        "Syncthing wants a tile: \u{201c}Sync\u{201d}"
+    );
+    // No label: the id stands for it.
+    r.tiles
+        .update(":1.1", "sync", &dict(&[("label", s(""))]))
+        .unwrap();
+    let cards = r.cards();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        cards[0]["body"]["subtitle"],
+        "Syncthing wants a tile: \u{201c}sync\u{201d}"
+    );
+}
+
+#[tokio::test]
+async fn an_update_before_the_card_is_listed_still_shows() {
+    let r = rig();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    // No await since the register: the card is not listed yet, so the
+    // update cannot push its body; the listing has to.
+    r.tiles
+        .update(":1.1", "sync", &dict(&[("label", s("Folders"))]))
+        .unwrap();
+    let card = r.card().await;
+    assert_eq!(
+        card["body"]["subtitle"],
+        "Syncthing wants a tile: \u{201c}Folders\u{201d}"
+    );
+}
+
+#[tokio::test]
+async fn a_register_that_finds_an_answer_withdraws_the_card() {
+    let r = rig();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    r.shown_card().await;
+    // The store holds an answer, its Changed not yet seen.
+    r.allow(KEY, APP);
+    assert_eq!(
+        r.register(":1.1", APP, "sync", &toggle()).await,
+        Ok(Approval::Approved)
+    );
+    r.no_cards().await;
+}
+
+#[tokio::test]
+async fn the_card_goes_with_the_tile() {
+    let r = rig();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    r.shown_card().await;
+    r.tiles.owner_gone(":1.1");
+    r.no_cards().await;
+    assert!(r.grants.answers.lock().unwrap().is_empty());
+    assert!(r.signals.take().is_empty());
+
+    r.register(":1.2", APP, "sync", &toggle()).await.unwrap();
+    r.shown_card().await;
+    r.tiles.remove(":1.2", "sync").unwrap();
+    r.no_cards().await;
+    assert!(r.grants.answers.lock().unwrap().is_empty());
+    assert!(r.signals.take().is_empty());
+}
+
+#[tokio::test]
+async fn one_card_per_tile_oldest_first() {
+    let r = rig();
+    r.register(":1.1", "org.b.B", "x", &toggle()).await.unwrap();
+    r.register(":1.2", "org.a.A", "x", &toggle()).await.unwrap();
+    until(|| r.cards().len() == 2).await;
+    let cards = r.cards();
+    assert!(cards[0]["id"].as_u64() < cards[1]["id"].as_u64());
+    let apps: Vec<&str> = cards.iter().map(|c| c["appId"].as_str().unwrap()).collect();
+    assert_eq!(apps, ["org.b.B", "org.a.A"]);
 }
 
 #[tokio::test]
@@ -471,22 +705,26 @@ async fn a_stored_answer_is_used() {
         ("org.x.X/a".to_owned(), "org.x.X".to_owned()),
         vec!["no".to_owned()],
     );
-    let a = r.tiles.register(":1.1", APP, "sync", &toggle()).await;
+    let a = r.register(":1.1", APP, "sync", &toggle()).await;
     assert_eq!(a, Ok(Approval::Approved));
-    let d = r.tiles.register(":1.2", "org.x.X", "a", &toggle()).await;
+    let d = r.register(":1.2", "org.x.X", "a", &toggle()).await;
     assert_eq!(d, Ok(Approval::Denied));
     let part = r.part().await;
     assert_eq!(part["tiles"].as_array().unwrap().len(), 1);
-    assert_eq!(part["requests"], json!([]));
+    assert!(part.get("requests").is_none());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
 }
 
 #[tokio::test]
 async fn nix_approves_without_the_store() {
     let r = rig_with(FakeGrants::default(), &[KEY]);
-    let a = r.tiles.register(":1.1", APP, "sync", &toggle()).await;
+    let a = r.register(":1.1", APP, "sync", &toggle()).await;
     assert_eq!(a, Ok(Approval::Approved));
     assert_eq!(*r.grants.lookups.lock().unwrap(), 0);
     assert_eq!(r.part().await["tiles"][0]["nix"], true);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
     // A change in the store does not touch it.
     r.tiles.store_changed(KEY, None).await;
     assert_eq!(r.part().await["tiles"].as_array().unwrap().len(), 1);
@@ -495,15 +733,15 @@ async fn nix_approves_without_the_store() {
 #[tokio::test]
 async fn nix_denies_without_the_store() {
     let r = rig_nix(FakeGrants::default(), &[(KEY, false)]);
-    let a = r.tiles.register(":1.1", APP, "sync", &toggle()).await;
+    let a = r.register(":1.1", APP, "sync", &toggle()).await;
     assert_eq!(a, Ok(Approval::Denied));
     assert_eq!(*r.grants.lookups.lock().unwrap(), 0);
     let part = r.part().await;
     assert_eq!(part["tiles"], json!([]));
-    assert_eq!(part["requests"], json!([]));
-    // Nothing to answer, and the store saying yes does not change it.
-    let err = r.tiles.approve(KEY, true).await.unwrap_err();
-    assert_eq!(err.code, codes::INVALID_PARAMS);
+    assert!(part.get("requests").is_none());
+    // Nothing to ask, and the store saying yes does not change it.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
     let mut yes = HashMap::new();
     yes.insert(APP.to_owned(), vec!["yes".to_owned()]);
     r.tiles.store_changed(KEY, Some(&yes)).await;
@@ -519,32 +757,43 @@ async fn a_broken_store_leaves_tiles_pending() {
         },
         &[],
     );
-    let a = r.tiles.register(":1.1", APP, "sync", &toggle()).await;
+    let a = r.register(":1.1", APP, "sync", &toggle()).await;
     assert_eq!(a, Ok(Approval::Pending));
-    let err = r.tiles.approve(KEY, true).await.unwrap_err();
-    assert_eq!(err.code, codes::INTERNAL_ERROR);
-    assert_eq!(r.part().await["requests"].as_array().unwrap().len(), 1);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
+    // Asked again, the store is still down: still no card.
+    let again = r.register(":1.1", APP, "sync", &toggle()).await;
+    assert_eq!(again, Ok(Approval::Pending));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
 }
 
 #[tokio::test]
 async fn revoking_and_forgetting() {
     let r = rig();
     r.allow(KEY, APP);
-    r.tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
     let mut no = HashMap::new();
     no.insert(APP.to_owned(), vec!["no".to_owned()]);
     r.tiles.store_changed(KEY, Some(&no)).await;
     assert_eq!(r.signals.take(), vec![":1.1 sync approval denied"]);
-    let part = r.part().await;
-    assert_eq!(part["tiles"], json!([]));
-    assert_eq!(part["requests"], json!([]));
+    assert_eq!(r.part().await["tiles"], json!([]));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
     // Forgotten: asked again.
     r.tiles.store_changed(KEY, None).await;
     assert_eq!(r.signals.take(), vec![":1.1 sync approval pending"]);
-    assert_eq!(r.part().await["requests"].as_array().unwrap().len(), 1);
+    r.shown_card().await;
+    assert_eq!(r.part().await["tiles"], json!([]));
+    // Allowed in Permissions mode meanwhile: the card goes.
+    let mut yes = HashMap::new();
+    yes.insert(APP.to_owned(), vec!["yes".to_owned()]);
+    r.tiles.store_changed(KEY, Some(&yes)).await;
+    assert_eq!(r.signals.take(), vec![":1.1 sync approval approved"]);
+    r.no_cards().await;
+    assert_eq!(r.part().await["tiles"][0]["key"], KEY);
+    r.tiles.store_changed(KEY, None).await;
+    assert_eq!(r.signals.take(), vec![":1.1 sync approval pending"]);
     // Another app's entry under the same id changes nothing.
     let mut other = HashMap::new();
     other.insert("org.x.X".to_owned(), vec!["yes".to_owned()]);
@@ -556,27 +805,18 @@ async fn revoking_and_forgetting() {
 async fn one_owner_per_tile() {
     let r = rig();
     r.allow(KEY, APP);
-    r.tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
-    let other = r.tiles.register(":1.2", APP, "sync", &toggle()).await;
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    let other = r.register(":1.2", APP, "sync", &toggle()).await;
     assert!(matches!(other, Err(Refused::InUse(_))));
     // Its own again: replaced.
     let mut changed = toggle();
     changed.insert("value".into(), s("Syncing"));
-    r.tiles
-        .register(":1.1", APP, "sync", &changed)
-        .await
-        .unwrap();
+    r.register(":1.1", APP, "sync", &changed).await.unwrap();
     assert_eq!(r.part().await["tiles"][0]["value"], "Syncing");
     // Once its app left, a new connection takes it over.
     r.tiles.owner_gone(":1.1");
     assert_eq!(r.part().await["tiles"][0]["gone"], true);
-    r.tiles
-        .register(":1.3", APP, "sync", &toggle())
-        .await
-        .unwrap();
+    r.register(":1.3", APP, "sync", &toggle()).await.unwrap();
     let part = r.part().await;
     assert_eq!(part["tiles"][0]["gone"], false);
     r.tiles.action(KEY, "toggle", &Value::Null).await.unwrap();
@@ -586,18 +826,11 @@ async fn one_owner_per_tile() {
 #[tokio::test]
 async fn one_id_per_connection() {
     let r = rig();
-    r.tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
-    let again = r
-        .tiles
-        .register(":1.1", "org.other.App", "sync", &toggle())
-        .await;
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    let again = r.register(":1.1", "org.other.App", "sync", &toggle()).await;
     assert!(matches!(again, Err(Refused::InUse(_))));
     // Another connection may use the same id for its own app.
     assert!(r
-        .tiles
         .register(":1.2", "org.other.App", "sync", &toggle())
         .await
         .is_ok());
@@ -607,48 +840,37 @@ async fn one_id_per_connection() {
 async fn pending_tiles_have_their_own_limits() {
     let r = rig();
     // Two waiting per app.
-    r.tiles
-        .register(":1.1", "org.a.A", "t0", &toggle())
+    r.register(":1.1", "org.a.A", "t0", &toggle())
         .await
         .unwrap();
-    r.tiles
-        .register(":1.1", "org.a.A", "t1", &toggle())
+    r.register(":1.1", "org.a.A", "t1", &toggle())
         .await
         .unwrap();
-    let third = r.tiles.register(":1.1", "org.a.A", "t2", &toggle()).await;
+    let third = r.register(":1.1", "org.a.A", "t2", &toggle()).await;
     assert!(matches!(third, Err(Refused::TooMany(_))));
     // Eight waiting in all.
     for i in 1..PENDING_MAX / 2 {
         for t in 0..2 {
-            r.tiles
-                .register(
-                    ":1.2",
-                    &format!("org.p.P{i}"),
-                    &format!("t{i}{t}"),
-                    &toggle(),
-                )
-                .await
-                .unwrap();
+            r.register(
+                ":1.2",
+                &format!("org.p.P{i}"),
+                &format!("t{i}{t}"),
+                &toggle(),
+            )
+            .await
+            .unwrap();
         }
     }
-    let ninth = r.tiles.register(":1.3", "org.late.L", "t", &toggle()).await;
+    let ninth = r.register(":1.3", "org.late.L", "t", &toggle()).await;
     assert!(matches!(ninth, Err(Refused::TooMany(_))));
     // An approved tile still gets in.
     r.allow("org.ok.Ok/t", "org.ok.Ok");
     assert_eq!(
-        r.tiles.register(":1.4", "org.ok.Ok", "t", &toggle()).await,
+        r.register(":1.4", "org.ok.Ok", "t", &toggle()).await,
         Ok(Approval::Approved)
     );
-    // The rows take each app's first before anyone's second.
-    let part = r.part().await;
-    let apps: Vec<&str> = part["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|q| q["app"].as_str().unwrap())
-        .take(4)
-        .collect();
-    assert_eq!(apps, ["org.a.A", "org.p.P1", "org.p.P2", "org.p.P3"]);
+    // Each waiting tile has its card.
+    until(|| r.cards().len() == PENDING_MAX).await;
 }
 
 #[tokio::test]
@@ -666,26 +888,21 @@ async fn limits_per_app_and_in_all() {
     r.allow(&key(APP, "t9"), APP);
     r.allow("org.new.App/t", "org.new.App");
     for i in 0..PER_APP_MAX {
-        r.tiles
-            .register(":1.1", APP, &format!("t{i}"), &toggle())
+        r.register(":1.1", APP, &format!("t{i}"), &toggle())
             .await
             .unwrap();
     }
-    let fifth = r.tiles.register(":1.1", APP, "t9", &toggle()).await;
+    let fifth = r.register(":1.1", APP, "t9", &toggle()).await;
     assert!(matches!(fifth, Err(Refused::TooMany(_))));
     // Re-registering one it has is fine.
-    assert!(r.tiles.register(":1.1", APP, "t0", &toggle()).await.is_ok());
+    assert!(r.register(":1.1", APP, "t0", &toggle()).await.is_ok());
     for i in PER_APP_MAX..TOTAL_MAX {
         let app = format!("org.app.A{}", i / PER_APP_MAX);
-        r.tiles
-            .register(":1.2", &app, &format!("t{i}"), &toggle())
+        r.register(":1.2", &app, &format!("t{i}"), &toggle())
             .await
             .unwrap();
     }
-    let over = r
-        .tiles
-        .register(":1.3", "org.new.App", "t", &toggle())
-        .await;
+    let over = r.register(":1.3", "org.new.App", "t", &toggle()).await;
     assert!(matches!(over, Err(Refused::TooMany(_))));
 }
 
@@ -693,10 +910,7 @@ async fn limits_per_app_and_in_all() {
 async fn update_and_remove_only_ones_own() {
     let r = rig();
     r.allow(KEY, APP);
-    r.tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
     let theirs = r.tiles.update(":1.2", "sync", &dict(&[("value", s("x"))]));
     assert!(matches!(theirs, Err(Refused::NoSuchTile(_))));
     assert!(matches!(
@@ -723,10 +937,7 @@ async fn update_and_remove_only_ones_own() {
 async fn a_toggle_waits_for_the_app() {
     let r = rig();
     r.allow(KEY, APP);
-    r.tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
     r.tiles.action(KEY, "toggle", &Value::Null).await.unwrap();
     assert_eq!(r.signals.take(), vec![":1.1 sync toggle Bool(true)"]);
     assert_eq!(r.part().await["tiles"][0]["waiting"], true);
@@ -754,7 +965,7 @@ async fn actions_fit_the_kind() {
         if kind == "menu" {
             d.insert("items".into(), Val::Dicts(vec![row("music")]));
         }
-        r.tiles.register(":1.1", APP, id, &d).await.unwrap();
+        r.register(":1.1", APP, id, &d).await.unwrap();
     }
     let m = key(APP, "m");
     r.tiles.action(&m, "select", &json!("music")).await.unwrap();
@@ -794,8 +1005,7 @@ async fn slider_levels_are_spaced() {
     let r = rig();
     let k = key(APP, "fan");
     r.allow(&k, APP);
-    r.tiles
-        .register(":1.1", APP, "fan", &dict(&[("kind", s("slider"))]))
+    r.register(":1.1", APP, "fan", &dict(&[("kind", s("slider"))]))
         .await
         .unwrap();
     r.tiles.action(&k, "level", &json!(0.2)).await.unwrap();
@@ -815,45 +1025,18 @@ async fn slider_levels_are_spaced() {
 async fn when_the_app_leaves() {
     let r = rig();
     r.allow(KEY, APP);
-    r.tiles
-        .register(":1.1", APP, "sync", &toggle())
-        .await
-        .unwrap();
-    r.tiles
-        .register(":1.1", APP, "other", &toggle())
-        .await
-        .unwrap();
+    r.register(":1.1", APP, "sync", &toggle()).await.unwrap();
+    r.register(":1.1", APP, "other", &toggle()).await.unwrap();
     r.tiles.owner_gone(":1.1");
     let part = r.part().await;
     // The pending one at once; the approved one dimmed.
-    assert_eq!(part["requests"], json!([]));
+    assert!(part.get("requests").is_none());
     assert_eq!(part["tiles"][0]["gone"], true);
     assert!(r.tiles.action(KEY, "toggle", &Value::Null).await.is_err());
     tokio::time::advance(GONE_GRACE - Duration::from_millis(1)).await;
     assert_eq!(r.part().await["tiles"].as_array().unwrap().len(), 1);
     tokio::time::advance(Duration::from_millis(2)).await;
     assert_eq!(r.part().await["tiles"], json!([]));
-}
-
-#[tokio::test]
-async fn requests_in_the_order_they_came() {
-    let r = rig();
-    r.tiles
-        .register(":1.1", "org.b.B", "x", &toggle())
-        .await
-        .unwrap();
-    r.tiles
-        .register(":1.2", "org.a.A", "x", &toggle())
-        .await
-        .unwrap();
-    let part = r.part().await;
-    let keys: Vec<&str> = part["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|q| q["key"].as_str().unwrap())
-        .collect();
-    assert_eq!(keys, ["org.b.B/x", "org.a.A/x"]);
 }
 
 // Over a private bus (skipped without dbus-daemon).
@@ -870,6 +1053,7 @@ mod bus {
     use super::super::*;
     use crate::extapp::Caller;
     use crate::notifications::tests::{connect, private_bus};
+    use crate::portal::dialog::Dialogs;
     use crate::state::StateHub;
 
     async fn register(
@@ -921,13 +1105,22 @@ mod bus {
             return;
         };
         let hub = Arc::new(StateHub::new());
-        let tiles = Tiles::new(hub.clone(), [("org.example.App/sync".to_owned(), true)]);
+        let tiles = Tiles::new(
+            hub.clone(),
+            Dialogs::new(hub.clone(), Arc::new(super::NoPlace)),
+            [("org.example.App/sync".to_owned(), true)],
+        );
         tokio::spawn(tiles.clone().run());
         // Every caller is a host process here, in no unit.
         let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-        let _server = start(builder, tiles.clone(), Arc::new(|_| Caller::default()))
-            .await
-            .expect("the name is free");
+        let _server = start(
+            builder,
+            tiles.clone(),
+            Arc::new(|_| Caller::default()),
+            Arc::new(|id: &str| id.to_owned()),
+        )
+        .await
+        .expect("the name is free");
 
         let app = connect(&address).await;
         app.request_name("org.example.App").await.unwrap();

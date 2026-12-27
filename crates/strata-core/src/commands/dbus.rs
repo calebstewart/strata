@@ -12,7 +12,7 @@ use zbus::zvariant::OwnedValue;
 use zbus::Connection;
 
 use super::{Commands, Refused, Signals, INTERFACE, MESSAGE_MAX, NAME, PATH, TABLE, VERSION};
-use crate::extapp::{self, Approval, BoxFuture, CallerOf, ClaimError, ServerStatus, Val};
+use crate::extapp::{self, AppName, Approval, BoxFuture, CallerOf, ClaimError, ServerStatus, Val};
 use crate::portal::permissions::dbus::PermissionStoreProxy;
 
 /// A refused call, as the app sees it.
@@ -39,9 +39,6 @@ impl From<Refused> for CommandError {
         }
     }
 }
-
-/// An app's name for the Access card and Permissions mode, from its id.
-pub type AppName = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 pub struct Service {
     commands: Arc<Commands>,

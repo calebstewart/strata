@@ -227,6 +227,9 @@ pub struct Caller {
 
 pub type CallerOf = Arc<dyn Fn(u32) -> Caller + Send + Sync>;
 
+/// An app's name for the Access card and Permissions mode, from its id.
+pub type AppName = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
 /// The daemon's [`CallerOf`]: `.flatpak-info`, then `/proc/<pid>/cgroup`.
 pub fn proc_caller_of(sandbox: Arc<dyn crate::portal::background::Sandbox>) -> CallerOf {
     Arc::new(move |pid| Caller {

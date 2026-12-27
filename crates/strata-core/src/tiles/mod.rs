@@ -24,9 +24,13 @@
 //! lists and revokes tile grants as it does the portals'. A tile named in
 //! Nix (`overlay.tiles`, `overlay.sliders`, or `programs.strata.permissions.tiles`)
 //! is answered without asking: approved, or, for a `permissions.tiles`
-//! `false`, denied even when placed. Nothing is written for it. A tile with no answer is pending: the shell
-//! shows a request row for it, never the tile. A store that does not answer
-//! leaves the tile pending.
+//! `false`, denied even when placed. Nothing is written for it. A tile with
+//! no answer is pending: the Access card asks the user (one card per tile,
+//! its app's name, label and kind; a later `Register` or `Update` updates it,
+//! and it goes when the tile does). Allow and Deny are stored, Esc denies; a
+//! card no shell showed is not an answer, and the tile asks again at its next
+//! `Register`. A store that does not answer leaves the tile pending, with no
+//! card.
 //!
 //! **Lifecycle.** A tile lives as long as the connection that registered
 //! it. When that connection leaves, a pending tile goes at once and an
@@ -38,8 +42,7 @@
 //! dictionary is at most [`MESSAGE_MAX`] bytes; an app has at most
 //! [`PER_APP_MAX`] tiles and there are [`TOTAL_MAX`] in all, besides at
 //! most [`PENDING_MAX`] waiting for an answer ([`PENDING_PER_APP_MAX`] an
-//! app). The request rows take one app's at a time, so one app's requests
-//! never hide another's. The part is
+//! app). The part is
 //! published at most once per [`TICK`], so an app sending a flood of
 //! updates costs the shell ten redraws a second.
 
@@ -54,6 +57,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use strata_ipc::{codes, RpcError};
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::extapp::{
@@ -61,6 +65,8 @@ use crate::extapp::{
     GLYPH_MAX, PATH_MAX,
 };
 pub use crate::extapp::{BoxFuture, Grants, ServerStatus};
+use crate::portal::access::{self, Dialog};
+use crate::portal::dialog::{Answer, Ask, Dialogs};
 use crate::state::StateHub;
 
 pub const NAME: &str = "art.calebstew.Strata.Tiles";
@@ -88,6 +94,8 @@ pub const ITEM_LABEL_MAX: usize = 48;
 pub const ITEM_META_MAX: usize = 24;
 pub const ITEMS_TITLE_MAX: usize = 40;
 pub const TILE_ID_MAX: usize = 32;
+pub const APP_NAME_MAX: usize = 48;
+pub const CARD_TITLE: &str = "Add a tile to the overlay?";
 
 /// How often the part is published, and timers checked.
 pub const TICK: Duration = Duration::from_millis(100);
@@ -132,6 +140,38 @@ impl Kind {
     fn has_items(self) -> bool {
         matches!(self, Self::Toggle | Self::Menu)
     }
+
+    /// The Access card's line naming the kind.
+    fn card_words(self, has_items: bool) -> &'static str {
+        match self {
+            Self::Toggle if has_items => "Toggle with a menu",
+            Self::Toggle => "Toggle",
+            Self::Menu => "Menu",
+            Self::Button => "Button",
+            Self::Slider => "Slider",
+            Self::Text => "Information only",
+        }
+    }
+}
+
+/// The Access card's body: who wants which tile, and of what kind.
+pub fn card_body(name: &str, id: &str, kind: Kind, props: &Props) -> Value {
+    let label = if props.label.is_empty() {
+        id
+    } else {
+        props.label.as_str()
+    };
+    Dialog {
+        title: CARD_TITLE.into(),
+        subtitle: format!("{name} wants a tile: \u{201c}{label}\u{201d}"),
+        body: kind.card_words(!props.items.is_empty()).into(),
+        grant_label: "Allow".into(),
+        deny_label: "Deny".into(),
+        icon: String::new(),
+        modal: true,
+        choices: Vec::new(),
+    }
+    .view()
 }
 
 /// One menu row.
@@ -332,9 +372,18 @@ pub trait Signals: Send + Sync {
     ) -> BoxFuture<'a, ()>;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+struct Card {
+    task: AbortHandle,
+    /// The dialog's id, once it is in the part.
+    dialog: Option<u64>,
+}
+
+#[derive(Debug)]
 struct Tile {
     app: String,
+    /// The app's name, for the Access card.
+    name: String,
     id: String,
     owner: String,
     kind: Kind,
@@ -343,8 +392,9 @@ struct Tile {
     /// Named in Nix: approved or denied as Nix says, and the store is not
     /// asked.
     nix: bool,
-    /// Registration order, for the request rows.
-    seq: u64,
+    /// Whether the store answered, so an answer can be kept.
+    asks: bool,
+    card: Option<Card>,
     gone: Option<Instant>,
     waiting: Option<Instant>,
     last_level: Option<Instant>,
@@ -356,6 +406,12 @@ impl Tile {
     fn key(&self) -> String {
         key(&self.app, &self.id)
     }
+
+    fn drop_card(&mut self) {
+        if let Some(card) = self.card.take() {
+            card.task.abort();
+        }
+    }
 }
 
 pub fn key(app: &str, id: &str) -> String {
@@ -364,13 +420,13 @@ pub fn key(app: &str, id: &str) -> String {
 
 struct Inner {
     tiles: BTreeMap<String, Tile>,
-    seq: u64,
     dirty: bool,
     status: ServerStatus,
 }
 
 pub struct Tiles {
     hub: Arc<StateHub>,
+    dialogs: Arc<Dialogs>,
     /// The `<app-id>/<tile-id>` keys named in Nix: `true` is approved,
     /// `false` denied. The store is not asked for either.
     nix: HashMap<String, bool>,
@@ -380,13 +436,17 @@ pub struct Tiles {
 }
 
 impl Tiles {
-    pub fn new(hub: Arc<StateHub>, nix: impl IntoIterator<Item = (String, bool)>) -> Arc<Self> {
+    pub fn new(
+        hub: Arc<StateHub>,
+        dialogs: Arc<Dialogs>,
+        nix: impl IntoIterator<Item = (String, bool)>,
+    ) -> Arc<Self> {
         let tiles = Arc::new(Self {
             hub,
+            dialogs,
             nix: nix.into_iter().collect(),
             inner: Mutex::new(Inner {
                 tiles: BTreeMap::new(),
-                seq: 0,
                 dirty: true,
                 status: ServerStatus::Starting,
             }),
@@ -411,11 +471,13 @@ impl Tiles {
         self.publish();
     }
 
-    /// Adds or takes over a tile; returns its approval.
+    /// Adds or takes over a tile; returns its approval. Asks the user when
+    /// the tile has no answer yet.
     pub async fn register(
-        &self,
+        self: &Arc<Self>,
         owner: &str,
         app: &str,
+        name: &str,
         id: &str,
         changes: &BTreeMap<String, Val>,
     ) -> Result<Approval, Refused> {
@@ -439,24 +501,25 @@ impl Tiles {
         Self::check_room(&self.lock(), owner, app, &k, None)?;
 
         let nix = self.nix.get(&k).copied();
-        let approval = if let Some(allowed) = nix {
-            if allowed {
+        let (approval, asks) = if let Some(allowed) = nix {
+            let a = if allowed {
                 Approval::Approved
             } else {
                 Approval::Denied
-            }
+            };
+            (a, false)
         } else {
             match self.grants.get() {
                 Some(g) => match g.lookup(&k, app).await {
-                    Ok(values) => Approval::from_values(values.as_deref()),
+                    Ok(values) => (Approval::from_values(values.as_deref()), true),
                     Err(err) => {
                         tracing::warn!(
                             "tiles: the permission store did not answer for {k} ({err})"
                         );
-                        Approval::Pending
+                        (Approval::Pending, false)
                     }
                 },
-                None => Approval::Pending,
+                None => (Approval::Pending, false),
             }
         };
 
@@ -464,19 +527,31 @@ impl Tiles {
         // Checked again, now with its approval: another registration may
         // have come in meanwhile.
         Self::check_room(&inner, owner, app, &k, Some(approval))?;
-        inner.seq += 1;
-        let seq = inner.seq;
+        let name = match clip(name, APP_NAME_MAX) {
+            n if n.is_empty() => app.to_owned(),
+            n => n,
+        };
+        let card = inner.tiles.remove(&k).and_then(|mut t| t.card.take());
+        let card = match card {
+            Some(old) if approval != Approval::Pending => {
+                old.task.abort();
+                None
+            }
+            card => card,
+        };
         inner.tiles.insert(
             k.clone(),
             Tile {
                 app: app.to_owned(),
+                name,
                 id: id.to_owned(),
                 owner: owner.to_owned(),
                 kind,
                 props,
                 approval,
                 nix: nix.is_some(),
-                seq,
+                asks,
+                card,
                 gone: None,
                 waiting: None,
                 last_level: None,
@@ -484,9 +559,99 @@ impl Tiles {
             },
         );
         inner.dirty = true;
+        let mut update = None;
+        if approval == Approval::Pending && asks {
+            match inner.tiles.get(&k).and_then(|t| t.card.as_ref()) {
+                Some(card) => update = card.dialog,
+                None => self.ask(&mut inner, &k),
+            }
+        }
+        let body = update.and_then(|_| inner.tiles.get(&k).map(Self::body_of));
         drop(inner);
+        if let (Some(id), Some(body)) = (update, body) {
+            self.dialogs.update(id, body);
+        }
         tracing::info!("tiles: {k} registered by {owner} ({})", approval.as_str());
         Ok(approval)
+    }
+
+    fn body_of(t: &Tile) -> Value {
+        card_body(&t.name, &t.id, t.kind, &t.props)
+    }
+
+    /// Puts the Access card up for tile `k`, which is in `inner`.
+    fn ask(self: &Arc<Self>, inner: &mut Inner, k: &str) {
+        let Some(t) = inner.tiles.get_mut(k) else {
+            return;
+        };
+        let ask = Ask {
+            kind: access::KIND.into(),
+            app_id: t.app.clone(),
+            parent: String::new(),
+            body: Self::body_of(t),
+        };
+        let me = self.clone();
+        let key = k.to_owned();
+        let task = tokio::spawn(async move {
+            let listed = me.clone();
+            let listed_key = key.clone();
+            let answer = me
+                .dialogs
+                .ask_with(ask, move |dialog| listed.listed(&listed_key, dialog))
+                .await;
+            me.answered(&key, answer).await;
+        });
+        t.card = Some(Card {
+            task: task.abort_handle(),
+            dialog: None,
+        });
+    }
+
+    /// The card is in the part as dialog `dialog`; the tile may have
+    /// changed since it was asked.
+    fn listed(&self, k: &str, dialog: u64) {
+        let body = {
+            let mut inner = self.lock();
+            let Some(t) = inner.tiles.get_mut(k) else {
+                return;
+            };
+            let Some(card) = t.card.as_mut() else {
+                return;
+            };
+            card.dialog = Some(dialog);
+            Self::body_of(t)
+        };
+        self.dialogs.update(dialog, body);
+    }
+
+    async fn answered(self: &Arc<Self>, k: &str, answer: Answer) {
+        let (app, label) = {
+            let mut inner = self.lock();
+            let Some(t) = inner.tiles.get_mut(k) else {
+                return;
+            };
+            // Not aborted from here on: the answer is stored whole.
+            t.card = None;
+            (t.app.clone(), t.props.label.clone())
+        };
+        // 0 is Allow; Deny and Esc are 1. Anything else is no answer: no
+        // shell showed the card, and that must not deny the tile for good.
+        let allow = match answer.response {
+            0 => true,
+            1 => false,
+            _ => return,
+        };
+        let Some(grants) = self.grants.get() else {
+            return;
+        };
+        if let Err(err) = grants.answer(k, &app, allow, &label).await {
+            tracing::warn!("tiles: the permission store did not keep {k}'s answer ({err})");
+            return;
+        }
+        let mut values = HashMap::new();
+        values.insert(app, vec![if allow { "yes" } else { "no" }.to_owned()]);
+        // The store's own Changed says the same, later.
+        self.store_changed(k, Some(&values)).await;
     }
 
     /// Whether `owner` may register `k`; the limits by approval only once
@@ -581,7 +746,17 @@ impl Tiles {
         if changes.contains_key("on") {
             t.waiting = None;
         }
+        let card = t
+            .card
+            .as_ref()
+            .and_then(|c| c.dialog)
+            .filter(|_| t.approval == Approval::Pending)
+            .map(|dialog| (dialog, Self::body_of(t)));
         inner.dirty = true;
+        drop(inner);
+        if let Some((dialog, body)) = card {
+            self.dialogs.update(dialog, body);
+        }
         Ok(())
     }
 
@@ -589,7 +764,9 @@ impl Tiles {
         let mut inner = self.lock();
         let k = Self::owned_key(&inner, owner, id)
             .ok_or_else(|| Refused::NoSuchTile(format!("no tile {id} of yours")))?;
-        inner.tiles.remove(&k);
+        if let Some(mut t) = inner.tiles.remove(&k) {
+            t.drop_card();
+        }
         inner.dirty = true;
         tracing::info!("tiles: {k} removed");
         Ok(())
@@ -600,6 +777,12 @@ impl Tiles {
         let now = Instant::now();
         let mut inner = self.lock();
         let before = inner.tiles.len();
+        // The tiles that go take their cards with them.
+        for t in inner.tiles.values_mut() {
+            if t.owner == owner && t.approval != Approval::Approved {
+                t.drop_card();
+            }
+        }
         inner
             .tiles
             .retain(|_, t| t.owner != owner || t.approval == Approval::Approved);
@@ -620,7 +803,11 @@ impl Tiles {
 
     /// The store changed `key`: `apps` is its entries now, `None` when the
     /// id was deleted.
-    pub async fn store_changed(&self, key: &str, apps: Option<&HashMap<String, Vec<String>>>) {
+    pub async fn store_changed(
+        self: &Arc<Self>,
+        key: &str,
+        apps: Option<&HashMap<String, Vec<String>>>,
+    ) {
         let note = {
             let mut inner = self.lock();
             let Some(t) = inner.tiles.get_mut(key) else {
@@ -635,11 +822,18 @@ impl Tiles {
             }
             tracing::info!("tiles: {key} is now {}", now.as_str());
             t.approval = now;
+            t.asks = true;
             t.waiting = None;
             let note = (t.gone.is_none()).then(|| (t.owner.clone(), t.id.clone()));
+            if now != Approval::Pending {
+                t.drop_card();
+            }
+            let asks_again = now == Approval::Pending && t.gone.is_none() && t.card.is_none();
             // A pending tile whose app left is not kept.
             if now != Approval::Approved && t.gone.is_some() {
                 inner.tiles.remove(key);
+            } else if asks_again {
+                self.ask(&mut inner, key);
             }
             inner.dirty = true;
             note.map(|(o, i)| (o, i, now))
@@ -647,42 +841,6 @@ impl Tiles {
         if let (Some((owner, id, approval)), Some(s)) = (note, self.signals.get()) {
             s.approval(&owner, &id, approval).await;
         }
-    }
-
-    /// The user answered a request row.
-    pub async fn approve(&self, k: &str, allow: bool) -> Result<(), RpcError> {
-        let (app, label) = {
-            let inner = self.lock();
-            let t = inner
-                .tiles
-                .get(k)
-                .ok_or_else(|| RpcError::new(codes::NOT_FOUND, format!("no tile {k}")))?;
-            if t.approval != Approval::Pending {
-                return Err(RpcError::new(
-                    codes::INVALID_PARAMS,
-                    format!("{k} is not waiting for an answer"),
-                ));
-            }
-            (t.app.clone(), t.props.label.clone())
-        };
-        let grants = self.grants.get().ok_or_else(|| {
-            RpcError::new(
-                codes::INTERNAL_ERROR,
-                "the permission store cannot be reached",
-            )
-        })?;
-        grants.answer(k, &app, allow, &label).await.map_err(|err| {
-            RpcError::new(
-                codes::INTERNAL_ERROR,
-                format!("the permission store did not answer: {err}"),
-            )
-        })?;
-        let mut values = HashMap::new();
-        values.insert(app, vec![if allow { "yes" } else { "no" }.to_owned()]);
-        // The store's own Changed says the same, later; this is not left
-        // waiting for it.
-        self.store_changed(k, Some(&values)).await;
-        Ok(())
     }
 
     /// The user acted on an approved tile.
@@ -830,45 +988,9 @@ impl Tiles {
                 })
             })
             .collect();
-        let mut pending: Vec<&Tile> = inner
-            .tiles
-            .values()
-            .filter(|t| t.approval == Approval::Pending && t.gone.is_none())
-            .collect();
-        // Each app's first, then each app's second: one app's requests
-        // never fill the rows the shell shows.
-        pending.sort_by_key(|t| t.seq);
-        let mut nth: HashMap<&str, usize> = HashMap::new();
-        let mut ranked: Vec<(usize, &Tile)> = pending
-            .into_iter()
-            .map(|t| {
-                let n = nth.entry(t.app.as_str()).or_default();
-                *n += 1;
-                (*n, t)
-            })
-            .collect();
-        ranked.sort_by_key(|(n, t)| (*n, t.seq));
-        let pending: Vec<&Tile> = ranked.into_iter().map(|(_, t)| t).collect();
-        let requests: Vec<Value> = pending
-            .iter()
-            .map(|t| {
-                json!({
-                    "key": t.key(),
-                    "app": t.app,
-                    "id": t.id,
-                    "kind": t.kind.as_str(),
-                    "label": t.props.label,
-                    "glyph": t.props.glyph,
-                    "glyphPath": t.props.glyph_path,
-                    "icon": t.props.icon,
-                    "items": !t.props.items.is_empty(),
-                })
-            })
-            .collect();
         json!({
             "server": inner.status.as_str(),
             "tiles": tiles,
-            "requests": requests,
         })
     }
 
