@@ -13,7 +13,9 @@
 //! writes the [`crate::tiles::TABLE`] table itself, one id per tile
 //! (`<app-id>/<tile-id>`), with the tile's label as its data
 //! ([`Grant::label`]). Tiles named in Nix are listed too, as `nix` grants
-//! that are in no table and cannot be changed here.
+//! that are in no table and cannot be changed here. **External commands**
+//! (#523) are the same in [`crate::commands::TABLE`]: one id per app, the
+//! app's name as the label.
 //!
 //! **Only [`TABLES`].** The store cannot list its tables, so strata names
 //! the ones xdg-desktop-portal 1.22.1 keeps answers in (checked in its
@@ -84,7 +86,7 @@ const RESAVED: [&str; 1] = ["screencast"];
 /// The tables the frontend keeps answers in. `location` holds an accuracy
 /// and a time, `inhibit` the kinds allowed (written by GNOME Settings):
 /// they can be revoked but not set, as can the restore tokens.
-pub const TABLES: [Table; 14] = [
+pub const TABLES: [Table; 15] = [
     table("devices", true, true),
     table("screenshot", true, true),
     table("background", true, true),
@@ -99,6 +101,7 @@ pub const TABLES: [Table; 14] = [
     table("remote-desktop", false, false),
     table("input-capture", false, false),
     table(crate::tiles::TABLE, true, false),
+    table(crate::commands::TABLE, true, false),
 ];
 
 pub fn known(name: &str) -> Option<Table> {
@@ -185,7 +188,7 @@ pub fn label(data: &Variant<'_>) -> Option<String> {
     d.iter()
         .find_map(|(k, v)| match (unwrapped(k), unwrapped(v)) {
             (Variant::Str(k), Variant::Str(v)) if k.as_str() == "label" && !v.is_empty() => {
-                Some(crate::tiles::clip(v.as_str(), crate::tiles::LABEL_MAX))
+                Some(crate::extapp::clip(v.as_str(), crate::tiles::LABEL_MAX))
             }
             _ => None,
         })

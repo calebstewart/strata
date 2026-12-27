@@ -36,6 +36,10 @@
 //! - `power`: the power profile, the battery's charge limit and power saver
 //!   at low battery, through
 //!   power-profiles-daemon and UPower.
+//! - `commands`: commands apps add to the palette over D-Bus (Commands1), shown
+//!   once the user allows the app on the Access card.
+//! - `extapp`: what the external-app services (tiles, commands) share: who the
+//!   caller is, and untrusted dictionaries.
 //! - `tiles`: external overlay tiles, asked for over D-Bus by apps and
 //!   shown once the user approves them.
 //! - `vpn`: NetworkManager's saved VPN and WireGuard connections, brought
@@ -72,10 +76,12 @@ mod bluetooth;
 mod calendar;
 mod capture;
 mod clipboard;
+mod commands;
 mod config;
 mod desktop;
 mod display;
 mod drives;
+mod extapp;
 mod fdstore;
 mod firmware;
 mod hypr;
@@ -877,6 +883,10 @@ async fn run(config: Config) -> Result<(), String> {
     // External overlay tiles (#367).
     let external_tiles = tiles::Tiles::new(hub.clone(), tiles_config.approved);
     tiles::rpc::register(&mut registry, external_tiles.clone());
+    // Commands apps add to the palette (#523).
+    let app_commands =
+        commands::Commands::new(hub.clone(), portal_dialogs.clone(), Vec::<String>::new());
+    commands::rpc::register(&mut registry, app_commands.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -960,6 +970,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(start_permissions(permissions, hub.clone()));
     tokio::spawn(start_tray(tray));
     tokio::spawn(start_tiles(external_tiles));
+    tokio::spawn(start_commands(app_commands));
     tokio::spawn(start_portal(
         hub.clone(),
         portal_dialogs,
@@ -1366,8 +1377,30 @@ async fn start_tiles(tiles: Arc<tiles::Tiles>) {
             return;
         }
     };
-    let caller_of = tiles::dbus::proc_caller_of(Arc::new(portal::background::Proc));
+    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
     if let Some(connection) = tiles::dbus::start(builder, tiles, caller_of).await {
+        // The connection holds the name: keep it.
+        std::future::pending::<()>().await;
+        drop(connection);
+    }
+}
+
+/// Serves palette commands on a session bus connection of their own, for as
+/// long as strata-core runs (see commands).
+async fn start_commands(commands: Arc<commands::Commands>) {
+    tokio::spawn(commands.clone().run());
+    let builder = match zbus::connection::Builder::session() {
+        Ok(builder) => builder,
+        Err(err) => {
+            tracing::warn!("commands: no session bus ({err})");
+            commands.set_status(extapp::ServerStatus::Unavailable);
+            return;
+        }
+    };
+    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let app_name: commands::dbus::AppName =
+        Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
+    if let Some(connection) = commands::dbus::start(builder, commands, caller_of, app_name).await {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(connection);

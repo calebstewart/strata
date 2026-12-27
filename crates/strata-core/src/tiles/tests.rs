@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use strata_ipc::codes;
 
 use super::*;
+use crate::extapp::{valid_app_id, verify};
 use crate::state::StateHub;
 
 /// The permission store's table, in memory.
@@ -841,8 +842,9 @@ mod bus {
     use futures_util::StreamExt;
     use zbus::zvariant::Value;
 
-    use super::super::dbus::{start, Caller};
+    use super::super::dbus::start;
     use super::super::*;
+    use crate::extapp::Caller;
     use crate::notifications::tests::{connect, private_bus};
     use crate::state::StateHub;
 

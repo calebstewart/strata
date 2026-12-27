@@ -1,0 +1,268 @@
+//! `art.calebstew.Strata.Commands1` on the session bus (see [`super`]) and
+//! the signals it sends.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use futures_util::StreamExt;
+use zbus::fdo::{RequestNameFlags, RequestNameReply};
+use zbus::message::Header;
+use zbus::object_server::SignalEmitter;
+use zbus::zvariant::OwnedValue;
+use zbus::Connection;
+
+use super::{Commands, Refused, Signals, INTERFACE, MESSAGE_MAX, NAME, PATH, TABLE, VERSION};
+use crate::extapp::{self, Approval, BoxFuture, CallerOf, ClaimError, ServerStatus, Val};
+use crate::portal::permissions::dbus::PermissionStoreProxy;
+
+/// A refused call, as the app sees it.
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "art.calebstew.Strata.Commands1.Error")]
+pub enum CommandError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    UnknownApp(String),
+    InvalidCommand(String),
+    TooMany(String),
+    InUse(String),
+    /// For app views (#526) to refuse with.
+    #[allow(dead_code)]
+    NotApproved(String),
+}
+
+impl From<Refused> for CommandError {
+    fn from(r: Refused) -> Self {
+        match r {
+            Refused::InvalidCommand(m) => Self::InvalidCommand(m),
+            Refused::TooMany(m) => Self::TooMany(m),
+            Refused::InUse(m) => Self::InUse(m),
+        }
+    }
+}
+
+/// An app's name for the Access card and Permissions mode, from its id.
+pub type AppName = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+pub struct Service {
+    commands: Arc<Commands>,
+    caller_of: CallerOf,
+    app_name: AppName,
+}
+
+#[zbus::interface(name = "art.calebstew.Strata.Commands1")]
+impl Service {
+    #[zbus(property)]
+    async fn version(&self) -> u32 {
+        VERSION
+    }
+
+    /// Replaces the app's commands with `commands`; `[]` removes them.
+    /// Returns "approved", "pending" or "denied".
+    async fn set_commands(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        app_id: String,
+        commands: Vec<HashMap<String, OwnedValue>>,
+    ) -> Result<String, CommandError> {
+        if extapp::message_size(&commands) > MESSAGE_MAX {
+            return Err(CommandError::InvalidCommand(format!(
+                "the commands are at most {MESSAGE_MAX} bytes"
+            )));
+        }
+        let sender = extapp::sender(&header)?;
+        match extapp::check_claim(connection, &sender, &app_id, &self.caller_of).await {
+            Ok(()) => {}
+            Err(ClaimError::Bus(e)) => return Err(CommandError::ZBus(e)),
+            Err(ClaimError::Unknown(m)) => {
+                tracing::warn!("commands: refused {app_id} from {sender}: {m}");
+                return Err(CommandError::UnknownApp(m));
+            }
+        }
+        let name = {
+            let app_name = self.app_name.clone();
+            let id = app_id.clone();
+            tokio::task::spawn_blocking(move || app_name(&id))
+                .await
+                .unwrap_or_else(|_| app_id.clone())
+        };
+        let raw: Vec<BTreeMap<String, Val>> = commands.iter().map(extapp::vals).collect();
+        let approval = self
+            .commands
+            .set(&sender, &app_id, &name, &raw)
+            .await
+            .inspect_err(|r| {
+                tracing::warn!("commands: refused {app_id} from {sender}: {r:?}");
+            })?;
+        // The sender may have left while it was looked up, before there were
+        // commands for its leaving to end.
+        if extapp::left(connection, &sender).await {
+            self.commands.owner_gone(&sender);
+        }
+        Ok(approval.as_str().to_owned())
+    }
+
+    /// Sent to the app's connection only.
+    #[zbus(signal)]
+    async fn approval(emitter: &SignalEmitter<'_>, approval: &str) -> zbus::Result<()>;
+
+    /// Sent to the app's connection only.
+    #[zbus(signal)]
+    async fn invoked(
+        emitter: &SignalEmitter<'_>,
+        command_id: &str,
+        token: &str,
+    ) -> zbus::Result<()>;
+}
+
+/// Unicast signals on the service's connection.
+struct Bus(Connection);
+
+impl Bus {
+    async fn emit(
+        &self,
+        owner: &str,
+        member: &str,
+        body: &(impl serde::Serialize + zbus::zvariant::DynamicType + Sync),
+    ) {
+        if let Err(err) = self
+            .0
+            .emit_signal(Some(owner), PATH, INTERFACE, member, body)
+            .await
+        {
+            tracing::debug!("commands: cannot send {member} to {owner} ({err})");
+        }
+    }
+}
+
+impl Signals for Bus {
+    fn approval<'a>(&'a self, owner: &'a str, approval: Approval) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.emit(owner, "Approval", &(approval.as_str(),)).await;
+        })
+    }
+
+    fn invoked<'a>(
+        &'a self,
+        owner: &'a str,
+        command: &'a str,
+        token: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.emit(owner, "Invoked", &(command, token)).await;
+        })
+    }
+}
+
+/// Serves the service and asks for its name. Returns the connection while
+/// the name is ours: keep it.
+pub async fn start(
+    builder: zbus::connection::Builder<'_>,
+    commands: Arc<Commands>,
+    caller_of: CallerOf,
+    app_name: AppName,
+) -> Option<Connection> {
+    let service = Service {
+        commands: commands.clone(),
+        caller_of,
+        app_name,
+    };
+    let connection = match builder.serve_at(PATH, service).map(|b| b.build()) {
+        Ok(fut) => fut.await,
+        Err(err) => Err(err),
+    };
+    let connection = match connection {
+        Ok(c) => c,
+        Err(err) => {
+            tracing::warn!("commands: no session bus ({err}); no external commands");
+            commands.set_status(ServerStatus::Unavailable);
+            return None;
+        }
+    };
+    let store = match PermissionStoreProxy::new(&connection).await {
+        Ok(p) => p,
+        Err(err) => {
+            tracing::warn!("commands: no permission store proxy ({err})");
+            commands.set_status(ServerStatus::Unavailable);
+            return None;
+        }
+    };
+    commands.attach(
+        Arc::new(extapp::Store::new(store.clone(), TABLE)),
+        Arc::new(Bus(connection.clone())),
+    );
+    // Before the name: no app can set commands until both are followed.
+    tokio::spawn(follow_store(store, commands.clone()));
+    let owners = follow_owners(connection.clone(), commands.clone()).await;
+    match connection
+        .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
+        .await
+    {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
+            tracing::info!("commands: serving {NAME}");
+            commands.set_status(ServerStatus::Owned);
+            if let Some(owners) = owners {
+                tokio::spawn(owners);
+            }
+            Some(connection)
+        }
+        Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {
+            tracing::warn!("commands: another process owns {NAME}; no external commands");
+            commands.set_status(ServerStatus::Taken);
+            None
+        }
+        Err(err) => {
+            tracing::warn!("commands: cannot request {NAME}: {err}");
+            commands.set_status(ServerStatus::Unavailable);
+            None
+        }
+    }
+}
+
+/// Subscribes to connections leaving the bus; the future ends their
+/// commands until strata-core stops.
+async fn follow_owners(
+    connection: Connection,
+    commands: Arc<Commands>,
+) -> Option<impl std::future::Future<Output = ()>> {
+    let stream = async {
+        let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
+        dbus.receive_name_owner_changed().await
+    }
+    .await;
+    let mut changes = match stream {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::warn!("commands: cannot follow the bus's names: {err}");
+            return None;
+        }
+    };
+    Some(async move {
+        while let Some(change) = changes.next().await {
+            let Ok(args) = change.args() else { continue };
+            if args.new_owner().is_none() && args.name().starts_with(':') {
+                commands.owner_gone(args.name());
+            }
+        }
+    })
+}
+
+/// Follows the store's `Changed` for [`TABLE`]: a grant revoked or
+/// forgotten in the palette takes effect at once.
+async fn follow_store(store: PermissionStoreProxy<'static>, commands: Arc<Commands>) {
+    let mut stream = match store.receive_changed_with_args(&[(0, TABLE)]).await {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::warn!("commands: cannot follow the permission store ({err})");
+            return;
+        }
+    };
+    while let Some(signal) = stream.next().await {
+        let Ok(a) = signal.args() else { continue };
+        if *a.table() != TABLE {
+            continue;
+        }
+        let apps = (!a.deleted()).then(|| a.permissions().clone());
+        commands.store_changed(a.id(), apps.as_ref()).await;
+    }
+}

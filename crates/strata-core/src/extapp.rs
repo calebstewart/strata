@@ -1,0 +1,414 @@
+//! What the external-app D-Bus services share: the overlay tiles (#367,
+//! [`crate::tiles`]) and the palette commands (#523, [`crate::commands`]).
+//!
+//! **Who the caller is** ([`check_claim`], [`verify`]): an app names its app
+//! id, and the claim is checked. A Flatpak must name its own id
+//! (`.flatpak-info`, as the Background portal reads it); a host process must
+//! own the claimed well-known name, or run in a systemd unit named for the
+//! app (`app-…-<id>-….scope`, [`crate::tray::scope_app_id`]).
+//!
+//! **Untrusted dictionaries** ([`Val`], [`vals`], [`clip`] and the `want_*`
+//! helpers): what an app sends is plain data, cut to its limits.
+//!
+//! **The permission store** ([`Grants`], [`Store`]): approvals, one table a
+//! service.
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use zbus::message::Header;
+use zbus::names::BusName;
+use zbus::zvariant::{OwnedValue, Value};
+use zbus::Connection;
+
+use crate::portal::permissions::dbus::PermissionStoreProxy;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub const GLYPH_MAX: usize = 32;
+pub const ICON_MAX: usize = 64;
+pub const PATH_MAX: usize = 1024;
+pub const APP_ID_MAX: usize = 255;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    Approved,
+    Pending,
+    Denied,
+}
+
+impl Approval {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::Pending => "pending",
+            Self::Denied => "denied",
+        }
+    }
+
+    /// From an app's values in the store: `yes`, `no`, or none.
+    pub fn from_values(values: Option<&[String]>) -> Self {
+        match values.and_then(|v| v.first()).map(String::as_str) {
+            Some("yes") => Self::Approved,
+            Some("no") => Self::Denied,
+            _ => Self::Pending,
+        }
+    }
+}
+
+/// A value from the app's dictionary, out of its D-Bus variant.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Val {
+    Str(String),
+    Bool(bool),
+    Num(f64),
+    /// An array of dictionaries (`aa{sv}`): menu rows.
+    Dicts(Vec<BTreeMap<String, Val>>),
+    /// Any other type.
+    Other,
+}
+
+/// Plain text: control characters and bidi overrides dropped, line breaks
+/// and tabs as spaces, trimmed, and cut to `max` characters with "…".
+pub fn clip(raw: &str, max: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' => None,
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.chars().count() <= max {
+        return cleaned.to_owned();
+    }
+    let mut out: String = cleaned.chars().take(max.saturating_sub(1)).collect();
+    out.truncate(out.trim_end().len());
+    out.push('…');
+    out
+}
+
+/// `[a-z0-9-]`, 1 to `max`.
+pub fn plain_id(s: &str, max: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `[A-Za-z0-9_.-]`, 1 to 255, as Flatpak ids and bus names have.
+pub fn valid_app_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= APP_ID_MAX
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// A theme icon name: `[A-Za-z0-9_.-]`, 1 to [`ICON_MAX`].
+pub fn valid_icon(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= ICON_MAX
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// SVG path data: the path commands, numbers, and separators only.
+pub fn valid_path(s: &str) -> bool {
+    s.len() <= PATH_MAX
+        && s.bytes().all(|b| {
+            b.is_ascii_digit()
+                || b" \t\n,.-+eE".contains(&b)
+                || b"MmLlHhVvCcSsQqTtAaZz".contains(&b)
+        })
+}
+
+/// What the dictionary got wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invalid(pub String);
+
+pub fn want_str<'a>(key: &str, v: &'a Val) -> Result<&'a str, Invalid> {
+    match v {
+        Val::Str(s) => Ok(s),
+        _ => Err(Invalid(format!("{key} must be a string"))),
+    }
+}
+
+pub fn want_bool(key: &str, v: &Val) -> Result<bool, Invalid> {
+    match v {
+        Val::Bool(b) => Ok(*b),
+        _ => Err(Invalid(format!("{key} must be a boolean"))),
+    }
+}
+
+pub fn want_num(key: &str, v: &Val) -> Result<f64, Invalid> {
+    match v {
+        Val::Num(n) if n.is_finite() => Ok(*n),
+        _ => Err(Invalid(format!("{key} must be a number"))),
+    }
+}
+
+/// Whether `claim` is the caller's app id (see the module docs): `flatpak`
+/// is the Flatpak the caller runs in, `owns_claim` whether it owns the
+/// well-known name `claim`, `unit` the app id of its systemd unit.
+pub fn verify(
+    claim: &str,
+    flatpak: Option<&str>,
+    owns_claim: bool,
+    unit: Option<&str>,
+) -> Result<(), String> {
+    if !valid_app_id(claim) {
+        return Err("the app id must be 1 to 255 of A-Z, a-z, 0-9, _, . and -".into());
+    }
+    if let Some(f) = flatpak {
+        return if f == claim {
+            Ok(())
+        } else {
+            Err(format!("a Flatpak registers as its own app id, {f}"))
+        };
+    }
+    if owns_claim || unit == Some(claim) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{claim} is not the caller's: own the bus name {claim}, or run in its app unit"
+        ))
+    }
+}
+
+/// Whether the service has its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerStatus {
+    Starting,
+    Owned,
+    Taken,
+    Unavailable,
+}
+
+impl ServerStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Owned => "owned",
+            Self::Taken => "taken",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// The permission store's table of a service, as it uses it.
+pub trait Grants: Send + Sync {
+    /// The app's values for `key`, `None` when it has none.
+    fn lookup<'a>(
+        &'a self,
+        key: &'a str,
+        app: &'a str,
+    ) -> BoxFuture<'a, zbus::Result<Option<Vec<String>>>>;
+    /// Stores `yes` or `no` for the app, and the tile's label.
+    fn answer<'a>(
+        &'a self,
+        key: &'a str,
+        app: &'a str,
+        allow: bool,
+        label: &'a str,
+    ) -> BoxFuture<'a, zbus::Result<()>>;
+}
+
+/// What strata-core knows of a caller from its pid: the Flatpak it runs
+/// in, and the app id of its systemd unit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Caller {
+    pub flatpak: Option<String>,
+    pub unit: Option<String>,
+}
+
+pub type CallerOf = Arc<dyn Fn(u32) -> Caller + Send + Sync>;
+
+/// The daemon's [`CallerOf`]: `.flatpak-info`, then `/proc/<pid>/cgroup`.
+pub fn proc_caller_of(sandbox: Arc<dyn crate::portal::background::Sandbox>) -> CallerOf {
+    Arc::new(move |pid| Caller {
+        flatpak: sandbox.app_of(i64::from(pid)),
+        unit: std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+            .ok()
+            .and_then(|c| crate::tray::scope_app_id(&c)),
+    })
+}
+
+/// A variant from the app, as [`Val`]. Arrays of dictionaries are menu
+/// rows; nested deeper than that is [`Val::Other`].
+pub fn val(v: &Value<'_>, depth: u8) -> Val {
+    match v {
+        Value::Value(inner) => val(inner, depth),
+        Value::Str(s) => Val::Str(s.to_string()),
+        Value::Bool(b) => Val::Bool(*b),
+        Value::F64(n) => Val::Num(*n),
+        Value::I32(n) => Val::Num(f64::from(*n)),
+        Value::U32(n) => Val::Num(f64::from(*n)),
+        Value::I16(n) => Val::Num(f64::from(*n)),
+        Value::U16(n) => Val::Num(f64::from(*n)),
+        Value::U8(n) => Val::Num(f64::from(*n)),
+        #[allow(clippy::cast_precision_loss)]
+        Value::I64(n) => Val::Num(*n as f64),
+        #[allow(clippy::cast_precision_loss)]
+        Value::U64(n) => Val::Num(*n as f64),
+        Value::Array(a) if depth == 0 => {
+            let mut rows = Vec::new();
+            for e in a.iter() {
+                match dict(e, depth + 1) {
+                    Some(d) => rows.push(d),
+                    None => return Val::Other,
+                }
+            }
+            Val::Dicts(rows)
+        }
+        _ => Val::Other,
+    }
+}
+
+pub fn dict(v: &Value<'_>, depth: u8) -> Option<BTreeMap<String, Val>> {
+    match v {
+        Value::Value(inner) => dict(inner, depth),
+        Value::Dict(d) => {
+            let mut out = BTreeMap::new();
+            for (k, v) in d.iter() {
+                let Value::Str(k) = k else { return None };
+                out.insert(k.to_string(), val(v, depth));
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+pub fn vals(map: &HashMap<String, OwnedValue>) -> BTreeMap<String, Val> {
+    map.iter().map(|(k, v)| (k.clone(), val(v, 0))).collect()
+}
+
+/// The serialised size of a message body, `usize::MAX` when it cannot be.
+pub fn message_size<T: serde::Serialize + zbus::zvariant::Type>(v: &T) -> usize {
+    let ctxt = zbus::zvariant::serialized::Context::new_dbus(zbus::zvariant::LE, 0);
+    zbus::zvariant::to_bytes(ctxt, v).map_or(usize::MAX, |d| d.len())
+}
+
+pub fn sender(header: &Header<'_>) -> zbus::Result<String> {
+    header
+        .sender()
+        .map(|s| s.to_string())
+        .ok_or_else(|| zbus::Error::Failure("no sender".into()))
+}
+
+/// Why a claim was not accepted.
+#[derive(Debug)]
+pub enum ClaimError {
+    Bus(zbus::Error),
+    Unknown(String),
+}
+
+/// Checks that `sender` is the app `app_id` (see [`verify`]).
+pub async fn check_claim(
+    connection: &Connection,
+    sender: &str,
+    app_id: &str,
+    caller_of: &CallerOf,
+) -> Result<(), ClaimError> {
+    let dbus = zbus::fdo::DBusProxy::new(connection)
+        .await
+        .map_err(ClaimError::Bus)?;
+    let sender_name =
+        BusName::try_from(sender).map_err(|e| ClaimError::Bus(zbus::Error::Names(e)))?;
+    let owns_claim = match BusName::try_from(app_id) {
+        Ok(BusName::WellKnown(n)) => dbus
+            .get_name_owner(BusName::WellKnown(n))
+            .await
+            .is_ok_and(|o| o.as_str() == sender),
+        _ => false,
+    };
+    let pid = dbus
+        .get_connection_unix_process_id(sender_name)
+        .await
+        .unwrap_or(0);
+    let caller_of = caller_of.clone();
+    let caller = tokio::task::spawn_blocking(move || {
+        if pid > 0 {
+            caller_of(pid)
+        } else {
+            Caller::default()
+        }
+    })
+    .await
+    .unwrap_or_default();
+    verify(
+        app_id,
+        caller.flatpak.as_deref(),
+        owns_claim,
+        caller.unit.as_deref(),
+    )
+    .map_err(ClaimError::Unknown)
+}
+
+/// Whether `sender` has left the bus (an error means not).
+pub async fn left(connection: &Connection, sender: &str) -> bool {
+    let Ok(dbus) = zbus::fdo::DBusProxy::new(connection).await else {
+        return false;
+    };
+    let Ok(name) = BusName::try_from(sender) else {
+        return false;
+    };
+    !dbus.name_has_owner(name).await.unwrap_or(true)
+}
+
+/// A service's table in the permission store.
+pub struct Store {
+    proxy: PermissionStoreProxy<'static>,
+    table: &'static str,
+}
+
+impl Store {
+    pub fn new(proxy: PermissionStoreProxy<'static>, table: &'static str) -> Self {
+        Self { proxy, table }
+    }
+}
+
+impl Grants for Store {
+    fn lookup<'a>(
+        &'a self,
+        key: &'a str,
+        app: &'a str,
+    ) -> BoxFuture<'a, zbus::Result<Option<Vec<String>>>> {
+        Box::pin(async move {
+            match self.proxy.lookup(self.table, key).await {
+                Ok((mut apps, _)) => Ok(apps.remove(app)),
+                // No such table or id yet: no answer.
+                Err(zbus::Error::MethodError(name, _, _))
+                    if name.as_str() == "org.freedesktop.portal.Error.NotFound" =>
+                {
+                    Ok(None)
+                }
+                Err(err) => Err(err),
+            }
+        })
+    }
+
+    fn answer<'a>(
+        &'a self,
+        key: &'a str,
+        app: &'a str,
+        allow: bool,
+        label: &'a str,
+    ) -> BoxFuture<'a, zbus::Result<()>> {
+        Box::pin(async move {
+            let value = if allow { "yes" } else { "no" };
+            self.proxy
+                .set_permission(self.table, true, key, app, &[value])
+                .await?;
+            let mut data = HashMap::new();
+            data.insert("label", Value::from(label));
+            self.proxy
+                .set_value(self.table, true, key, &Value::from(data))
+                .await
+        })
+    }
+}

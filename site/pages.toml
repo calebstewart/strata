@@ -80,6 +80,12 @@ title = "External tiles"
 group = "Reference"
 description = "Adding a tile to the overlay from an app or a script, over D-Bus."
 
+[[page]]
+source = "external-commands.md"
+title = "External commands"
+group = "Reference"
+description = "Adding commands to the palette from an app or a script, over D-Bus."
+
 # ---------------------------------------------------------------- features
 
 [[feature]]

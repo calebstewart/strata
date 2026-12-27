@@ -55,7 +55,7 @@ fn window_token() -> Variant<'static> {
 fn data(table: &str, id: &str) -> OwnedValue {
     if (table, id) == ("screencast", "token") {
         OwnedValue::try_from(window_token()).unwrap()
-    } else if table == crate::tiles::TABLE {
+    } else if table == crate::tiles::TABLE || table == crate::commands::TABLE {
         let mut d = Dict::new(&Signature::Str, &Signature::Variant);
         d.add("label".to_owned(), Variant::from("Backup")).unwrap();
         OwnedValue::try_from(Variant::from(d)).unwrap()
@@ -317,6 +317,46 @@ async fn external_tiles_are_listed_with_their_labels_and_nix_ones_fixed() {
         )
         .await
         .unwrap();
+}
+
+#[test]
+fn strata_commands_is_listed_and_settable() {
+    assert_eq!(
+        known(crate::commands::TABLE),
+        Some(Table {
+            name: "strata-commands",
+            tristate: true,
+            ask: false
+        })
+    );
+}
+
+#[tokio::test]
+async fn external_commands_are_listed_with_the_apps_name() {
+    let Some(f) = fixture().await else { return };
+    {
+        let mut t = f.tables.lock().unwrap();
+        t.entry(crate::commands::TABLE.into())
+            .or_default()
+            .entry("org.example.Backup".into())
+            .or_default()
+            .insert("org.example.Backup".into(), vec!["yes".into()]);
+    }
+    let list = f.permissions.list().await.unwrap();
+    let ours: Vec<&serde_json::Value> = list["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["table"] == crate::commands::TABLE)
+        .collect();
+    assert_eq!(
+        ours,
+        [
+            &json!({ "table": "strata-commands", "id": "org.example.Backup",
+                  "app": "org.example.Backup", "values": ["yes"],
+                  "settable": true, "ask": false, "label": "Backup" })
+        ]
+    );
 }
 
 #[tokio::test]
