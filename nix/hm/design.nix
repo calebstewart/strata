@@ -22,7 +22,7 @@ let
 
   viewer = pkgs.callPackage ../design.nix {
     quickshell = cfg.quickshellPackage;
-    themePalette = cfg.palette;
+    themePalette = cfg.colors;
     uiScale = cfg.ui.scale;
     uiFonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
   };

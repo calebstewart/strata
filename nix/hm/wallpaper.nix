@@ -67,8 +67,8 @@ in
 
     color = lib.mkOption {
       type = lib.types.strMatching "[0-9a-fA-F]{6}";
-      default = cfg.palette.base00;
-      defaultText = lib.literalExpression "config.programs.strata.palette.base00";
+      default = cfg.colors.base00;
+      defaultText = lib.literalExpression "config.programs.strata.colors.base00";
       example = "000000";
       description = ''
         The colour behind the image (six hex digits, no `#`): what `fit`

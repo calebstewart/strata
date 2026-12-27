@@ -1,5 +1,5 @@
 # The toolkits' theme (#447): GTK 3 and 4, Qt, hyprtoolkit, the cursor and
-# the icon theme follow `programs.strata.palette`, so other apps' windows
+# the icon theme follow `programs.strata.colors`, so other apps' windows
 # are drawn in the colours of strata's own.
 #
 # Nothing here draws anything: it feeds home-manager's own `gtk.*`, `qt.*`,
@@ -35,7 +35,7 @@ let
   t = cfg.theme;
   theme = import ../theme.nix { inherit lib; };
 
-  scheme = theme.scheme cfg.palette;
+  scheme = theme.scheme cfg.colors;
   isLua = (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua";
 
   # A name that may differ by scheme: "Papirus-Dark" on a dark palette.
@@ -57,8 +57,8 @@ let
 
   on = cfg.enable && t.enable;
 
-  css = theme.mkGtkCss cfg.palette;
-  qtColors = pkgs.writeText "strata-qt-colors.conf" (theme.mkQtColors cfg.palette);
+  css = theme.mkGtkCss cfg.colors;
+  qtColors = pkgs.writeText "strata-qt-colors.conf" (theme.mkQtColors cfg.colors);
 
   # The themes as they ended up, the user's own included.
   gtkTheme = if config.gtk.enable then config.gtk.gtk3.theme else null;
@@ -158,7 +158,7 @@ in
       type = lib.types.bool;
       default = true;
       description = ''
-        Carry {option}`palette` into other apps: GTK 3 and 4, Qt, hyprtoolkit,
+        Carry {option}`colors` into other apps: GTK 3 and 4, Qt, hyprtoolkit,
         the cursor and the icon theme. Every setting is a default, so
         home-manager's own `gtk.*`, `qt.*` and `home.pointerCursor` win where
         you set them. This turns `gtk.enable` and `qt.enable` on, so
@@ -393,7 +393,7 @@ in
     (lib.mkIf (on && t.hyprtoolkit.enable) {
       xdg.configFile."hypr/hyprtoolkit.conf".text = lib.mkDefault (
         theme.mkHyprtoolkit {
-          inherit (cfg) palette;
+          palette = cfg.colors;
           fonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
           inherit iconTheme;
         }

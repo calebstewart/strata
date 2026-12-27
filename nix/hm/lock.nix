@@ -25,7 +25,7 @@ let
 
   lockConfig = "${
     lockCfg.package.override {
-      themePalette = cfg.palette;
+      themePalette = cfg.colors;
       uiScale = cfg.ui.scale;
       uiFonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
       uiReducedMotion = cfg.ui.reducedMotion;
