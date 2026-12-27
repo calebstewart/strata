@@ -509,6 +509,8 @@ let
             tiles."org.example.App/sync" = true;
             tiles."org.syncthing.Syncthing/sync" = false;
             camera."com.example.App" = false;
+            commands."org.example.Backup" = true;
+            commands."org.example.Nope" = false;
             microphone."com.example.App" = true;
             speakers."com.example.App" = true;
             screenshot."com.example.App" = true;
@@ -525,6 +527,7 @@ let
     { programs.strata.permissions.camera."not an id" = true; }
     { programs.strata.permissions.camera."" = true; }
     { programs.strata.permissions.tiles."org.example.App" = true; }
+    { programs.strata.permissions.commands."org.example.App/run" = true; }
     { programs.strata.permissions.tiles."org.example.App/Bad_Tile" = true; }
     { programs.strata.permissions.location."org.gnome.Maps" = true; }
     { programs.strata.permissions.camera."com.example.App" = "yes"; }
@@ -1430,6 +1433,8 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   ${pkgs.lib.getExe pkgs.jq} -e '.tiles == {"approved": []} and .permissions == [
     {"table":"background","id":"background","app":"com.example.App","values":["no"]},
     {"table":"devices","id":"camera","app":"com.example.App","values":["no"]},
+    {"table":"strata-commands","id":"org.example.Backup","app":"org.example.Backup","values":["yes"]},
+    {"table":"strata-commands","id":"org.example.Nope","app":"org.example.Nope","values":["no"]},
     {"table":"gamemode","id":"gamemode","app":"com.example.Game","values":["yes"]},
     {"table":"devices","id":"microphone","app":"com.example.App","values":["yes"]},
     {"table":"notifications","id":"notification","app":"org.signal.Signal","values":["yes"]},

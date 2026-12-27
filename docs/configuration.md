@@ -691,12 +691,14 @@ programs.strata.permissions = {
   camera."com.example.App" = false;
   notifications."org.signal.Signal" = true;
   tiles."org.syncthing.Syncthing/sync" = true;
+  commands."org.example.Backup" = true;
 };
 ```
 
 | Kind | Key | Table | Id |
 |---|---|---|---|
 | `tiles` | `<app-id>/<tile-id>` | `strata-tiles` | the key |
+| `commands` | `<app-id>` | `strata-commands` | the key |
 | `camera` | `<app-id>` | `devices` | `camera` |
 | `microphone` | `<app-id>` | `devices` | `microphone` |
 | `speakers` | `<app-id>` | `devices` | `speakers` |
@@ -709,7 +711,7 @@ programs.strata.permissions = {
 
 - **The portals' kinds are written to the permission store** when strata-core starts, where xdg-desktop-portal reads them. When something else changes or deletes one (the portal's own dialog, `flatpak permission-set`, `flatpak permission-reset`), strata-core writes it back. Change a value in Nix and the next start rewrites it.
 - **An entry you drop from Nix is deleted at the next start**, unless the store's value is no longer the one strata wrote: then someone changed it since, so it is left alone. strata-core keeps what it wrote in `$XDG_STATE_HOME/strata/nix-permissions.json` (`~/.local/state/strata/nix-permissions.json`). An entry that already had the right value when strata first looked is not recorded, so dropping it leaves your answer in place.
-- **`tiles` are held in memory and never written to the store.** `true` approves an [external tile](external-tiles.md) without placing it. `false` denies it, even when `overlay.tiles` or `overlay.sliders` names it.
+- **`tiles` and `commands` are held in memory and never written to the store.** `true` approves an [external tile](external-tiles.md) without placing it. `false` denies it, even when `overlay.tiles` or `overlay.sliders` names it. For `commands`, `true` shows an app's [palette commands](external-commands.md) without the card, and `false` denies them.
 - **The palette's Permissions mode lists them as "set in Nix".** Tab and Shift+Delete do nothing for them.
 - **A key is an app id** (A-Z, a-z, 0-9, `_`, `.` and `-`, at most 255 characters). The empty id, which the store uses for every unsandboxed app, is refused: Nix does not answer for all host apps at once. A tile's key adds `/<tile-id>` (a-z, 0-9 and `-`, at most 32).
 - **Left out:** `location` and `inhibit` hold an accuracy and kinds, not yes or no. `usb` and the restore tokens (`screencast`, `remote-desktop`, `input-capture`) are not answers to set ahead.

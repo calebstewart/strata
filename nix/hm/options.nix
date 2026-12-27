@@ -38,6 +38,15 @@ let
         the permission store.
       '';
     };
+    commands = {
+      what = "Palette commands apps add over D-Bus (the `strata-commands` table)";
+      example."org.example.Backup" = true;
+      effect = ''
+        `true` shows the app's palette commands without asking (no card), and
+        `false` denies them. Held in memory, never written to the permission
+        store.
+      '';
+    };
     camera = {
       what = "Camera access (the `devices` table, `camera`)";
       example."com.example.App" = false;

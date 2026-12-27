@@ -381,6 +381,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's rows for apps' commands (#524), offscreen.
+          palette-commands = import ./nix/tests/palette-commands.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The tray's chips, palette entries and menu rows (#343), offscreen.
           tray = import ./nix/tests/tray.nix {
             inherit pkgs;

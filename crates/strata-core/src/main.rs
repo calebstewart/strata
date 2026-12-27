@@ -521,6 +521,7 @@ async fn run(config: Config) -> Result<(), String> {
     let lock_agenda = config.calendar.lock;
     let night_config = config.night_light.clone();
     let nix_tiles = config.nix_tiles();
+    let nix_commands = config.nix_commands();
     let nix_grants = portal::permissions::nix_grants(&config.permissions, &nix_tiles);
     let projects = project::ProjectService::new(
         config,
@@ -900,8 +901,7 @@ async fn run(config: Config) -> Result<(), String> {
     let external_tiles = tiles::Tiles::new(hub.clone(), portal_dialogs.clone(), nix_tiles);
     tiles::rpc::register(&mut registry, external_tiles.clone());
     // Commands apps add to the palette (#523).
-    let app_commands =
-        commands::Commands::new(hub.clone(), portal_dialogs.clone(), Vec::<String>::new());
+    let app_commands = commands::Commands::new(hub.clone(), portal_dialogs.clone(), nix_commands);
     commands::rpc::register(&mut registry, app_commands.clone());
 
     let listener = rpc::server::bind(&socket)

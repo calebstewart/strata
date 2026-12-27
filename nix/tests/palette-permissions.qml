@@ -99,6 +99,37 @@ TestCase {
         compare(Permissions.note(sync, "remove", {}), "Forgotten. The tile asks again when its app next offers it.");
     }
 
+    // An app's palette commands (#524): named by the app, Tab denies,
+    // Shift+Del forgets; one named in Nix is fixed.
+    function test_palette_commands() {
+        const app = "org.example.Backup";
+        const c = grant("strata-commands", app, app, ["yes"], { label: "Backup" });
+        const no = grant("strata-commands", app, app, ["no"], { label: "Backup" });
+        const nix = grant("strata-commands", app, app, ["no"], { settable: false, nix: true });
+        const e = Permissions.entries([c], {}, {})[0];
+        compare(e.label, "Backup · Palette commands");
+        compare(Permissions.entries([c], { "org.example.Backup": "Pika Backup" }, {})[0].label, "Pika Backup · Palette commands");
+        compare(Permissions.entries([grant("strata-commands", app, app, ["yes"])], {}, {})[0].label, "org.example.Backup · Palette commands");
+        compare(e.kind, "allowed");
+        compare(e.hint, "");
+        verify(e.extra.includes("palette commands"));
+        compare(Permissions.next(c), "no");
+        compare(Permissions.next(no), null);
+        compare(Permissions.footer(c), "↑↓ choose  -  Tab deny  -  Shift+Del forget  -  Esc back");
+        compare(Permissions.footer(no), "↑↓ choose  -  Shift+Del forget  -  Esc back");
+        const n = Permissions.entries([nix], {}, {})[0];
+        compare(n.kind, "denied");
+        compare(n.hint, "set in Nix");
+        compare(Permissions.footer(nix), "↑↓ choose  -  Esc back");
+        compare(Permissions.next(nix), null);
+        compare(Permissions.note(c, "remove", {}), "Forgotten. Backup asks again the next time it adds commands.");
+        compare(Permissions.note(c, "no", {}), "Denied. Backup’s commands leave the palette.");
+        compare(Permissions.note(no, "remove", {}), "");
+        // A tile's label is the tile's, not the app's.
+        const tile = grant("strata-tiles", "org.example.Fan/speed", "org.example.Fan", ["yes"], { label: "Speed" });
+        compare(Permissions.entries([tile], {}, {})[0].label, "org.example.Fan · Overlay tile “Speed”");
+    }
+
     // Set in Nix (#521): a portal's grant is fixed, and a `no` is denied.
     function test_nix_portal_grants() {
         const no = grant("devices", "camera", "com.example.App", ["no"], { settable: false, nix: true });

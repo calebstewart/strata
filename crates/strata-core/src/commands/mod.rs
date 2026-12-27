@@ -21,6 +21,11 @@
 //! not an answer, and the app asks again at its next `SetCommands`. A store
 //! that does not answer leaves the app pending, with no card.
 //!
+//! **Nix** (#524). `programs.strata.permissions.commands."<app-id>"` answers
+//! for an app: `true` approves it with no card, `false` denies it. The
+//! answer is held in memory and never written to the store, and the store
+//! cannot override it.
+//!
 //! **Lifecycle.** An app's commands live as long as the connection that set
 //! them, and go at the next tick when it leaves: no grace, since an app that
 //! restarts sets them again. After strata-core restarts, apps do the same.
@@ -38,7 +43,7 @@ pub mod rpc;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -234,7 +239,7 @@ struct App {
     name: String,
     commands: Vec<Command>,
     approval: Approval,
-    /// Named in Nix: approved, and the store is not asked.
+    /// Named in Nix: approved or denied, and the store is not asked.
     nix: bool,
     /// Whether the store answered, so an answer can be kept.
     asks: bool,
@@ -258,8 +263,9 @@ struct Inner {
 pub struct Commands {
     hub: Arc<StateHub>,
     dialogs: Arc<Dialogs>,
-    /// The app ids named in Nix.
-    nix: HashSet<String>,
+    /// The app ids named in Nix: `true` approved, `false` denied. The store
+    /// is not asked for either.
+    nix: HashMap<String, bool>,
     inner: Mutex<Inner>,
     grants: OnceLock<Arc<dyn Grants>>,
     signals: OnceLock<Arc<dyn Signals>>,
@@ -269,7 +275,7 @@ impl Commands {
     pub fn new(
         hub: Arc<StateHub>,
         dialogs: Arc<Dialogs>,
-        nix: impl IntoIterator<Item = String>,
+        nix: impl IntoIterator<Item = (String, bool)>,
     ) -> Arc<Self> {
         let commands = Arc::new(Self {
             hub,
@@ -369,21 +375,24 @@ impl Commands {
             Self::check_owner(&inner, owner, app)?;
             inner.apps.get(app).map(|a| (a.approval, a.asks))
         };
-        let nix = self.nix.contains(app);
+        let nix = self.nix.get(app).copied();
         let (approval, asks) = match known {
             Some(k) => k,
-            None if nix => (Approval::Approved, false),
-            None => match self.grants.get() {
-                Some(g) => match g.lookup(app, app).await {
-                    Ok(values) => (Approval::from_values(values.as_deref()), true),
-                    Err(err) => {
-                        tracing::warn!(
-                            "commands: the permission store did not answer for {app} ({err})"
-                        );
-                        (Approval::Pending, false)
-                    }
+            None => match nix {
+                Some(true) => (Approval::Approved, false),
+                Some(false) => (Approval::Denied, false),
+                None => match self.grants.get() {
+                    Some(g) => match g.lookup(app, app).await {
+                        Ok(values) => (Approval::from_values(values.as_deref()), true),
+                        Err(err) => {
+                            tracing::warn!(
+                                "commands: the permission store did not answer for {app} ({err})"
+                            );
+                            (Approval::Pending, false)
+                        }
+                    },
+                    None => (Approval::Pending, false),
                 },
-                None => (Approval::Pending, false),
             },
         };
 
@@ -417,7 +426,7 @@ impl Commands {
                 name,
                 commands,
                 approval,
-                nix,
+                nix: nix.is_some(),
                 asks,
                 card,
             },

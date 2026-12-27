@@ -203,6 +203,7 @@ import "chooser.js" as Chooser
 import "files.js" as Files
 import "wifi.js" as Wifi
 import "drives.js" as Drv
+import "commands.js" as Commands
 import "firstopen.js" as FirstOpen
 import "../tray"
 import "../bluetooth"
@@ -563,6 +564,14 @@ PanelWindow {
     readonly property string driveLabels: Drv.entries(StrataState.connected ? (StrataState.parts.drives ?? null) : null).map(e => e.label + " " + e.hint).join("\n")
 
     onDriveLabelsChanged: {
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu)
+            refresh(false);
+    }
+
+    // The commands running apps added (#524), likewise.
+    readonly property string commandRows: JSON.stringify(StrataState.connected ? (StrataState.parts.commands?.commands ?? []) : [])
+
+    onCommandRowsChanged: {
         if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu)
             refresh(false);
     }
@@ -937,6 +946,12 @@ PanelWindow {
         return Quickshell.iconPath(name, true);
     }
 
+    // A desktop entry's icon for an app id, "" when none.
+    function appIconFor(appId) {
+        const d = DesktopEntries.byId(appId) ?? DesktopEntries.heuristicLookup(appId);
+        return iconFor(d?.icon);
+    }
+
     // Every entry the palette can offer, in the order that decides ties
     // between never-used entries (the daemon keeps the caller's order).
     function entries() {
@@ -1287,6 +1302,9 @@ PanelWindow {
         // too (#514, entries.js apps).
         for (const e of Entries.apps(DesktopEntries.applications.values, ShellConfig.paletteHideActions, iconFor))
             out.push(e);
+        // Commands running apps added (#524, commands.js), approved ones only.
+        for (const e of Commands.rows(StrataState.connected ? (StrataState.parts.commands ?? null) : null, iconFor, appIconFor))
+            out.push(e);
         return out;
     }
 
@@ -1470,6 +1488,15 @@ PanelWindow {
                 cwd: act.cwd,
                 terminal: act.terminal
             }, err => err ? fail("Cannot launch " + act.label + ": " + err.message) : done(entry));
+        } else if (entry.command) {
+            // A running app's command (#524): the app does the work on Invoked.
+            // One that opens a view of the app's closes the palette too, until
+            // app views (#527).
+            if (!Commands.available(entry)) {
+                fail("Not available now");
+                return;
+            }
+            StrataState.call("commands.invoke", { key: entry.key }, err => err ? fail("Cannot run " + entry.label + ": " + err.message) : done(entry));
         } else if (entry.app) {
             const app = entry.app;
             StrataState.call("app.launch", {
@@ -3904,16 +3931,7 @@ PanelWindow {
     // --- view ------------------------------------------------------------
 
     function highlighted(text, positions) {
-        const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-        if (!positions || positions.length === 0)
-            return esc(text);
-        const chars = Array.from(text);
-        const hit = new Set(positions);
-        let out = "";
-        chars.forEach((c, i) => {
-            out += hit.has(i) ? "<font color=\"" + Theme.accent + "\"><b>" + esc(c) + "</b></font>" : esc(c);
-        });
-        return out;
+        return Commands.markup(text, positions, Theme.accent);
     }
 
     // Closing is a click outside the box.
@@ -4388,6 +4406,7 @@ PanelWindow {
                             height: Theme.spaceXl
                             radius: Theme.radiusChip
                             color: entry.swatch ? Qt.alpha(entry.swatch, 0.18) : appIcon.visible ? "transparent" : Theme.surfaceHigh
+                            opacity: entry.disabled ? 0.5 : 1
 
                             Rectangle {
                                 visible: !!icon.entry.swatch
@@ -4398,11 +4417,22 @@ PanelWindow {
                                 color: icon.entry.swatch ?? "transparent"
                             }
 
+                            // A command's glyph: a known name, else path data.
+                            Glyph {
+                                id: rowGlyph
+
+                                anchors.centerIn: parent
+                                visible: !icon.entry.swatch && (known || (icon.entry.glyphPath ?? "") !== "")
+                                name: icon.entry.glyphName ?? ""
+                                path: icon.entry.glyphPath ?? ""
+                                color: Theme.text2
+                            }
+
                             Image {
                                 id: appIcon
 
                                 anchors.fill: parent
-                                visible: !!icon.entry.icon && status === Image.Ready
+                                visible: !rowGlyph.visible && !!icon.entry.icon && status === Image.Ready
                                 source: icon.entry.icon ?? ""
                                 sourceSize.width: width
                                 sourceSize.height: height
@@ -4414,7 +4444,7 @@ PanelWindow {
                             // the theme: their first letter.
                             Text {
                                 anchors.centerIn: parent
-                                visible: !icon.entry.swatch && !appIcon.visible
+                                visible: !icon.entry.swatch && !appIcon.visible && !rowGlyph.visible
                                 text: icon.entry.glyph ?? (icon.entry.label ?? "").charAt(0).toUpperCase()
                                 color: Theme.text2
                                 font: icon.entry.glyph ? Theme.body : Theme.label
@@ -4461,7 +4491,7 @@ PanelWindow {
                             elide: Text.ElideRight
                             textFormat: Text.StyledText
                             text: row.asked ? root.highlighted(Ending.label(root.endAskers), []) : root.highlighted(row.modelData.entry.label, row.confirming ? [] : row.modelData.positions)
-                            color: row.confirming ? Theme.background : Theme.foreground
+                            color: row.confirming ? Theme.background : row.modelData.entry.disabled ? Theme.text3 : Theme.foreground
                             font: Theme.body
                         }
 
