@@ -116,6 +116,8 @@ When an app asks through a portal for something it needs your say on (the camera
 - `Tab` denies it, or sets a denied one to ask every time. Notifications have no "ask": the portal never asks about them, so `Tab` only denies. A share without asking can only be revoked: the app's next share brings the picker back. One that is running goes on until it ends; strata keeps it revoked when it does. While an app shares something it started without asking, that share is not listed: it comes back to the list when the share ends.
 - There is no key to allow: let the app ask, and allow it on the card.
 
+An app's palette commands are listed as "Backup · Palette commands": `Tab` denies them, and `Shift+Delete` forgets the answer, so the app asks again.
+
 A change only reaches the app's next request: an app already using the camera keeps it until it asks again. The list updates as apps' answers change while it is open.
 
 ### Apps in the background
@@ -319,6 +321,7 @@ What strata cannot see: a camera opened and closed again within a fraction of a 
 
 - projects, windows, desktop apps and system actions. A closed project's row says what it still holds ("closed · 4 hidden · 2 agents"), and its hidden windows are listed too: choosing one opens the project;
 - apps' desktop actions ("Firefox: New Private Window"), each its own row, a hidden entry's too but not the hidden entry itself; Enter runs it as the app's own row would, in its terminal if the entry says so ([`palette.hideActions`](configuration.md#palette) leaves an app's out);
+- running apps' commands ("Backup: Back up now"), once you allow the app ([External commands](external-commands.md));
 - keep awake: "Keep awake", "Keep awake for 1 hour", or "Stop keeping awake" while it is on (with the apps holding it up, if any);
 - timers and alarms: type `timer 10m tea` or `alarm 7:30` ([below](#timers-and-alarms)), and "Cancel timer: …" for each one running;
 - night light: "Turn night light on" or "Turn night light off", saying when the schedule takes over again ("back on tomorrow at 16:32"), while hyprsunset runs;

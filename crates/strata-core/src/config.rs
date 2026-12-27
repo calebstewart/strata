@@ -628,6 +628,44 @@ impl Config {
         }
         tiles
     }
+
+    /// The apps whose palette commands Nix answers (#524): app id to
+    /// approved (`true`) or denied (`false`).
+    pub fn nix_commands(&self) -> std::collections::BTreeMap<String, bool> {
+        let mut apps = std::collections::BTreeMap::new();
+        for p in self
+            .permissions
+            .iter()
+            .filter(|p| p.table == crate::commands::TABLE)
+        {
+            let allow = match p.values.as_slice() {
+                [v] if v == "yes" => true,
+                [v] if v == "no" => false,
+                _ => {
+                    tracing::warn!(
+                        "permissions: ignoring {}/{} for {:?} ({:?}) set in Nix",
+                        p.table,
+                        p.id,
+                        p.app,
+                        p.values
+                    );
+                    continue;
+                }
+            };
+            if p.id != p.app || !crate::extapp::valid_app_id(&p.app) {
+                tracing::warn!(
+                    "permissions: ignoring {}/{} for {:?} ({:?}) set in Nix",
+                    p.table,
+                    p.id,
+                    p.app,
+                    p.values
+                );
+                continue;
+            }
+            apps.insert(p.app.clone(), allow);
+        }
+        apps
+    }
 }
 
 /// The polkit authentication agent (crate::polkit, #359).
@@ -1133,6 +1171,30 @@ mod tests {
         assert_eq!(
             config.nix_tiles(),
             [("a.b/x", true), ("a.b/y", false), ("c.d/z", true)]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect()
+        );
+    }
+
+    #[test]
+    fn nix_commands_from_permissions() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "permissions": [
+                    {"table": "strata-commands", "id": "a.b", "app": "a.b", "values": ["yes"]},
+                    {"table": "strata-commands", "id": "c.d", "app": "c.d", "values": ["no"]},
+                    {"table": "strata-commands", "id": "e.f/x", "app": "e.f", "values": ["yes"]},
+                    {"table": "strata-commands", "id": "g.h", "app": "g.h", "values": ["ask"]},
+                    {"table": "strata-commands", "id": "bad id", "app": "bad id", "values": ["yes"]},
+                    {"table": "strata-tiles", "id": "i.j/k", "app": "i.j", "values": ["yes"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.nix_commands(),
+            [("a.b", true), ("c.d", false)]
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v))
                 .collect()

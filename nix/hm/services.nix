@@ -22,6 +22,10 @@ let
       table = "strata-tiles";
       id = null; # the key is the id
     };
+    commands = {
+      table = "strata-commands";
+      id = null; # the key is the id, and the app
+    };
     camera = {
       table = "devices";
       id = "camera";

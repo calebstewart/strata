@@ -112,13 +112,13 @@ struct Rig {
     signals: Arc<FakeSignals>,
 }
 
-fn rig_with(grants: FakeGrants, nix: &[&str]) -> Rig {
+fn rig_with(grants: FakeGrants, nix: &[(&str, bool)]) -> Rig {
     let hub = Arc::new(StateHub::new());
     let dialogs = Dialogs::new(hub.clone(), Arc::new(NoPlace));
     let commands = Commands::new(
         hub.clone(),
         dialogs.clone(),
-        nix.iter().map(|s| (*s).to_owned()),
+        nix.iter().map(|(a, b)| ((*a).to_owned(), *b)),
     );
     let grants = Arc::new(grants);
     let signals = Arc::new(FakeSignals::default());
@@ -545,10 +545,29 @@ async fn stored_answers_and_nix() {
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(r.cards().is_empty());
 
-    let r = rig_with(FakeGrants::default(), &[APP]);
+    let r = rig_with(FakeGrants::default(), &[(APP, true)]);
     assert_eq!(r.set(":1.1", APP, &two()).await, Ok(Approval::Approved));
     assert_eq!(*r.grants.lookups.lock().unwrap(), 0);
     assert_eq!(r.part().await["commands"][0]["nix"], true);
+}
+
+#[tokio::test]
+async fn nix_denies_without_asking() {
+    let r = rig_with(FakeGrants::default(), &[(APP, false)]);
+    assert_eq!(r.set(":1.1", APP, &two()).await, Ok(Approval::Denied));
+    assert_eq!(*r.grants.lookups.lock().unwrap(), 0);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
+    assert_eq!(r.part().await["commands"], json!([]));
+    let err = r.commands.invoke(&format!("{APP}/run")).await.unwrap_err();
+    assert_eq!(err.code, codes::INVALID_PARAMS);
+
+    // The store cannot override a Nix "no".
+    r.signals.take();
+    let entry = HashMap::from([(APP.to_owned(), vec!["yes".to_owned()])]);
+    r.commands.store_changed(APP, Some(&entry)).await;
+    assert!(r.signals.take().is_empty());
+    assert_eq!(r.part().await["commands"], json!([]));
 }
 
 #[tokio::test]
@@ -623,7 +642,7 @@ async fn store_changes_take_effect_at_once() {
     assert!(r.grants.answers.lock().unwrap().is_empty());
 
     // Nix is not the store's to change.
-    let r = rig_with(FakeGrants::default(), &[APP]);
+    let r = rig_with(FakeGrants::default(), &[(APP, true)]);
     r.set(":1.1", APP, &two()).await.unwrap();
     r.commands.store_changed(APP, Some(&entry("no"))).await;
     assert!(r.signals.take().is_empty());
@@ -807,7 +826,7 @@ mod bus {
         };
         let hub = Arc::new(StateHub::new());
         let dialogs = Dialogs::new(hub.clone(), Arc::new(NoPlace));
-        let commands = Commands::new(hub.clone(), dialogs, ["org.example.App".to_owned()]);
+        let commands = Commands::new(hub.clone(), dialogs, [("org.example.App".to_owned(), true)]);
         tokio::spawn(commands.clone().run());
         // Every caller is a host process here, in no unit.
         let builder = zbus::connection::Builder::address(address.as_str()).unwrap();

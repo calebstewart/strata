@@ -4,7 +4,7 @@
 
 ## One list, ranked by habit
 
-Results are ranked by how well they match what you typed and by what you pick often and recently, so the project you work in every day comes first after a letter or two. Each row says what kind of thing it is: a project, a window, an app, an agent or an action.
+Results are ranked by how well they match what you typed and by what you pick often and recently, so the project you work in every day comes first after a letter or two. Each row says what kind of thing it is: a project, a window, an app, an agent, an action or an app's command.
 
 Typing an absolute path (`/…` or `~/…`) offers to open it as a [project](projects.md).
 
@@ -21,6 +21,10 @@ Focus mode, Wi-Fi, Bluetooth and muting the output or the mic are in the palette
 ## Apps' own actions
 
 The actions an app's desktop entry declares are rows of their own, named for the app and the action: "Firefox: New Private Window", "NixOS Updates: Check for updates". They work while the app isn't running. A hidden entry's actions are listed too, without the entry itself, so a background service can put a command in the palette. To leave an app's actions out, list it in [`programs.strata.palette.hideActions`](../../docs/configuration.md#palette).
+
+## Commands from running apps
+
+A running app, or a script through `strata command`, can add rows of its own, such as "Backup: Back up now", once you allow it on a card. They go when the app quits. The apps you allowed are listed in "Permissions…", where you can deny or forget them. See [External commands](../../docs/external-commands.md).
 
 ## Join a Wi-Fi network
 

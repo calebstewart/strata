@@ -13,7 +13,9 @@
 // `<app-id>/<tile-id>`, with the `label` it had when it was answered; one
 // set in Nix (#521: `programs.strata.permissions`, or `overlay.tiles`) is
 // `nix`: `yes` or `no`, fixed, and for a portal's table in the store as
-// strata-core wrote it.
+// strata-core wrote it. An app's palette commands (#523) are an id of their
+// own in `strata-commands`, the app id, with the app's name as `label`; one
+// set in Nix (#524) is `nix`.
 
 // What a table/id is, as people say it.
 const names = {
@@ -50,7 +52,13 @@ function tile(g) {
     return g.table === "strata-tiles";
 }
 
+function command(g) {
+    return g.table === "strata-commands";
+}
+
 function what(g) {
+    if (command(g))
+        return "Palette commands";
     if (tile(g))
         return "Overlay tile “" + (g.label || String(g.id).split("/").pop()) + "”";
     if (token(g)) {
@@ -134,7 +142,7 @@ function key(g) {
 function appName(g, appNames) {
     if (g.app === "")
         return token(g) ? "Unsandboxed app" : "Unsandboxed apps";
-    return (appNames && appNames[g.app]) || g.app;
+    return (appNames && appNames[g.app]) || (command(g) && g.label) || g.app;
 }
 
 // Whether the grant is every unsandboxed app's.
@@ -156,7 +164,7 @@ function entries(grants, appNames, icons) {
             glyph: g.app === "" ? "◇" : undefined,
             icon: g.app === "" ? "" : (icons && icons[g.app]) || "",
             label: app + " · " + what(g),
-            extra: [g.app, state(g), d, token(g) ? g.table + " restore token" : "", tile(g) ? "overlay tile" : "", "permission access portal"].filter(s => s).join(" "),
+            extra: [g.app, state(g), d, token(g) ? g.table + " restore token" : "", tile(g) ? "overlay tile" : "", command(g) ? "palette commands" : "", "permission access portal"].filter(s => s).join(" "),
             hint: d,
             selectedHint: everyHostApp(g) ? [d, "every app not in a sandbox"].filter(s => s).join(" · ") : "",
             grant: g,
@@ -176,7 +184,7 @@ function footer(g) {
         const n = next(g);
         if (n)
             keys.push("Tab " + (n === "no" ? "deny" : "ask every time"));
-        keys.push((tile(g) ? "Shift+Del forget" : "Shift+Del revoke") + (everyHostApp(g) ? " for every unsandboxed app" : ""));
+        keys.push((tile(g) || command(g) ? "Shift+Del forget" : "Shift+Del revoke") + (everyHostApp(g) ? " for every unsandboxed app" : ""));
     }
     keys.push("Esc back");
     return keys.join("  -  ");
@@ -191,6 +199,8 @@ function note(g, change, appNames) {
     // A tile leaves the overlay at once.
     if (tile(g))
         return change === "remove" ? "Forgotten. The tile asks again when its app next offers it." : "Denied. The tile leaves the overlay.";
+    if (command(g))
+        return change === "remove" ? "Forgotten. " + appName(g, appNames) + " asks again the next time it adds commands." : "Denied. " + appName(g, appNames) + "’s commands leave the palette.";
     const who = g.app === "" ? "An unsandboxed app" : appName(g, appNames);
     const done = change === "remove" ? "Revoked" : change === "no" ? "Denied" : "Set to ask";
     return done + ". " + who + " keeps what it already has open until it asks again.";

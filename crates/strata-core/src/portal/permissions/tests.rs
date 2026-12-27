@@ -982,6 +982,7 @@ fn reconcile_writes_differences_and_deletes_only_unchanged_drops() {
             cam("differs", &["no"]),
             cam("matches", &["no"]),
             grant(crate::tiles::TABLE, "a.b/c", "a.b", &["yes"]),
+            grant(crate::commands::TABLE, "a.b", "a.b", &["yes"]),
         ],
         &[
             cam("same", &["no"]),
@@ -989,6 +990,7 @@ fn reconcile_writes_differences_and_deletes_only_unchanged_drops() {
             cam("absent", &["no"]),
             cam("matches", &["no"]),
             grant(crate::tiles::TABLE, "x.y/z", "x.y", &["yes"]),
+            grant(crate::commands::TABLE, "x.y", "x.y", &["yes"]),
         ],
         &[
             held("differs", &["yes"]),
@@ -996,6 +998,7 @@ fn reconcile_writes_differences_and_deletes_only_unchanged_drops() {
             held("same", &["no"]),
             held("changed", &["yes"]),
             stored(crate::tiles::TABLE, "x.y/z", "x.y", &["yes"]),
+            stored(crate::commands::TABLE, "x.y", "x.y", &["yes"]),
         ],
     );
     assert_eq!(
@@ -1035,6 +1038,9 @@ fn nix_grants_validate_and_merge() {
             p("devices", "camera", "com.example.App", &["no"]),
             // Tiles come from the map alone.
             p(crate::tiles::TABLE, "c.d/e", "c.d", &["yes"]),
+            // Commands: the id is the app.
+            p(crate::commands::TABLE, "c.d", "c.d", &["yes"]),
+            p(crate::commands::TABLE, "c.d/x", "c.d", &["no"]),
         ],
         &tiles,
     );
@@ -1044,6 +1050,63 @@ fn nix_grants_validate_and_merge() {
             grant(crate::tiles::TABLE, "a.b/off", "a.b", &["no"]),
             grant(crate::tiles::TABLE, "a.b/on", "a.b", &["yes"]),
             grant("devices", "camera", "com.example.App", &["no"]),
+            grant(crate::commands::TABLE, "c.d", "c.d", &["yes"]),
         ]
+    );
+}
+
+#[tokio::test]
+async fn nix_command_grants_are_held_in_memory() {
+    let app = "org.example.Backup";
+    let Some(f) = fixture().await else { return };
+    f.permissions
+        .set_nix(vec![grant(crate::commands::TABLE, app, app, &["no"])], None);
+    f.permissions.sync_nix().await;
+    assert!(!f
+        .tables
+        .lock()
+        .unwrap()
+        .get(crate::commands::TABLE)
+        .is_some_and(|t| t.contains_key(app)));
+    let list = f.permissions.list().await.unwrap();
+    let ours: Vec<&serde_json::Value> = list["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["table"] == crate::commands::TABLE && g["id"] == app)
+        .collect();
+    assert_eq!(
+        ours,
+        [&json!({ "table": "strata-commands", "id": app, "app": app,
+                  "values": ["no"], "settable": false, "ask": false, "nix": true })]
+    );
+    let p = &f.permissions;
+    assert_eq!(
+        p.set(crate::commands::TABLE, app, app, "no")
+            .await
+            .unwrap_err()
+            .code,
+        codes::INVALID_PARAMS
+    );
+    assert_eq!(
+        p.remove(crate::commands::TABLE, app, app)
+            .await
+            .unwrap_err()
+            .code,
+        codes::INVALID_PARAMS
+    );
+}
+
+#[test]
+fn labels_are_clipped_by_table() {
+    let s = "n".repeat(40);
+    let mut d = Dict::new(&Signature::Str, &Signature::Variant);
+    d.add("label".to_owned(), Variant::from(s.as_str()))
+        .unwrap();
+    let v = Variant::from(d);
+    assert_eq!(label(crate::commands::TABLE, &v), Some(s.clone()));
+    assert_eq!(
+        label(crate::tiles::TABLE, &v),
+        Some(crate::extapp::clip(&s, crate::tiles::LABEL_MAX))
     );
 }

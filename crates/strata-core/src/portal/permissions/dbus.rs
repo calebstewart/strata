@@ -74,7 +74,7 @@ impl Store {
                     continue;
                 };
                 let detail = detail(&data);
-                let label = label(&data);
+                let label = label(table.name, &data);
                 for (app, values) in apps {
                     out.push(Grant {
                         table: table.name,

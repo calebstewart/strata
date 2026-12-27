@@ -16,6 +16,7 @@
 //! held in memory and never written to the store, and cannot be changed
 //! here. **External commands** (#523) are the same in
 //! [`crate::commands::TABLE`]: one id per app, the app's name as the label.
+//! One answered in Nix (#524) is held in memory too.
 //!
 //! **Set in Nix** (#521). `programs.strata.permissions` gives explicit
 //! answers, `["yes"]` or `["no"]`, for the tables in [`NIX_TABLES`]. A
@@ -122,8 +123,9 @@ pub const TABLES: [Table; 15] = [
 ];
 
 /// The tables `programs.strata.permissions` sets. Not `location`, `inhibit`,
-/// `usb` or the restore tokens, whose values are not yes or no.
-pub const NIX_TABLES: [&str; 8] = [
+/// `usb` or the restore tokens, whose values are not yes or no. The tiles
+/// and commands ones are held in memory ([`NixGrant::portal`]).
+pub const NIX_TABLES: [&str; 9] = [
     "devices",
     "screenshot",
     "background",
@@ -132,6 +134,7 @@ pub const NIX_TABLES: [&str; 8] = [
     "gamemode",
     "realtime",
     crate::tiles::TABLE,
+    crate::commands::TABLE,
 ];
 
 pub fn known(name: &str) -> Option<Table> {
@@ -210,15 +213,22 @@ pub fn detail(data: &Variant<'_>) -> Option<Detail> {
     Some(Detail { kind, name })
 }
 
-/// An external tile's label: its data is `a{sv}` with `label`.
-pub fn label(data: &Variant<'_>) -> Option<String> {
+/// An external tile's or app's label: its data is `a{sv}` with `label`. A
+/// tile's is clipped to [`crate::tiles::LABEL_MAX`], an app's commands' (the
+/// app's name) to [`crate::commands::APP_NAME_MAX`].
+pub fn label(table: &str, data: &Variant<'_>) -> Option<String> {
+    let max = if table == crate::commands::TABLE {
+        crate::commands::APP_NAME_MAX
+    } else {
+        crate::tiles::LABEL_MAX
+    };
     let Variant::Dict(d) = unwrapped(data) else {
         return None;
     };
     d.iter()
         .find_map(|(k, v)| match (unwrapped(k), unwrapped(v)) {
             (Variant::Str(k), Variant::Str(v)) if k.as_str() == "label" && !v.is_empty() => {
-                Some(crate::extapp::clip(v.as_str(), crate::tiles::LABEL_MAX))
+                Some(crate::extapp::clip(v.as_str(), max))
             }
             _ => None,
         })
@@ -272,7 +282,7 @@ impl NixGrant {
     }
 
     fn portal(&self) -> bool {
-        self.table != crate::tiles::TABLE
+        self.table != crate::tiles::TABLE && self.table != crate::commands::TABLE
     }
 }
 
@@ -308,6 +318,7 @@ pub fn nix_grants(
         if !NIX_TABLES.contains(&p.table.as_str())
             || !crate::extapp::valid_app_id(&p.app)
             || !yes_or_no(&p.values)
+            || (p.table == crate::commands::TABLE && p.id != p.app)
         {
             tracing::warn!(
                 "permissions: ignoring {}/{} for {:?} ({:?}) set in Nix",
@@ -339,7 +350,8 @@ pub struct Reconcile {
 /// what strata wrote before, `stored` the store's grants now. A portal
 /// grant whose stored value is missing or different is written; a ledger
 /// entry no longer in `nix` is deleted only when the store still holds the
-/// value strata wrote. `strata-tiles` entries are never written or deleted.
+/// value strata wrote. `strata-tiles` and `strata-commands` entries are never written or
+/// deleted.
 pub fn reconcile(nix: &[NixGrant], ledger: &[NixGrant], stored: &[Grant]) -> Reconcile {
     let held = |table: &str, id: &str, app: &str| {
         stored

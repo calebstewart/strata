@@ -1,6 +1,6 @@
 # External commands
 
-An app or a user service can add commands to strata's palette over D-Bus (#523). The app sends the commands it offers, and hears back which one the user picked. Commands only count once the user allows the app, on a card strata shows. The palette's rows for them are #524, so a pick has no source in the palette yet; this page is the contract the app writes against.
+An app or a user service can add commands to strata's palette over D-Bus (#523). The app sends the commands it offers, and hears back which one the user picked. Commands only count once the user allows the app, on a card strata shows. The palette lists an approved app's commands (#524); this page is the contract the app writes against.
 
 ## The service
 
@@ -46,7 +46,9 @@ The first time an app sets commands, `SetCommands` returns `pending` and strata 
 
 A pending app's commands never show. There is one card for an app: a later `SetCommands` updates the labels on it, and it goes when the app leaves. A card that no shell showed is no answer, and the app asks again at its next `SetCommands`. A store that doesn't answer leaves the app pending and shows no card.
 
-In the palette's Permissions mode, Tab denies an allowed app, and its commands leave at once (`Approval("denied")`). Shift+Delete forgets the answer, so the app asks again (`Approval("pending")`, and the card). `flatpak permission-reset <app-id>` forgets it too.
+In the palette's Permissions mode, Tab denies an allowed app, and its commands leave at once (`Approval("denied")`). Shift+Delete forgets the answer, so the app asks again (`Approval("pending")`, and the card). `flatpak permission-reset <app-id>` forgets it too. The row reads "<App> · Palette commands".
+
+**Set in Nix** (#524). `programs.strata.permissions.commands."<app-id>" = true;` approves the app with no card (`SetCommands` returns `approved`), and `false` denies it (`denied`). The answer is held in memory and never written to the permission store. Permissions mode lists it as "set in Nix", and Tab and Shift+Delete do nothing to it. See [App permissions](configuration.md#app-permissions).
 
 ## The commands
 
@@ -67,6 +69,16 @@ In the palette's Permissions mode, Tab denies an allowed app, and its commands l
 Text is plain: control characters are dropped, line breaks become spaces, and longer text is cut with "…". Unknown keys are ignored. A known key with the wrong type fails the call, and nothing in it is applied. `[]` removes all of the app's commands.
 
 An app has at most 16 commands, and there are 64 in all for apps that have an answer. Commands waiting for an answer are not counted, so the total is applied when the answer comes: an app allowed when the others already hold the room keeps only the commands that fit, maybe none, and its next `SetCommands` that is too big fails with `TooMany`. Separately, at most 8 apps can wait for an answer. A call's commands are at most 16 KiB. strata publishes at most ten changes a second.
+
+## In the palette
+
+An approved app's commands are rows of the palette's search, ranked with every other row.
+
+- A row reads "<App>: <label>", with "…" after it when the command `opens` a view. The `hint` sits at the row's end, and the `keywords` are searched.
+- The icon is the `glyph`, else the `glyph-path`, else the `icon`, else the app's desktop-entry icon, else the first letter.
+- Rows are ranked by the match and by how often and how recently they are picked. The ranking is kept by `<app-id>/<id>`, so a command ranks where it was when the app comes back.
+- Enter sends `Invoked` and closes the palette, `opens` commands too until app views.
+- A disabled command is dimmed, and Enter on it says "Not available now".
 
 ## Invoked
 
