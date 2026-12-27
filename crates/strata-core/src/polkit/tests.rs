@@ -361,6 +361,30 @@ fn a_message_without_the_command_line_is_unchanged() {
     );
 }
 
+#[test]
+fn a_short_command_inside_a_word_or_path_stays() {
+    // stewos.elevate running `id` in /home/david.
+    assert_eq!(
+        message_without("Run as root: id in /home/david", "id"),
+        "Run as root: the command below in /home/david"
+    );
+    assert_eq!(
+        message_without("Run ./id or idle", "id"),
+        "Run ./id or idle"
+    );
+    assert_eq!(message_without("Run id.sh", "id"), "Run id.sh");
+    assert_eq!(
+        message_without("Run `id`.", "id"),
+        "Run `the command below`."
+    );
+    assert_eq!(message_without("id", "id"), "the command below");
+    // The longer command that starts with this one is not this one.
+    assert_eq!(
+        message_without("Run /bin/ls-all", "/bin/ls"),
+        "Run /bin/ls-all"
+    );
+}
+
 #[tokio::test]
 async fn an_app_request_names_its_subject_and_keeps_other_details() {
     let (hub, agent) = agent(Fake::new(Script::Password), 3);

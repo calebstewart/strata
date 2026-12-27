@@ -472,9 +472,9 @@ PanelWindow {
                     x: Theme.spaceS
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - 2 * x - (toggle.visible ? toggle.implicitWidth + Theme.spaceS : 0)
+                    // All of it, however long: the message may only point
+                    // here, and the end of a command can change what it does.
                     wrapMode: Text.WrapAnywhere
-                    maximumLineCount: 4
-                    elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: root.request?.commandLine ?? ""
                     color: Theme.foreground

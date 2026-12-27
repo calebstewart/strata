@@ -267,6 +267,17 @@ Item {
             verify(shownText(card).some(t => t.includes(command)));
         }
 
+        function test_a_long_command_shows_in_full() {
+            const long = "/run/current-system/sw/bin/nixos-rebuild switch" + " --option substituters https://cache.example.org".repeat(12) + " --flake /home/caleb/git/stewos";
+            set([request(26, { message: "Run as root: the command below in /home/caleb/git/stewos", commandLine: long })]);
+            const text = findChild(card, "commandText");
+            verify(text.visible);
+            verify(text.lineCount > 4);
+            verify(!text.truncated);
+            // The box holds every line.
+            verify(findChild(card, "commandLine").height >= text.implicitHeight);
+        }
+
         function test_the_share_ending_leaves_the_toggle() {
             set([request(17)], { capture: { uses: [{ kind: "screen" }] } });
             keyClick(Qt.Key_Backtab);
