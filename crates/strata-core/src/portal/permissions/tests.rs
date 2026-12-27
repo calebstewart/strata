@@ -814,6 +814,47 @@ async fn a_changed_nix_grant_is_written_back() {
 }
 
 #[tokio::test]
+async fn a_written_back_grant_is_recorded_so_dropping_it_deletes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nix-permissions.json");
+    // The store already holds what Nix says, so start-up records nothing.
+    let same = grant("devices", "camera", "org.mozilla.firefox", &["yes"]);
+    let Some(f) = fixture_with(vec![same.clone()], Some(path.clone())).await else {
+        return;
+    };
+    assert!(ledger_becomes(&path, &[]).await);
+    // Someone changes it; strata writes Nix's answer back and records it.
+    let apps = {
+        let mut tables = f.tables.lock().unwrap();
+        let camera = tables
+            .get_mut("devices")
+            .unwrap()
+            .get_mut("camera")
+            .unwrap();
+        camera.insert("org.mozilla.firefox".into(), vec!["no".into()]);
+        camera.clone()
+    };
+    let iface = f
+        .server
+        .object_server()
+        .interface::<_, Fake>(PATH)
+        .await
+        .unwrap();
+    Fake::changed(
+        iface.signal_emitter(),
+        "devices",
+        "camera",
+        false,
+        nothing(),
+        apps,
+    )
+    .await
+    .unwrap();
+    assert!(ledger_becomes(&path, &[same]).await);
+    assert!(becomes(&f, "devices", "camera", "org.mozilla.firefox", &["yes"]).await);
+}
+
+#[tokio::test]
 async fn an_entry_dropped_from_nix_is_deleted_if_unchanged() {
     let entry = grant("devices", "camera", "com.example.App", &["no"]);
     for (stored_value, deleted) in [("no", true), ("yes", false)] {
@@ -944,8 +985,10 @@ fn nix_grants_validate_and_merge() {
             p("documents", "d", "com.example.App", &["yes"]),
             p("devices", "camera", "", &["no"]),
             p("devices", "camera", "a b", &["no"]),
-            p("devices", "camera", "com.example.App", &["ask"]),
-            p("devices", "camera", "com.example.App", &["yes", "no"]),
+            // Bad values, each under a key no later entry reuses.
+            p("devices", "camera", "bad.Ask", &["ask"]),
+            p("devices", "camera", "bad.Both", &["yes", "no"]),
+            p("devices", "camera", "bad.None", &[]),
             p("devices", "camera", "com.example.App", &["yes"]),
             p("devices", "camera", "com.example.App", &["no"]),
             // Tiles come from the map alone.
