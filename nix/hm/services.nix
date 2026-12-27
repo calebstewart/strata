@@ -14,11 +14,11 @@ let
     cfg.hyprland.enable && (config.wayland.windowManager.hyprland.configType or "hyprlang") == "lua";
   theme = import ../theme.nix { inherit lib; };
 
-  # The shell config with this home's palette, scale and fonts baked into
+  # The shell config with this home's colours, scale and fonts baked into
   # Theme.qml.
   shellConfig = "${
     cfg.shellPackage.override {
-      themePalette = cfg.palette;
+      themePalette = cfg.colors;
       uiScale = cfg.ui.scale;
       uiFonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
       uiReducedMotion = cfg.ui.reducedMotion;
@@ -324,8 +324,15 @@ in
           message = "programs.strata only runs on Linux.";
         }
         {
-          assertion = theme.missingSlots cfg.palette == [ ];
-          message = "programs.strata.palette is missing ${lib.concatStringsSep ", " (theme.missingSlots cfg.palette)}.";
+          # The colours moved (#520); options.nix keeps the old slots, hidden.
+          assertion = lib.all (slot: cfg.palette.${slot} == null) theme.slots;
+          message = "programs.strata.palette.${
+            lib.concatStringsSep ", " (lib.filter (slot: cfg.palette.${slot} != null) theme.slots)
+          }: the colours moved to programs.strata.colors.";
+        }
+        {
+          assertion = theme.missingSlots cfg.colors == [ ];
+          message = "programs.strata.colors is missing ${lib.concatStringsSep ", " (theme.missingSlots cfg.colors)}.";
         }
         {
           assertion = lib.allUnique cfg.overlay.tiles;
@@ -394,7 +401,7 @@ in
       };
 
       xdg.configFile."strata/theme.json".text = theme.mkThemeJson {
-        inherit (cfg) palette;
+        palette = cfg.colors;
         inherit (cfg.ui) scale reducedMotion;
         fonts = lib.mapAttrs (_: font: font.family) cfg.fonts;
       };

@@ -140,7 +140,7 @@ in
       description = ''
         The Quickshell configuration. It must accept `themePalette`, `uiScale`
         and `uiFonts`
-        through `.override`, which is how {option}`palette`, {option}`fonts` and
+        through `.override`, which is how {option}`colors`, {option}`fonts` and
         {option}`ui.scale` reach it.
       '';
     };
@@ -162,17 +162,18 @@ in
       '';
     };
 
-    palette = lib.mkOption {
-      type = lib.types.attrsOf (lib.types.strMatching "[0-9a-fA-F]{6}");
-      default = theme.defaultPalette;
-      defaultText = lib.literalMD "Catppuccin Mocha";
-      example = lib.literalExpression "config.colorScheme.palette";
-      description = ''
-        base16 palette (`base00` to `base0F`, six hex digits, no `#`) that
-        every strata colour is derived from. A nix-colors
-        `config.colorScheme.palette` can be passed as-is.
-      '';
-    };
+    # The colours' old name (#520): they are {option}`colors` now. The slots
+    # stay, hidden, so that a config still setting them fails with a pointer
+    # (services.nix), and `palette` is free for the command palette's own
+    # options.
+    palette = lib.genAttrs theme.slots (
+      _:
+      lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        visible = false;
+      }
+    );
 
     layout = {
       enable = lib.mkOption {
@@ -640,6 +641,19 @@ in
         the key from showing the shade; 300 is long enough for most.
         `overlay.key = "ALT"` with `overlay.holdDelay = 300` is the
         behaviour before these options.
+      '';
+    };
+
+    colors = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.strMatching "[0-9a-fA-F]{6}");
+      default = theme.defaultPalette;
+      defaultText = lib.literalMD "Catppuccin Mocha";
+      example = lib.literalExpression "config.colorScheme.palette";
+      description = ''
+        base16 palette (`base00` to `base0F`, six hex digits, no `#`) that
+        every strata colour is derived from. A nix-colors
+        `config.colorScheme.palette` can be passed as-is. Before #520 this
+        was {option}`palette`.
       '';
     };
 

@@ -272,7 +272,7 @@ let
       modules = [
         {
           # Catppuccin Latte's two ends: text darker than the background.
-          programs.strata.palette = (import ../theme.nix { inherit (pkgs) lib; }).defaultPalette // {
+          programs.strata.colors = (import ../theme.nix { inherit (pkgs) lib; }).defaultPalette // {
             base00 = "eff1f5";
             base05 = "4c4f69";
           };
@@ -408,6 +408,50 @@ let
   # home-manager throws on a failed assertion, which tryEval catches (the
   # message, "Set programs.strata.location instead…", is not reachable).
   oldLocationRefused = !(builtins.tryEval oldLocationHm.activationPackage.drvPath).success;
+  # The colours' old name (#520) fails evaluation...
+  oldPalette = {
+    programs.strata.palette.base0D = "1e66f5";
+  };
+  oldPaletteRefused = !(evaluatesWith oldPalette);
+  # ...with a pointer to programs.strata.colors. home-manager throws on a
+  # failed assertion and tryEval cannot see the message, so a second
+  # declaration of `assertions` adds only an apply: it marks every assertion
+  # passed for home-manager's check and keeps the result in `failed`.
+  failedMessages =
+    module:
+    map (a: a.message) (
+      pkgs.lib.filter (a: a.failed) (
+        (hm.extendModules {
+          modules = [
+            module
+            {
+              options.assertions = pkgs.lib.mkOption {
+                apply = map (
+                  a:
+                  a
+                  // {
+                    assertion = true;
+                    failed = !a.assertion;
+                  }
+                );
+              };
+            }
+          ];
+        }).config.assertions
+      )
+    );
+  oldPaletteMessages = failedMessages oldPalette;
+  oldPalettePoints =
+    oldPaletteRefused
+    && pkgs.lib.any (pkgs.lib.hasInfix "the colours moved to programs.strata.colors") oldPaletteMessages
+    && pkgs.lib.any (pkgs.lib.hasInfix "programs.strata.palette.base0D") oldPaletteMessages
+    # The whole old palette gives one message, not sixteen.
+    &&
+      builtins.length (failedMessages {
+        programs.strata.palette = (import ../theme.nix { inherit (pkgs) lib; }).defaultPalette;
+      }) == 1
+    # The default home has no failed assertion at all, so the probe sees them.
+    && failedMessages { } == [ ];
   # The weather widget turned on, with a location and units (#406); and on
   # without a location, which warns.
   weatherFiles =
@@ -533,7 +577,7 @@ let
     (hm.extendModules {
       modules = [
         {
-          programs.strata.palette = {
+          programs.strata.colors = {
             base00 = "eff1f5";
             base01 = "e6e9ef";
             base02 = "ccd0da";
@@ -1656,6 +1700,12 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       ""
     else
       ''echo "a bad custom space, or one sharing an app or class, evaluates"; exit 1''
+  }
+  ${
+    if oldPalettePoints then
+      ""
+    else
+      ''echo "programs.strata.palette.base0D does not fail with a pointer to programs.strata.colors"; exit 1''
   }
   ${if disabledSpaceShares then "" else ''echo "a disabled space may not share a class"; exit 1''}
   # Mod+Return's terminal gets a scope named for the terminal, as strata-core's do.

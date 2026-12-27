@@ -16,7 +16,7 @@ in
 {
   config = lib.mkIf cfg.enable {
     programs.alacritty.settings = {
-      colors = lib.mapAttrsRecursive (_: lib.mkDefault) (theme.mkAlacritty cfg.palette);
+      colors = lib.mapAttrsRecursive (_: lib.mkDefault) (theme.mkAlacritty cfg.colors);
       font.normal.family = lib.mkDefault cfg.fonts.mono.family;
     };
   };

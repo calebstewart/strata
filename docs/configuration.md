@@ -5,7 +5,7 @@ Every option lives under `programs.strata` in home-manager, but for the [session
 ```nix
 programs.strata = {
   enable = true;
-  palette = config.colorScheme.palette;  # any base16 palette
+  colors = config.colorScheme.palette;  # any base16 palette
   modifier = "SUPER";
   layout.sideVisible = 1;  # a small screen: one side window at a time
   ui.scale = 1.25;
@@ -39,9 +39,11 @@ programs.strata = {
 
 | Option | Default | |
 |---|---|---|
-| `palette` | Catppuccin Mocha | base16 palette (`base00`–`base0F`, hex without `#`). Every colour comes from it: the shell, lock screen, Hyprland borders, Alacritty, and GTK and Qt apps ([Other apps' theme](#other-apps-theme)) |
+| `colors` | Catppuccin Mocha | base16 palette (`base00`–`base0F`, hex without `#`). Every colour comes from it: the shell, lock screen, Hyprland borders, Alacritty, and GTK and Qt apps ([Other apps' theme](#other-apps-theme)) |
 | `fonts.sans.family` / `.package` | `"Inter"` / `pkgs.inter` | UI font. A `package` of `null` installs nothing |
 | `fonts.mono.family` / `.package` | `"JetBrains Mono"` / `pkgs.jetbrains-mono` | Monospace font |
+
+`palette` was this option's name before: a config that still sets `palette.base00` to `base0F` fails evaluation with a pointer to `colors`.
 
 Apps follow the palette through the Settings portal ([Portals](design.md#portals)): light or dark (light when `base00` is brighter than `base05`) and the accent (`base0D`). A home-manager switch tells open apps, without restarting them.
 
@@ -320,7 +322,7 @@ It then runs swaybg as `strata-wallpaper.service`, with the image on every monit
 |---|---|---|
 | `wallpaper.image` | `null` | The image, as a path. `null`: no wallpaper from strata. A Nix path (`./wall.png`) is copied to the store; a string (`"/home/me/wall.png"`) is read where it is, at login |
 | `wallpaper.mode` | `"fill"` | `fill` (cover the screen, cropping), `fit` (the whole image, with bars), `center` (unscaled), `tile` or `stretch` |
-| `wallpaper.color` | the palette's `base00` | The colour behind the image, hex without `#`: the bars of `fit` and `center`, and the whole screen when the image cannot be read |
+| `wallpaper.color` | `colors.base00` | The colour behind the image, hex without `#`: the bars of `fit` and `center`, and the whole screen when the image cannot be read |
 | `wallpaper.package` | `pkgs.swaybg` | The swaybg to run |
 
 ### Weather

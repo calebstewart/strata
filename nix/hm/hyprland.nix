@@ -23,7 +23,7 @@ let
   hyprlangUnsupported =
     !isLua && hyprland.package != null && lib.versionAtLeast (lib.getVersion hyprland.package) "0.57";
 
-  colours = theme.roles cfg.palette;
+  colours = theme.roles cfg.colors;
 
   # strata's own layout (#442), a Lua one (./layout.lua) registered as
   # `lua:strata`. Off, `general.layout` is the Hyprland config's own.
