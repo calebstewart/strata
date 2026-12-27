@@ -479,7 +479,7 @@ programs.strata.notifications = {
 | `notifications.sound.volume` | `0.4` | The starting level of strata's sounds, 0 to 1, under the system volume. The overlay's Sounds slider and `Shift`+volume keys change it while running, and strata keeps that instead from then on. The default suits Ocean, which is much louder than the freedesktop theme: raise it if you put a quieter theme first |
 | `notifications.sound.disableKdeSounds` | `sound.enable` | Turns off KDE apps' own notification sounds (`[Sounds] Enable=false` in `~/.config/kdeglobals`), so strata plays them once, as for any app. Off: KDE apps play their own, and you add the ones that do to `selfSounding`. Turning it off takes back only a value strata set |
 | `notifications.sound.selfSounding` | Discord (and Vesktop, Equibop, Legcord), Slack, Signal, Telegram, Element, Teams for Linux | Apps that play their own sounds: strata stays quiet for them unless one asks it for a sound. Named as for `mute`. Setting it replaces the list |
-| `notifications.sound.duckMedia.enable` | `false` | Lower music and video while a strata notification sound plays, and bring them back after. See [media ducking](#media-ducking) |
+| `notifications.sound.duckMedia.enable` | `sound.enable` | Lower music and video while a strata notification sound plays, and bring them back after. See [media ducking](#media-ducking) |
 | `notifications.sound.duckMedia.level` | `0.3` | The level ducked media plays at, 0 to 1 |
 | `notifications.sound.duckMedia.roles` | `[ "Music" "Movie" "Game" ]` | The stream roles (`media.role`) that duck. Calls (`Communication`) never do |
 | `notifications.sound.duckMedia.untaggedRole` | `"Music"` | The role given to PulseAudio apps' streams that set none (Chrome, Firefox, Electron apps), so they duck too. `null` leaves them alone |
@@ -533,7 +533,7 @@ The name is the theme's directory under `share/sounds`, in its case. A theme you
 
 #### Media ducking
 
-With `duckMedia.enable`, music and video drop to `level` while a strata notification sound plays and come back when it ends. WirePlumber does the ducking with its role-based linking policy. strata only sets it up and never changes another app's volume itself, so a crash cannot leave your music quiet. The setup has two parts:
+With `duckMedia.enable` (on whenever strata's sounds are), music and video drop to `level` while a strata notification sound plays and come back when it ends. WirePlumber does the ducking with its role-based linking policy. strata only sets it up and never changes another app's volume itself, so a crash cannot leave your music quiet. The setup has two parts:
 
 - `strata-media-roles.service`, a small PipeWire client under `strata.target`, adds two sinks: "strata: media" for streams of `roles`, and "strata: notification sounds" for strata's sounds (`media.role = Notification`). Their output follows your default sink, so headphones and HDMI work as before.
 - `~/.config/wireplumber/wireplumber.conf.d/50-strata-media-roles.conf` holds the level. WirePlumber reads it only when it starts, so a switch that changes it restarts WirePlumber, and every stream pauses for a moment, once.

@@ -266,15 +266,20 @@ let
     (hm.extendModules {
       modules = [ { programs.strata.notifications.sound.disableKdeSounds = false; } ];
     }).config.home.activation.strataKdeSounds.data;
-  # Media ducking (#536): off by default; on, the role sinks' unit and
-  # WirePlumber's level, which restarts it on a change, and pipewire-pulse's
-  # untaggedRole rule. Without untaggedRole, no rule. It needs strata's
-  # sounds.
-  duckHm =
+  # Media ducking (#536): on by default, with strata's sounds: the role
+  # sinks' unit and WirePlumber's level, which restarts it on a change, and
+  # pipewire-pulse's untaggedRole rule. Without untaggedRole, no rule. Off
+  # with the sounds off, or by hand; turned on by hand, it needs the sounds.
+  duckHm = hm.config;
+  duckFiles = files;
+  duckOptOut =
     (hm.extendModules {
-      modules = [ { programs.strata.notifications.sound.duckMedia.enable = true; } ];
-    }).config;
-  duckFiles = duckHm.home-files;
+      modules = [ { programs.strata.notifications.sound.duckMedia.enable = false; } ];
+    }).config.home-files;
+  duckSoundOff =
+    (hm.extendModules {
+      modules = [ { programs.strata.notifications.sound.enable = false; } ];
+    }).config.home-files;
   duckUntaggedOff =
     (hm.extendModules {
       modules = [
@@ -1333,9 +1338,12 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
       || { echo "dconf's sound theme-name is not the generated theme"; exit 1; }
   ''}
   # Media ducking (#536).
-  test ! -e ${files}/.config/systemd/user/strata-media-roles.service \
-    && test ! -e ${files}/.config/${duckWpFragment} \
-    || { echo "media ducking is on by default"; exit 1; }
+  for home in ${duckOptOut} ${duckSoundOff}; do
+    test ! -e "$home/.config/systemd/user/strata-media-roles.service" \
+      && test ! -e "$home/.config/${duckWpFragment}" \
+      && test ! -e "$home/.config/${duckPulseFragment}" \
+      || { echo "media ducking is on with duckMedia.enable or sound.enable off ($home)"; exit 1; }
+  done
   duckUnit=${duckFiles}/.config/systemd/user/strata-media-roles.service
   grep -qx 'PartOf=strata.target' "$duckUnit" \
     && grep -qx 'BindsTo=pipewire.service' "$duckUnit" \

@@ -336,7 +336,8 @@ in
       duckMedia = {
         enable = lib.mkOption {
           type = lib.types.bool;
-          default = false;
+          default = sound.enable;
+          defaultText = lib.literalExpression "config.programs.strata.notifications.sound.enable";
           description = ''
             Lower media audio while a strata notification sound plays, and
             bring it back after. WirePlumber does it, with its role-based
