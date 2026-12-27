@@ -220,6 +220,10 @@ PanelWindow {
     // What the list shows: [{ entry, positions }], best first.
     property var results: []
     property int current: 0
+    // Where the pointer last was over the results: hover selects a row
+    // only when it moves (PointerGate.qml). Reset on open, so wherever the
+    // pointer sits when the palette appears picks nothing.
+    readonly property PointerGate pointer: PointerGate {}
     // Index in `results` of an entry waiting for its second Enter.
     property int confirming: -1
     // Before Log out, Reboot or Power off, apps are asked through the portal
@@ -658,6 +662,7 @@ PanelWindow {
         renameBusy = false;
         focusSeen = false;
         activateWhenRanked = false;
+        pointer.reset();
         windows = [];
         closedSessions = [];
         targetScreen = FocusedScreen.screen;
@@ -4460,7 +4465,12 @@ PanelWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             enabled: !row.header
-                            onEntered: {
+                            // Only when the pointer moved: rows re-laid
+                            // out under a still one, as you type, must not
+                            // take the selection off the best match.
+                            onPositionChanged: mouse => {
+                                if (!root.pointer.moved(this, mouse.x, mouse.y))
+                                    return;
                                 root.current = row.index;
                                 root.confirming = -1;
                             }

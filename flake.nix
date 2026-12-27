@@ -320,6 +320,10 @@
             inherit pkgs;
             shell = (mkPackages pkgs).strata-shell;
           };
+          palette-hover = import ./nix/tests/palette-hover.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
 
           # The system monitor's logic (#397): history, the process list's
           # sort and filter, the kill bar's text, offscreen.
