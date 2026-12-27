@@ -75,6 +75,14 @@ pub struct RemoteSlot {
     pub closed: std::collections::VecDeque<Closed>,
     /// The projects whose intake is on the phone, in order.
     pub intakes: std::collections::BTreeSet<i64>,
+    /// With `error`, when the bot's server has others in it: the server,
+    /// for `agent.remote.confirm`.
+    pub server: Option<Server>,
+    /// With `error`: who else is in the server, as the bridge found them.
+    pub others: Vec<Other>,
+    /// The others the user confirmed may stay in the server, and which
+    /// server that was. Setup refuses anyone else, and any other server.
+    pub confirmed: Option<Confirmed>,
     /// Which bridge connection reported last, bumped for each new one: a
     /// connection that closes turns the status off only if it is still
     /// the one that reported.
@@ -93,6 +101,70 @@ pub struct Closed {
 
 /// How many outcomes `closed` keeps.
 pub const MAX_CLOSED: usize = 32;
+
+/// The most others the bridge may report.
+pub const MAX_OTHERS: usize = 50;
+/// The longest member or server name kept, in characters.
+const MAX_NAME_CHARS: usize = 100;
+
+/// The bot's Discord server. Ids are strings: snowflakes don't fit in a
+/// JavaScript number.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Server {
+    pub id: String,
+    pub name: String,
+}
+
+/// Someone else in the bot's server: another bot, or a person.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Other {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub bot: bool,
+    /// Their roles grant Administrator: they can read every channel.
+    #[serde(default)]
+    pub admin: bool,
+    /// The user confirmed them before.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+/// Who the user confirmed, in which server.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Confirmed {
+    pub server: String,
+    pub members: Vec<ConfirmedMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmedMember {
+    pub id: String,
+    pub name: String,
+    pub bot: bool,
+}
+
+/// What the bridge found in a server with others in it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    pub server: Option<Server>,
+    #[serde(default)]
+    pub others: Vec<Other>,
+}
+
+/// A Discord snowflake, as text.
+fn snowflake(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 20 && id.chars().all(|c| c.is_ascii_digit())
+}
+
+fn name(n: &str) -> String {
+    cut_text(n.lines().next().unwrap_or("").trim(), MAX_NAME_CHARS).0
+}
 
 impl RemoteSlot {
     pub fn note_closed(
@@ -344,6 +416,49 @@ fn save_intake(conn: &Connection, project: i64, on: bool) -> rusqlite::Result<()
     Ok(())
 }
 
+fn load_confirmed(conn: &Connection) -> rusqlite::Result<Option<Confirmed>> {
+    let mut stmt =
+        conn.prepare("SELECT guild, user, name, bot FROM remote_confirmed ORDER BY rowid")?;
+    let rows: Vec<(String, ConfirmedMember)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                ConfirmedMember {
+                    id: r.get(1)?,
+                    name: r.get(2)?,
+                    bot: r.get(3)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let Some(server) = rows.first().map(|(g, _)| g.clone()) else {
+        return Ok(None);
+    };
+    Ok(Some(Confirmed {
+        members: rows
+            .into_iter()
+            .filter(|(g, _)| *g == server)
+            .map(|(_, m)| m)
+            .collect(),
+        server,
+    }))
+}
+
+/// Replaces who is confirmed (`None`: nobody).
+fn save_confirmed(conn: &Connection, confirmed: Option<&Confirmed>) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM remote_confirmed", [])?;
+    if let Some(c) = confirmed {
+        for m in &c.members {
+            tx.execute(
+                "INSERT OR REPLACE INTO remote_confirmed (guild, user, name, bot) VALUES (?1, ?2, ?3, ?4)",
+                params![c.server, m.id, m.name, m.bot],
+            )?;
+        }
+    }
+    tx.commit()
+}
+
 impl AgentService {
     /// The bridge is installed (`remote.enable`); `tokens` keeps the bot's
     /// token.
@@ -357,9 +472,14 @@ impl AgentService {
             tracing::warn!("cannot load which intakes are on the phone: {err}");
             Default::default()
         });
+        let confirmed = load_confirmed(&self.store.conn()).unwrap_or_else(|err| {
+            tracing::warn!("cannot load who is confirmed in the remote server: {err}");
+            None
+        });
         let mut inner = self.lock();
         inner.remote.enabled = true;
         inner.remote.intakes = intakes;
+        inner.remote.confirmed = confirmed;
         if let Some((configured, settings, generation)) = stored {
             inner.remote.configured = configured;
             inner.remote.settings = settings;
@@ -420,6 +540,8 @@ impl AgentService {
         slot.status = Status::Connecting;
         slot.detail = None;
         slot.link = None;
+        slot.server = None;
+        slot.others.clear();
         slot.since = now_ms();
         self.publish(&mut inner);
         Ok(())
@@ -453,12 +575,18 @@ impl AgentService {
             inner.agents.insert(agent.id.clone(), agent);
         }
         self.turn_relay_down(&mut inner);
+        if let Err(err) = save_confirmed(&self.store.conn(), None) {
+            tracing::warn!("cannot forget who is confirmed in the remote server: {err}");
+        }
         let slot = &mut inner.remote;
         slot.configured = false;
         slot.generation = generation;
         slot.status = Status::Off;
         slot.detail = None;
         slot.link = None;
+        slot.server = None;
+        slot.others.clear();
+        slot.confirmed = None;
         slot.since = now_ms();
         self.publish(&mut inner);
         Ok(())
@@ -599,16 +727,31 @@ impl AgentService {
         slot.status = Status::Off;
         slot.detail = Some("The bridge stopped (strata-remote.service).".into());
         slot.link = None;
+        slot.server = None;
+        slot.others.clear();
         slot.since = now_ms();
         self.publish(&mut inner);
     }
 
     /// `agent.remote.status`: the bridge says how it is doing.
+    #[cfg(test)]
     pub fn remote_status(
         &self,
         status: Status,
         detail: Option<&str>,
         link: Option<&str>,
+    ) -> Result<(), RpcError> {
+        self.remote_status_found(status, detail, link, Found::default())
+    }
+
+    /// `agent.remote.status`, with who else the bridge found in the server
+    /// (set with `error`, kept through `connecting`, cleared by the rest).
+    pub fn remote_status_found(
+        &self,
+        status: Status,
+        detail: Option<&str>,
+        link: Option<&str>,
+        found: Found,
     ) -> Result<(), RpcError> {
         let mut inner = self.lock();
         if !inner.remote.enabled {
@@ -629,6 +772,91 @@ impl AgentService {
         slot.status = status;
         slot.detail = detail;
         slot.link = link;
+        // A retry says `connecting` first: what was found stays until the
+        // bridge says something else, so the list doesn't blink.
+        if status == Status::Connecting {
+            self.publish(&mut inner);
+            return Ok(());
+        }
+        let server = found
+            .server
+            .filter(|_| status == Status::Error)
+            .filter(|s| snowflake(&s.id))
+            .map(|s| Server {
+                id: s.id,
+                name: name(&s.name),
+            });
+        slot.others = match &server {
+            Some(_) => found
+                .others
+                .into_iter()
+                .filter(|o| snowflake(&o.id))
+                .take(MAX_OTHERS)
+                .map(|o| Other {
+                    name: name(&o.name),
+                    ..o
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        slot.server = server.filter(|_| !slot.others.is_empty());
+        self.publish(&mut inner);
+        Ok(())
+    }
+
+    /// `agent.remote.confirm`: the user saw who else is in the bot's
+    /// server and lets setup go on with them there. `members` must be
+    /// exactly whom the bridge last reported for `server`, so only what was
+    /// shown can be confirmed. Anyone who joins later, or another server,
+    /// is refused again.
+    pub fn confirm_remote(&self, server: &str, members: &[String]) -> Result<(), RpcError> {
+        let mut inner = self.lock();
+        let slot = &inner.remote;
+        if !slot.configured {
+            return Err(RpcError::invalid_params("remote access is not set up"));
+        }
+        let shown = match &slot.server {
+            Some(s) if s.id == server => &slot.others,
+            _ => {
+                return Err(RpcError::invalid_params(
+                    "the bridge has not asked about that server: set it up again",
+                ))
+            }
+        };
+        let asked: std::collections::BTreeSet<&str> = members.iter().map(String::as_str).collect();
+        let found: std::collections::BTreeSet<&str> = shown.iter().map(|o| o.id.as_str()).collect();
+        if asked != found || asked.len() != members.len() {
+            return Err(RpcError::invalid_params(
+                "who is in the server changed: look again before confirming",
+            ));
+        }
+        let confirmed = Confirmed {
+            server: server.to_owned(),
+            members: shown
+                .iter()
+                .map(|o| ConfirmedMember {
+                    id: o.id.clone(),
+                    name: o.name.clone(),
+                    bot: o.bot,
+                })
+                .collect(),
+        };
+        save_confirmed(&self.store.conn(), Some(&confirmed))
+            .map_err(|e| RpcError::internal(format!("cannot save who is confirmed: {e}")))?;
+        let generation = slot.generation + 1;
+        let settings = slot.settings;
+        save_settings(&self.store.conn(), true, settings, generation)
+            .map_err(|e| RpcError::internal(format!("cannot save the remote settings: {e}")))?;
+        let slot = &mut inner.remote;
+        slot.confirmed = Some(confirmed);
+        // The bridge sets up again, with them.
+        slot.generation = generation;
+        slot.status = Status::Connecting;
+        slot.detail = None;
+        slot.link = None;
+        slot.server = None;
+        slot.others.clear();
+        slot.since = now_ms();
         self.publish(&mut inner);
         Ok(())
     }

@@ -2041,6 +2041,110 @@ async fn remote_settings_survive_a_restart() {
 }
 
 #[tokio::test]
+async fn others_in_the_server_are_confirmed_by_server_and_exactly_as_shown() {
+    let f = Fixture::new();
+    let service = f.service();
+    service.use_remote(Arc::new(FakeTokens::default()));
+    let settings = remote::Settings::default();
+    service
+        .configure_remote(Some("abc.def"), settings)
+        .await
+        .unwrap();
+    let part = || f.hub.snapshot().parts["agentRemote"].clone();
+    let other = |id: &str, name: &str, bot: bool| remote::Other {
+        id: id.into(),
+        name: name.into(),
+        bot,
+        admin: false,
+        confirmed: false,
+    };
+    let found = |others: Vec<remote::Other>| remote::Found {
+        server: Some(remote::Server {
+            id: "100".into(),
+            name: "Mine".into(),
+        }),
+        others,
+    };
+    // Nothing reported yet: nothing to confirm.
+    assert!(service.confirm_remote("100", &[]).is_err());
+
+    service
+        .remote_status_found(
+            remote::Status::Error,
+            Some("others"),
+            None,
+            found(vec![
+                other("7", "strata-desk", true),
+                other("x9", "not a snowflake", false),
+                other("8", "alex\nmore", false),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(part()["server"]["id"], "100");
+    let others = part()["others"].as_array().unwrap().clone();
+    assert_eq!(others.len(), 2);
+    assert_eq!(others[1]["name"], "alex");
+    // A retry's `connecting` keeps the list; a connection clears it.
+    service
+        .remote_status(remote::Status::Connecting, None, None)
+        .unwrap();
+    assert_eq!(part()["others"].as_array().unwrap().len(), 2);
+
+    // Only exactly who was shown, in that server.
+    assert!(service
+        .confirm_remote("101", &["7".into(), "8".into()])
+        .is_err());
+    assert!(service.confirm_remote("100", &["7".into()]).is_err());
+    assert!(service
+        .confirm_remote("100", &["7".into(), "8".into(), "9".into()])
+        .is_err());
+    assert!(service
+        .confirm_remote("100", &["7".into(), "7".into(), "8".into()])
+        .is_err());
+    assert_eq!(part()["confirmed"], Value::Null);
+    service
+        .confirm_remote("100", &["8".into(), "7".into()])
+        .unwrap();
+    assert_eq!(part()["confirmed"]["server"], "100");
+    assert_eq!(part()["confirmed"]["members"][0]["id"], "7");
+    assert_eq!(part()["confirmed"]["members"][0]["bot"], true);
+    assert_eq!(part()["generation"], 2);
+    assert_eq!(part()["status"], "connecting");
+    assert_eq!(part()["others"].as_array().unwrap().len(), 0);
+
+    // Kept across a restart, and across a reconfigure.
+    let again = f.service();
+    again.use_remote(Arc::new(FakeTokens::default()));
+    assert_eq!(part()["confirmed"]["members"].as_array().unwrap().len(), 2);
+    again
+        .configure_remote(Some("new.token"), settings)
+        .await
+        .unwrap();
+    assert_eq!(part()["confirmed"]["server"], "100");
+
+    // Without the server, an error keeps no list.
+    again
+        .remote_status_found(
+            remote::Status::Error,
+            None,
+            None,
+            remote::Found {
+                server: None,
+                others: vec![other("7", "x", true)],
+            },
+        )
+        .unwrap();
+    assert_eq!(part()["others"].as_array().unwrap().len(), 0);
+
+    // Forget: nobody is confirmed any more.
+    again.forget_remote().await.unwrap();
+    assert_eq!(part()["confirmed"], Value::Null);
+    let third = f.service();
+    third.use_remote(Arc::new(FakeTokens::default()));
+    assert_eq!(part()["confirmed"], Value::Null);
+}
+
+#[tokio::test]
 async fn an_answer_from_the_phone_says_so_and_never_always_allows() {
     let f = Fixture::new();
     let service = f.service();

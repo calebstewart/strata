@@ -53,6 +53,58 @@ pub struct Remote {
     pub closed: Vec<Closed>,
     /// The projects whose intake is on the phone.
     pub intakes: Vec<i64>,
+    /// Who the owner confirmed may stay in the server, and which server.
+    pub confirmed: Option<ConfirmedPart>,
+}
+
+/// The `confirmed` of the `agentRemote` part. Ids are strings there.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfirmedPart {
+    pub server: String,
+    pub members: Vec<ConfirmedMember>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfirmedMember {
+    pub id: String,
+}
+
+impl ConfirmedPart {
+    /// As the member check takes it; `None` when the server's id is not one.
+    pub fn parse(&self) -> Option<crate::members::Confirmed> {
+        Some(crate::members::Confirmed {
+            server: self.server.parse().ok()?,
+            members: self
+                .members
+                .iter()
+                .filter_map(|m| m.id.parse().ok())
+                .collect(),
+        })
+    }
+}
+
+/// `agent.remote.status`'s `server` and `others`, from what setup found.
+pub fn found_params(found: &discord::Found) -> (Value, Value) {
+    let others: Vec<Value> = found
+        .others
+        .iter()
+        .take(50)
+        .map(|o| {
+            json!({
+                "id": o.id.to_string(),
+                "name": o.name,
+                "bot": o.bot,
+                "admin": o.admin,
+                "confirmed": o.confirmed,
+            })
+        })
+        .collect();
+    (
+        json!({ "id": found.server.to_string(), "name": found.name }),
+        Value::Array(others),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -702,11 +754,30 @@ impl Bridge {
                 return;
             }
         };
-        let discord = match Discord::set_up(&token).await {
+        let confirmed = remote.confirmed.as_ref().and_then(ConfirmedPart::parse);
+        let discord = match Discord::set_up(&token, confirmed.as_ref()).await {
             Ok(discord) => Arc::new(discord),
             Err(err) => {
-                self.status("error", Some(&err.message), err.link.as_deref())
-                    .await;
+                match &err.found {
+                    Some(found) => {
+                        let (server, others) = found_params(found);
+                        tracing::warn!("{}", err.message);
+                        let params = json!({
+                            "status": "error",
+                            "detail": err.message,
+                            "link": err.link,
+                            "server": server,
+                            "others": others,
+                        });
+                        if let Err(e) = self.core.call("agent.remote.status", params).await {
+                            tracing::warn!("cannot report the status: {e}");
+                        }
+                    }
+                    None => {
+                        self.status("error", Some(&err.message), err.link.as_deref())
+                            .await
+                    }
+                }
                 self.retry_at = Some(tokio::time::Instant::now() + RETRY);
                 return;
             }
@@ -1464,7 +1535,7 @@ impl Bridge {
                 let key = interaction.channel.as_ref().and_then(|c| self.key_at(c.id));
                 match (from_owner, key, command.name.as_str()) {
                     (false, _, _) => Some(reply("Not yours to use.")),
-                    (true, None, _) => Some(reply("Use it in a session's channel.")),
+                    (true, None, _) => Some(reply("Use it in one of this bot's session channels.")),
                     (true, Some(key), "status") => match self.world.agent_of(&key) {
                         Some(agent) => Some(discord::ephemeral(self.status_card(&agent))),
                         None => Some(reply("No conversation is open: type to start one.")),
@@ -1814,6 +1885,44 @@ mod tests {
                             "locked": locked}
         }))));
         w
+    }
+
+    #[test]
+    fn who_was_confirmed_comes_from_the_part_with_string_ids() {
+        let mut w = World::default();
+        w.apply(Update::All(parts(json!({
+            "agentRemote": {"configured": true,
+                            "confirmed": {"server": "1234567890123456789",
+                                          "members": [{"id": "987654321098765432", "name": "strata-desk", "bot": true},
+                                                      {"id": "junk"}]}}
+        }))));
+        let c = w
+            .remote
+            .confirmed
+            .as_ref()
+            .and_then(ConfirmedPart::parse)
+            .unwrap();
+        assert_eq!(c.server, 1234567890123456789);
+        assert_eq!(c.members.len(), 1);
+        assert!(c.members.contains(&987654321098765432));
+        // None confirmed: none.
+        assert_eq!(world(false).remote.confirmed, None);
+
+        let found = discord::Found {
+            server: Id::new(1234567890123456789),
+            name: "Mine".into(),
+            others: vec![crate::members::Other {
+                id: 987654321098765432,
+                name: "strata-desk".into(),
+                bot: true,
+                admin: false,
+                confirmed: true,
+            }],
+        };
+        let (server, others) = found_params(&found);
+        assert_eq!(server["id"], "1234567890123456789");
+        assert_eq!(others[0]["id"], "987654321098765432");
+        assert_eq!(others[0]["confirmed"], true);
     }
 
     #[test]

@@ -111,6 +111,17 @@ struct RemoteStatusParams {
     detail: Option<String>,
     #[serde(default)]
     link: Option<String>,
+    #[serde(default)]
+    server: Option<super::remote::Server>,
+    #[serde(default)]
+    others: Vec<super::remote::Other>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteConfirmParams {
+    server: String,
+    members: Vec<String>,
 }
 
 /// A connection that reported the bridge's status, and its token
@@ -398,7 +409,11 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
                         .find(|(w, _)| w.upgrade().is_some_and(|p| Arc::ptr_eq(&p, &peer)))
                         .map(|(_, token)| *token)
                 };
-                s.remote_status(p.status, p.detail.as_deref(), p.link.as_deref())?;
+                let found = super::remote::Found {
+                    server: p.server,
+                    others: p.others,
+                };
+                s.remote_status_found(p.status, p.detail.as_deref(), p.link.as_deref(), found)?;
                 if known.is_none() {
                     let token = s.remote_reporter();
                     reporters
@@ -421,6 +436,14 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move {
             s.configure_remote(p.token.as_deref(), p.settings)
                 .await
+                .map(|()| serde_json::json!({}))
+        }
+    });
+    let s = service.clone();
+    registry.register("agent.remote.confirm", move |p: RemoteConfirmParams| {
+        let s = s.clone();
+        async move {
+            s.confirm_remote(&p.server, &p.members)
                 .map(|()| serde_json::json!({}))
         }
     });

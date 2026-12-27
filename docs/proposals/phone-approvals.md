@@ -71,7 +71,7 @@ Only hosted agents can be answered. Terminal agents are watched through hooks an
 
 - If the app sets no Interactions Endpoint URL, every interaction arrives over the gateway as `INTERACTION_CREATE`. That covers button clicks, selects, modal submits and slash commands ([receiving and responding](https://docs.discord.com/developers/interactions/receiving-and-responding)).
 - The gateway is an outbound WSS connection, and replies are outbound HTTPS. **No inbound port is needed (confirmed).**
-- **Intents.** Interactions need no gateway intent. With typing from the phone off, the bot never reads user messages, so it needs no privileged intent either. With it on, it asks for GUILD_MESSAGES and the privileged MESSAGE_CONTENT, so a message typed in a channel can be a prompt ([Typing](#typing-to-an-agent)); the server holds only the owner and the bot, so what it receives is what the owner types.
+- **Intents.** Interactions need no gateway intent. With typing from the phone off, the bot never reads user messages, so it needs no privileged intent either. With it on, it asks for GUILD_MESSAGES and the privileged MESSAGE_CONTENT, so a message typed in a channel can be a prompt ([Typing](#typing-to-an-agent)); the server holds only the owner, the bot and whomever the owner confirmed (other machines' bots, say), and the bot sees only its own private channels, so what it receives is what the owner types there; the bridge ignores bots and anyone but the owner.
 - **Timing.** The first reply to an interaction is due within 3 s, and the interaction's token lasts 15 minutes.
 - **Replies.** A click is answered with `UPDATE_MESSAGE` (7), which edits the card in place. A refusal gets an ephemeral reply instead (flag 64).
 
@@ -132,7 +132,7 @@ Otherwise the card offers **Deny** and **Open at desk**. It shows the first line
 - **Otherwise** the bot sends an ephemeral reply, such as "Already answered at desk at 14:02" or "Not yours", and changes nothing. When the request is gone, the card is also edited to its final state.
 - **Answered at the desk.** The bridge sees the request leave `agentRequests`. It edits the card to "Answered at desk" and removes the buttons.
 - **Both at once.** The first answer wins, through `answer_request`. The other side sees "Already answered".
-- **Other server members.** Buttons can't be hidden from them, so check 1 is the guard. Slash commands are guild commands with `default_member_permissions: "0"`, and they get the same check.
+- **Other server members.** There are none but those the owner confirmed at setup (below). Buttons can't be hidden from them, so check 1 is the guard. Slash commands are guild commands with `default_member_permissions: "0"`, and they get the same check.
 
 ### Status, and what reaches the agent
 
@@ -183,7 +183,8 @@ Otherwise the card offers **Deny** and **Open at desk**. It shows the first line
   - **Mitigations:** 2FA as a prerequisite; both settings off by default; remote access turned on per session; every phone answer marked "from the phone" in the conversation; "always allow" refused from the phone by strata-core itself.
   - A PIN in a modal before Allow was considered and is not proposed. Discord sees the PIN, and every answer gets slower.
 - **Trust root.** Discord itself, or someone inside it, can forge interactions. This option accepts that.
-- **Who it answers, and where,** come from the token: the app's owner (the team's owner for a team app), and the one server the bot is in. Setup refuses a bot in no server (with the install link), in several, or in a server with anyone but the owner and the bot (`approximate_member_count`). That is checked whenever Discord is set up, not continuously; clicks from anyone else are refused regardless (check 1).
+- **Who it answers, and where,** come from the token: the app's owner (the team's owner for a team app), and the one server the bot is in. Setup refuses a bot in no server (with the install link), in several, in a server the owner is not in, or in a server with anyone but the owner, the bot and the others the owner confirmed for that server. With more than two members (`approximate_member_count`), the bridge lists them (`GET /guilds/{id}/members`, which needs the privileged Server Members Intent). Without the intent it names the bots by the role Discord gives each (`tags.bot_id`) and refuses while the count leaves anyone unnamed: a person can be confirmed only once strata can name them. The dialog lists whoever is not confirmed yet, with who is a person and who has Administrator (they read every channel, overwrites or not), and `agent.remote.confirm` stores exactly those ids for that server's id. Someone new, or another server, is refused again. That is checked whenever Discord is set up, not continuously; clicks from anyone else are refused regardless (check 1).
+- **A bot per machine, one server.** Each bot finds its categories by its own member overwrite on them, not by name, and lists, adopts and deletes only channels with that overwrite, so two bridges never take each other's channels for stale ones. A bot that finds `strata` taken names its new categories after the host (`strata · desk`). Each orders only its own intake category above its own sessions'.
 
 ### Desktop off, Discord down, expiry
 
@@ -196,12 +197,12 @@ Otherwise the card offers **Deny** and **Open at desk**. It shows the first line
 
 The feature is off by default. `programs.strata.agents.remote.enable` installs the bridge (`strata-remote.service`) and nothing else. Then:
 
-1. Create a Discord server.
+1. Create a Discord server (one for all your machines: each gets its own bot).
 2. Create an application in the Developer Portal. On the Bot tab, untick **Public Bot** and copy the token.
 3. Click a session's **Remote off** chip, or pick **Remote access: set up** in the palette. Paste the token, choose the three settings, and save.
 4. The dialog shows what the bridge found. While the bot is in no server, it offers the install link with the right scopes (`bot applications.commands`) and permissions; the bridge retries within a minute of the bot being added.
 
-No IDs to copy: the owner and the server come from the token. strata creates the private category itself.
+No IDs to copy: the owner and the server come from the token. strata creates the private categories itself. When the server has others in it, the dialog lists them, and **Go on with them in the server** confirms them.
 
 ### Terms
 
