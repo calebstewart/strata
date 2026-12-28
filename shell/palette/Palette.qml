@@ -591,7 +591,8 @@ PanelWindow {
             wifi: { present: system.hasNetworkManager && system.hasWifi, enabled: system.wifiEnabled, pending: system.wifiPending, join: StrataState.connected },
             bluetooth: { present: bt.present, enabled: bt.enabled, pending: bt.pending ?? "", blocked: bt.power === "blocked", agent: btAgent },
             output: { present: system.hasVolume, muted: system.muted },
-            mic: { present: system.hasMic, muted: system.micMuted }
+            mic: { present: system.hasMic, muted: system.micMuted },
+            vpn: StrataState.connected ? (StrataState.parts.vpn ?? null) : null
         };
     }
 
@@ -1711,6 +1712,17 @@ PanelWindow {
         case "focus":
             StrataState.call("notifications.focus", { project: String(t.project), enabled: t.on }, err => err ? fail(err.message) : done(entry));
             return;
+        case "vpn":
+            // Closed at once, as Wi-Fi and Bluetooth: strata-core replies
+            // only once NetworkManager has (polkit may take its time), and
+            // marks the connection pending meanwhile, which drops its row.
+            // A failure stays on the connection (`error`): the shade's list
+            // and this entry's hint show it.
+            StrataState.call(t.on ? "vpn.up" : "vpn.down", { uuid: t.uuid }, err => {
+                if (err)
+                    console.warn("strata: vpn", t.on ? "up" : "down", "failed:", err.message);
+            });
+            break;
         case "wifi":
             system.setWifiEnabled(t.on);
             break;
