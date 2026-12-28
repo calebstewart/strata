@@ -184,6 +184,14 @@ TestCase {
         compare(Files.placeFor("/home/me/git/strata/docs", list).name, "strata");
         compare(Files.placeFor("/home/me/notes", list).name, "Home");
         compare(Files.placeFor("/etc", list).path, "/");
+        // Folders an app added to a project (#554): after the project's
+        // worktrees, named for the project, with the app's verified name.
+        const apps = [{ app: "art.calebstew.Agents", appName: "Agents", project: 1, path: "/wt/strata-build", label: "build" }, { app: "x", appName: "X", project: 9, path: "/nowhere", label: "" }];
+        const withApps = Files.places(projects, agents, body({}), null, apps);
+        compare(withApps.map(p => p.name).slice(0, 3), ["strata", "strata · issue-299", "strata · build"]);
+        compare(withApps[2].kind, "app");
+        compare(withApps[2].hint, "Agents");
+        verify(!withApps.some(p => p.path === "/nowhere"));
         compare(Files.placeFor("/etc", []).path, "/");
         compare(Files.crumb("/etc", Files.placeFor("/etc", list), home), "/ etc /");
         compare(Files.crumb("/", Files.placeFor("/", list), home), "/");

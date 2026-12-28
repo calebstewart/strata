@@ -479,7 +479,7 @@ PanelWindow {
     property var fileStats: ({})
     property int fileListSeq: 0
     property int fileHitSeq: 0
-    readonly property var filePlaceList: filing ? Files.places(StrataState.projects, StrataState.parts.agents ?? [], filing.body, i => Theme.projectColor(i)) : []
+    readonly property var filePlaceList: filing ? Files.places(StrataState.projects, StrataState.parts.agents ?? [], filing.body, i => Theme.projectColor(i), StrataState.parts.projectPlaces ?? []) : []
     // The clipboard history mode: while set, the list is the clips and
     // Enter puts one back on the clipboard. `clipsFrom` is how it was
     // entered: "bind" (Esc closes) or "palette" (Esc goes back to the
