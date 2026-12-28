@@ -46,6 +46,16 @@ tests are picked up without editing it. By hand, the same thing is:
 | `nix/nixos-module.nix` | `.#checks.x86_64-linux.nixos-module` | seconds |
 | `docs/`, `site/`, `README.md` | `.#checks.x86_64-linux.docs-site` | about 10 s |
 
+No check loads `shell/palette/Palette.qml`, or any other large QML file that no
+`nix/tests/*.nix` wrapper copies. The `palette-*` checks test the palette's
+`.js` files only (their header comments mention Palette.qml, but they do not
+copy it), and `qml-tokens` only greps. A syntax or binding error in it passes
+the whole gate and shows up only when Quickshell starts. Keep its logic in the
+`.js` files and the QML a thin caller. After an edit, parse it:
+`nix shell --inputs-from . nixpkgs#qt6.qtdeclarative -c qmlformat shell/palette/Palette.qml >/dev/null`
+(exit 1 and the error on a parse failure; the output is discarded, so nothing
+is reformatted).
+
 Avoid these mid-loop:
 
 - `nix flake check`.
