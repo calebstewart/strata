@@ -8,24 +8,22 @@
 # WirePlumber's own pause is off. Without it (the control), the stream is relinked at once: what the
 # guard holds back is really there.
 #
-# The jack mute needs an ALSA card with routes, which no sandbox has: the
-# check only proves that the script loads (it is `required`, so WirePlumber
-# does not start with an error in it).
+# The fragment is the module's, the profile aside: the check proves that
+# WirePlumber loads the script through it, and that a script that does not
+# compile is skipped while WirePlumber keeps running. The jack mute needs an
+# ALSA card with routes, which no sandbox has: it is not run here.
 { pkgs }:
 let
-  guard = import ../unplug-guard.nix {
-    profile = "strata-test";
-    required = true;
-  };
+  guard = import ../unplug-guard.nix { profile = "strata-test"; };
   # The module's script with a 3 s hold, so the windows the check measures
   # stay far apart on a loaded machine.
   script = pkgs.runCommand "unplug-guard-test.lua" { } ''
     sed 's/^HOLD_MSEC = 1000$/HOLD_MSEC = 3000/' ${guard.script} > $out
     grep -q '^HOLD_MSEC = 3000$' $out
   '';
-  run = name: withGuard: ''
+  run = name: mode: ''
     echo "== ${name}"
-    GUARD=${if withGuard then "1" else "0"} \
+    GUARD=${mode} \
     WP_FRAGMENT=${pkgs.writeText "50-strata-unplug-guard.conf" guard.wireplumber} \
     GUARD_SCRIPT=${script} \
       timeout 120 bash ${./unplug-guard.sh}
@@ -41,7 +39,8 @@ pkgs.runCommand "strata-unplug-guard"
     WP_CONF = "${pkgs.wireplumber}/share/wireplumber/wireplumber.conf";
   }
   ''
-    ${run "without the guard (control)" false}
-    ${run "with the guard" true}
+    ${run "without the guard (control)" "0"}
+    ${run "with the guard" "1"}
+    ${run "with a script that does not compile" "broken"}
     touch $out
   ''

@@ -4,7 +4,8 @@
 # priority so it is the default while it exists. It never connects to a
 # session's PipeWire.
 #
-# Takes: GUARD (1 with the script and fragment, 0 for the control),
+# Takes: GUARD (1 with the script and fragment, 0 for the control,
+# "broken" with the fragment and a script that does not compile),
 # WP_FRAGMENT (the wireplumber.conf.d fragment), GUARD_SCRIPT (the Lua
 # script), WP_CONF (the stock wireplumber.conf), and pipewire, pw-cat,
 # pw-cli, pw-dump, wireplumber, wpctl and jq on PATH.
@@ -132,22 +133,47 @@ wireplumber.profiles = {
   strata-test = { inherits = [ policy, mixin.systemwide-session ] }
 }
 CONF
-if [ "$GUARD" = 1 ]; then
+if [ "$GUARD" != 0 ]; then
   # As the module writes them: the script under XDG_DATA_HOME, the fragment
   # in wireplumber.conf.d.
   mkdir -p "$XDG_DATA_HOME/wireplumber/scripts/strata"
-  cp "$GUARD_SCRIPT" "$XDG_DATA_HOME/wireplumber/scripts/strata/unplug-guard.lua"
+  if [ "$GUARD" = broken ]; then
+    echo 'this is not lua (' >"$XDG_DATA_HOME/wireplumber/scripts/strata/unplug-guard.lua"
+  else
+    cp "$GUARD_SCRIPT" "$XDG_DATA_HOME/wireplumber/scripts/strata/unplug-guard.lua"
+  fi
   cp "$WP_FRAGMENT" "$tmp/wp/wireplumber.conf.d/50-strata-unplug-guard.conf"
 fi
-WIREPLUMBER_CONFIG_DIR="$tmp/wp" WIREPLUMBER_DEBUG="s-linking:3,s-strata-unplug-guard:4,2" \
+WIREPLUMBER_CONFIG_DIR="$tmp/wp" \
+  WIREPLUMBER_DEBUG="s-linking:3,s-strata-unplug-guard:4,wp-internal-comp-loader:5,2" \
   wireplumber -p strata-test >"$tmp/wireplumber.log" 2>&1 &
 wp=$!
 pids="$pids $wp"
 since='' within 10000 test.a default_sink
 
+if [ "$GUARD" = broken ]; then
+  # The module marks nothing of its own required that can fail: a script
+  # that does not load in some WirePlumber is skipped, and sound still
+  # works.
+  echo "a script that does not compile is skipped, and WirePlumber runs"
+  grep -q "optional component 'custom.strata-unplug-guard .*failed to load" "$tmp/wireplumber.log" ||
+    fail "no notice that the script was skipped"
+  kill -0 "$wp" 2>/dev/null || fail "wireplumber exited"
+  pw-cat --playback --raw --format s16 --rate 48000 --channels 2 \
+    --media-role Music -P '{ node.name = "test.music" }' /dev/zero >"$tmp/music.log" 2>&1 &
+  pids="$pids $!"
+  since='' within 10000 test.a linked_to test.music
+  echo ok
+  exit 0
+fi
+
 if [ "$GUARD" = 1 ]; then
+  # Loaded, not just listed: an optional component nobody wants is never
+  # loaded, and logs nothing about it.
   echo "the guard is loaded and WirePlumber's own pause is off"
   kill -0 "$wp" 2>/dev/null || fail "wireplumber exited"
+  grep -q "loading component 'custom.strata-unplug-guard " "$tmp/wireplumber.log" ||
+    fail "WirePlumber never loaded the script"
   since='' within 5000 "Value: false" sh -c "wpctl settings linking.pause-playback | head -n1"
   if grep -qiE "unplug-guard.*(error|fail)|lua.*error" "$tmp/wireplumber.log"; then
     fail "the script logged an error"
