@@ -303,7 +303,7 @@ in
         lock screen's background, a 3px accent line along the top with a
         band sweeping along it, and the lock screen's password field for a
         disk passphrase. With greetd, the splash stays on screen until the
-        session takes the display, with no console in between.
+        session takes the display (and see {option}`plymouth.hideConsole`).
       '';
     };
 
