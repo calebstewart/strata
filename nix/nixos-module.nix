@@ -566,9 +566,11 @@ in
                   && ! grep -qs 'allocated by = plymouthd' $states
                 return
               fi
-              # Without debugfs (lockdown, say): whether anything else has a
-              # card open, as a compositor does as it takes master, and then
-              # a second for its first frames, which cannot be seen here.
+              # Without debugfs (debugfs=off, or a kernel built without it;
+              # lockdown still lets these read-only files be read): whether
+              # anything else has a card open, as a compositor does as it
+              # takes master, and then a second for its first frames, which
+              # cannot be seen here.
               for fd in /proc/[0-9]*/fd/*; do
                 case $(readlink "$fd" 2>/dev/null) in
                   /dev/dri/card*)
