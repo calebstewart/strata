@@ -736,6 +736,82 @@ Rectangle {
         }
     }
 
+    UnplugState {
+        id: unplug
+    }
+
+    SignalSpy {
+        id: unplugChanged
+
+        target: unplug
+        signalName: "changed"
+    }
+
+    // The unplug pill (#567): players paused as their output went away.
+    TestCase {
+        name: "UnplugState"
+
+        function part(event) {
+            return { unplugPaused: event ?? null };
+        }
+
+        function init() {
+            unplug.part = null;
+            unplugChanged.clear();
+        }
+
+        function test_the_first_part_shows_nothing() {
+            unplug.part = part({ seq: 2, device: "Headphones", reason: "unplugged", players: ["Spotify"] });
+            compare(unplugChanged.count, 0);
+            unplug.part = null;
+            unplug.part = part({ seq: 1, device: "Headphones", reason: "unplugged", players: ["Spotify"] });
+            compare(unplugChanged.count, 0);
+        }
+
+        function test_each_pause_shows_once() {
+            unplug.part = part(null);
+            unplug.part = part({ seq: 1, device: "Headphones", reason: "unplugged", players: ["Spotify"] });
+            compare(unplugChanged.count, 1);
+            compare(unplug.word, "Paused");
+            compare(unplug.detail, "Headphones unplugged");
+            unplug.part = part({ seq: 1, device: "Headphones", reason: "unplugged", players: ["Spotify"] });
+            compare(unplugChanged.count, 1);
+            unplug.part = part({ seq: 2, device: "WH-1000XM4", reason: "disconnected", players: ["Firefox"] });
+            compare(unplugChanged.count, 2);
+            compare(unplug.detail, "WH-1000XM4 disconnected");
+        }
+    }
+
+    TestCase {
+        name: "OsdUnplugPill"
+        when: windowShown
+
+        function test_a_pause_glyph_a_word_and_the_device() {
+            pill.kind = "unplug";
+            pill.unplugWord = "Paused";
+            pill.unplugDetail = "Headphones unplugged";
+            const glyph = findChild(pill, "glyph");
+            const value = findChild(pill, "value");
+            const amount = findChild(pill, "amount");
+            compare(glyph.name, "pause");
+            compare(value.text, "Paused");
+            compare(value.color, Theme.foreground);
+            verify(amount.visible);
+            compare(amount.text, "Headphones unplugged");
+            verify(!findChild(pill, "track").visible);
+            pill.kind = "volume";
+        }
+
+        function test_the_state_holds_it_as_long_as_the_charging_pill() {
+            verify(state.show("unplug"));
+            compare(state.kind, "unplug");
+            verify(state.shown);
+            compare(state.holdTimer.interval, state.powerHold);
+            state.hide();
+            state.kind = "";
+        }
+    }
+
     DisplayState {
         id: disp
     }

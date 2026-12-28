@@ -18,6 +18,18 @@
 //! - A video source is a camera by its role or API (`media.role` Camera,
 //!   `device.api` v4l2 or libcamera); any other (xdg-desktop-portal-
 //!   hyprland's screencast node) is the screen.
+//!
+//! The graph also keeps the outputs, for pausing media when one goes away
+//! (#567, crate::media): the sinks, the audio devices with their routes
+//! (ports: Speakers, Headphones), and the `default` metadata's
+//! `default.audio.sink`. [`Graph::outputs`] gives them.
+//!
+//! Unlike the other objects, pw-dump reports a metadata object's changes as
+//! deltas: an update lists only the keys that changed, and a removed key
+//! comes as an empty list (not saying which). So entries are merged by key,
+//! and an empty update changes nothing. A device's params are kept per id
+//! (`Route`, `EnumRoute`) for the same reason, in case an update brings
+//! only some of them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -74,12 +86,89 @@ struct Link {
     input: u32,
 }
 
+/// An audio device (an ALSA card, a Bluetooth device), with its routes.
+#[derive(Debug, Clone, Default)]
+struct Device {
+    props: Map<String, Value>,
+    /// The active routes (`Route`).
+    routes: Vec<Value>,
+    /// Every route, with whether it is available (`EnumRoute`).
+    all_routes: Vec<Value>,
+}
+
 /// The graph's nodes, links and clients, by id.
 #[derive(Debug, Clone, Default)]
 pub struct Graph {
     nodes: HashMap<u32, Node>,
     links: HashMap<u32, Link>,
     clients: HashMap<u32, Map<String, Value>>,
+    devices: HashMap<u32, Device>,
+    /// The `default` metadata objects (WirePlumber's; one in practice):
+    /// their subject-0 entries, by key.
+    defaults: HashMap<u32, HashMap<String, Value>>,
+}
+
+/// A device's output port, as a route names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Port {
+    /// `analog-output-headphones`.
+    pub name: String,
+    /// For people: "Headphones".
+    pub description: Option<String>,
+    /// A port headphones or a headset plug into (`port.type`).
+    pub headphones: bool,
+}
+
+/// A device's sink: a real output, not a filter, a loopback or a virtual
+/// sink.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sink {
+    /// `node.name`: what `default.audio.sink` names.
+    pub name: String,
+    /// The device it belongs to (`device.id`).
+    pub device: u32,
+    /// The port it plays to now, when the device has routes.
+    pub port: Option<Port>,
+    /// Its device's output ports that say nothing is plugged in.
+    pub unavailable: Vec<String>,
+}
+
+/// An audio device, as the outputs need it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputDevice {
+    pub id: u32,
+    /// For people: "WH-1000XM4", "Built-in Audio".
+    pub description: Option<String>,
+    pub bluetooth: bool,
+}
+
+/// The outputs, for crate::media's watch (#567).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Outputs {
+    /// The `default` metadata exists: WirePlumber is running.
+    pub policy: bool,
+    /// `default.audio.sink`'s name.
+    pub default: Option<String>,
+    /// The device sinks, in id order.
+    pub sinks: Vec<Sink>,
+    /// The audio devices, in id order.
+    pub devices: Vec<OutputDevice>,
+}
+
+impl Outputs {
+    /// The default sink, if it is a device's.
+    pub fn default_sink(&self) -> Option<&Sink> {
+        let name = self.default.as_deref()?;
+        self.sinks.iter().find(|s| s.name == name)
+    }
+
+    pub fn sink(&self, name: &str) -> Option<&Sink> {
+        self.sinks.iter().find(|s| s.name == name)
+    }
+
+    pub fn device(&self, id: u32) -> Option<&OutputDevice> {
+        self.devices.iter().find(|d| d.id == id)
+    }
 }
 
 /// A property as a string: PipeWire gives some as numbers or booleans.
@@ -94,6 +183,52 @@ fn prop_str(props: &Map<String, Value>, key: &str) -> Option<String> {
 
 fn prop_u32(props: &Map<String, Value>, key: &str) -> Option<u32> {
     prop_str(props, key)?.parse().ok().filter(|&n| n > 0)
+}
+
+/// A property as a number, 0 included (a card's profile device can be 0).
+fn prop_index(props: &Map<String, Value>, key: &str) -> Option<u64> {
+    prop_str(props, key)?.parse().ok()
+}
+
+/// A route's `info`: a count, then keys and values one after another
+/// (`[4, "port.type", "headphones", …]`).
+fn route_info<'a>(route: &'a Value, key: &str) -> Option<&'a str> {
+    let info = route.get("info")?.as_array()?;
+    info.get(1..)?
+        .chunks(2)
+        .find(|kv| kv.first().and_then(Value::as_str) == Some(key))
+        .and_then(|kv| kv.get(1)?.as_str())
+}
+
+fn is_output(route: &Value) -> bool {
+    route.get("direction").and_then(Value::as_str) == Some("Output")
+}
+
+fn route_name(route: &Value) -> Option<&str> {
+    route.get("name").and_then(Value::as_str)
+}
+
+/// A route serves a sink: its `device` (a route's) or `devices` (each of
+/// `EnumRoute`'s) is the sink's `card.profile.device`. A sink without one
+/// (some Bluetooth devices) is served by every output route.
+fn serves(route: &Value, profile_device: Option<u64>) -> bool {
+    let Some(want) = profile_device else {
+        return true;
+    };
+    route.get("device").and_then(Value::as_u64) == Some(want)
+        || route
+            .get("devices")
+            .and_then(Value::as_array)
+            .is_some_and(|all| all.iter().any(|d| d.as_u64() == Some(want)))
+}
+
+/// A metadata value as JSON: pw-dump parses `Spa:String:JSON` values, but
+/// a value may still come as the string of one.
+fn metadata_json(value: &Value) -> Value {
+    match value {
+        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| value.clone()),
+        v => v.clone(),
+    }
 }
 
 fn prop_true(props: &Map<String, Value>, key: &str) -> bool {
@@ -124,11 +259,19 @@ impl Graph {
             else {
                 continue;
             };
+            let kind = object.get("type").and_then(Value::as_str);
+            // A metadata object has no `info`: its entries are beside it.
+            if kind == Some("PipeWire:Interface:Metadata") {
+                self.apply_metadata(id, object);
+                continue;
+            }
             let info = object.get("info").filter(|i| !i.is_null());
             let Some(info) = info else {
                 self.nodes.remove(&id);
                 self.links.remove(&id);
                 self.clients.remove(&id);
+                self.devices.remove(&id);
+                self.defaults.remove(&id);
                 continue;
             };
             let props = || {
@@ -137,7 +280,18 @@ impl Graph {
                     .cloned()
                     .unwrap_or_default()
             };
-            match object.get("type").and_then(Value::as_str) {
+            match kind {
+                Some("PipeWire:Interface:Device") => {
+                    let device = self.devices.entry(id).or_default();
+                    device.props = props();
+                    let params = |key| info.pointer(key).and_then(Value::as_array).cloned();
+                    if let Some(routes) = params("/params/Route") {
+                        device.routes = routes;
+                    }
+                    if let Some(all) = params("/params/EnumRoute") {
+                        device.all_routes = all;
+                    }
+                }
                 Some("PipeWire:Interface:Node") => {
                     self.nodes.insert(
                         id,
@@ -169,6 +323,120 @@ impl Graph {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Merges a metadata update into the `default` metadata's entries.
+    fn apply_metadata(&mut self, id: u32, object: &Value) {
+        let name = object
+            .pointer("/props/metadata.name")
+            .and_then(Value::as_str);
+        if name != Some("default") {
+            return;
+        }
+        let entries = self.defaults.entry(id).or_default();
+        let updates = object.get("metadata").and_then(Value::as_array);
+        for entry in updates.into_iter().flatten() {
+            if entry.get("subject").and_then(Value::as_u64) != Some(0) {
+                continue;
+            }
+            let Some(key) = entry.get("key").and_then(Value::as_str) else {
+                continue;
+            };
+            match entry.get("value") {
+                None | Some(Value::Null) => {
+                    entries.remove(key);
+                }
+                Some(value) => {
+                    entries.insert(key.to_owned(), metadata_json(value));
+                }
+            }
+        }
+    }
+
+    /// The outputs: the device sinks, the devices and the default sink.
+    pub fn outputs(&self) -> Outputs {
+        let default = self
+            .defaults
+            .values()
+            .find_map(|e| e.get("default.audio.sink"))
+            .and_then(|v| v.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut ids: Vec<u32> = self.nodes.keys().copied().collect();
+        ids.sort_unstable();
+        let sinks = ids
+            .into_iter()
+            .filter_map(|id| {
+                let props = &self.nodes[&id].props;
+                if self.class(id) != "Audio/Sink"
+                    || prop_true(props, "node.virtual")
+                    || self.link_group(id).is_some()
+                {
+                    return None;
+                }
+                let name = prop_str(props, "node.name")?;
+                // strata's role loopbacks (nix/media-roles.nix) are
+                // virtual already; never count them in any case.
+                if name.starts_with("strata.") {
+                    return None;
+                }
+                let device = prop_u32(props, "device.id")?;
+                let profile_device = prop_index(props, "card.profile.device");
+                let (port, unavailable) = match self.devices.get(&device) {
+                    Some(d) => (
+                        d.routes
+                            .iter()
+                            .find(|r| is_output(r) && serves(r, profile_device))
+                            .and_then(|r| {
+                                let name = route_name(r)?.to_owned();
+                                let kind = route_info(r, "port.type").unwrap_or_default();
+                                Some(Port {
+                                    headphones: matches!(kind, "headphones" | "headset")
+                                        || name.contains("headphones")
+                                        || name.contains("headset"),
+                                    description: r
+                                        .get("description")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned),
+                                    name,
+                                })
+                            }),
+                        d.all_routes
+                            .iter()
+                            .filter(|r| is_output(r) && serves(r, profile_device))
+                            .filter(|r| r.get("available").and_then(Value::as_str) == Some("no"))
+                            .filter_map(|r| route_name(r).map(str::to_owned))
+                            .collect(),
+                    ),
+                    None => (None, Vec::new()),
+                };
+                Some(Sink {
+                    name,
+                    device,
+                    port,
+                    unavailable,
+                })
+            })
+            .collect();
+        let mut devices: Vec<OutputDevice> = self
+            .devices
+            .iter()
+            .filter(|(_, d)| prop_str(&d.props, "media.class").as_deref() == Some("Audio/Device"))
+            .map(|(&id, d)| OutputDevice {
+                id,
+                description: prop_str(&d.props, "device.description")
+                    .or_else(|| prop_str(&d.props, "device.alias"))
+                    .or_else(|| prop_str(&d.props, "device.name")),
+                bluetooth: prop_str(&d.props, "device.api").as_deref() == Some("bluez5"),
+            })
+            .collect();
+        devices.sort_by_key(|d| d.id);
+        Outputs {
+            policy: !self.defaults.is_empty(),
+            default,
+            sinks,
+            devices,
         }
     }
 

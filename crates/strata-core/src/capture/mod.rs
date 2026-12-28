@@ -39,7 +39,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
 use crate::state::StateHub;
-pub use graph::{Found, Kind};
+pub use graph::{Found, Kind, Outputs};
 use video::Holder;
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -548,16 +548,28 @@ pub async fn follow_cameras(tx: mpsc::UnboundedSender<Input>) {
 /// The longest wait before starting `pw-dump` again.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
+/// Where the outputs go (crate::media, #567): each change, and `None`
+/// while `pw-dump` is not running.
+pub type OutputsTx = mpsc::UnboundedSender<Option<Outputs>>;
+
 /// Runs `program --monitor` (`pw-dump`) for as long as strata-core runs,
 /// starting it again with a growing wait whenever it exits (PipeWire
-/// restarted, or is not there yet).
-pub async fn follow_pipewire(program: String, tx: mpsc::UnboundedSender<Input>) {
+/// restarted, or is not there yet). The same graph gives the outputs to
+/// `outputs`, if given.
+pub async fn follow_pipewire(
+    program: String,
+    tx: mpsc::UnboundedSender<Input>,
+    outputs: Option<OutputsTx>,
+) {
     let mut backoff = Duration::from_secs(1);
     loop {
         let started = tokio::time::Instant::now();
-        let result = monitor(&program, &tx).await;
+        let result = monitor(&program, &tx, outputs.as_ref()).await;
         if tx.send(Input::Pipewire(None)).is_err() {
             return;
+        }
+        if let Some(outputs) = &outputs {
+            let _ = outputs.send(None);
         }
         match result {
             Ok(()) => tracing::info!("capture: {program} exited"),
@@ -572,8 +584,12 @@ pub async fn follow_pipewire(program: String, tx: mpsc::UnboundedSender<Input>) 
 }
 
 /// One run of `pw-dump --monitor`, folding its output into a graph and
-/// sending what is captured whenever that changes.
-async fn monitor(program: &str, tx: &mpsc::UnboundedSender<Input>) -> std::io::Result<()> {
+/// sending what is captured, and the outputs, whenever they change.
+async fn monitor(
+    program: &str,
+    tx: &mpsc::UnboundedSender<Input>,
+    outputs_tx: Option<&OutputsTx>,
+) -> std::io::Result<()> {
     let mut child = tokio::process::Command::new(program)
         .args(["--monitor", "--no-colors"])
         .stdin(std::process::Stdio::null())
@@ -584,6 +600,7 @@ async fn monitor(program: &str, tx: &mpsc::UnboundedSender<Input>) -> std::io::R
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut stream = Stream::default();
     let mut last: Option<Vec<Found>> = None;
+    let mut last_outputs: Option<Outputs> = None;
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let n = stdout.read(&mut chunk).await?;
@@ -606,6 +623,14 @@ async fn monitor(program: &str, tx: &mpsc::UnboundedSender<Input>) -> std::io::R
                     return Ok(());
                 }
                 last = Some(found);
+            }
+            if let Some(outputs_tx) = outputs_tx {
+                let outputs = stream.graph.outputs();
+                if last_outputs.as_ref() != Some(&outputs) {
+                    // The watch stopping is no reason to stop capture.
+                    let _ = outputs_tx.send(Some(outputs.clone()));
+                    last_outputs = Some(outputs);
+                }
             }
         }
     }
