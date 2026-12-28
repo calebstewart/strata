@@ -594,10 +594,10 @@ When the audio output that was playing goes away, strata pauses what was playing
 
 So that none of it plays from the speakers in the meantime, the option also adds a WirePlumber script, the unplug guard (`~/.local/share/wireplumber/scripts/strata/unplug-guard.lua`, loaded by `~/.config/wireplumber/wireplumber.conf.d/50-strata-unplug-guard.conf`). It works in two ways:
 
-- **A sink that goes away:** WirePlumber waits 1 s before it moves that sink's streams to the next output, so they are silent while strata pauses the players. Other apps (a game, a call) are silent for that second too, then carry on on the next output.
+- **A sink that goes away:** WirePlumber waits 1 s before it moves that sink's streams to the next output, so they are silent while strata pauses the players. Other apps (a game, a call) are silent for that second too, then carry on on the next output. A Bluetooth profile switch (to the headset's mic for a call) makes a new sink of the same device, and that ends the wait at once. The same wait applies when the headphones of a jack whose headphones and speakers are separate outputs (SOF laptops) are pulled out.
 - **Headphones pulled from a jack that shares a node with the speakers:** the speakers come on muted, and are unmuted after 1 s. The mute is never saved, so a crash cannot leave them muted.
 
-It also turns off WirePlumber's own pause on unplug (`linking.pause-playback`). Its hold lasts only while its pause request is in flight, so a player that answers quickly is moved to the speakers with its sound still queued. strata pauses instead. A change to the option restarts WirePlumber, and streams pause for a moment, once.
+It also turns off WirePlumber's own pause on unplug (`linking.pause-playback`). Its hold lasts only while its pause request is in flight, so a player that answers quickly is moved to the speakers with its sound still queued. strata pauses instead. A change to the option restarts WirePlumber, and streams pause for a moment, once. If the script does not load in your WirePlumber (it is written for 0.5), WirePlumber starts without it and logs why: media is still paused, just not held back.
 
 ## Power
 

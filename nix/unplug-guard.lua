@@ -4,21 +4,27 @@
 --
 -- Two guards, one for each way sound gets out:
 --
--- * Hold. The default sink is removed (a Bluetooth or USB headset, a
---   dock), or the default moves off a sink that failed (state "error") or
---   is gone. WirePlumber would relink its streams to the next sink in the
+-- * Hold. WirePlumber would relink the streams to the next sink in the
 --   next rescan. For HOLD_MSEC no rescan runs: the streams stay unlinked,
---   so silent, and one rescan follows. WirePlumber's own
---   linking/mpris-pause.lua holds rescans too, but only while its Pause
---   call is in flight: a player that answers before the rescan (Chromium,
---   in ~20 ms) is relinked with its queue still playing. strata turns that
---   script's setting off (linking.pause-playback) and pauses itself.
+--   so silent, and one rescan follows. It holds when:
+--   - the default sink is removed (a Bluetooth or USB headset, a dock),
+--     unless a new sink of the same device appears (a Bluetooth profile
+--     switch, A2DP to HFP for a call), which ends the hold at once;
+--   - the default moves off a sink that failed (state "error");
+--   - the default moves off a sink whose headphones or headset route now
+--     says nothing is plugged in (a jack whose headphones and speakers are
+--     nodes of their own, as SOF/UCM cards have them).
+--   WirePlumber's own linking/mpris-pause.lua holds rescans too, but only
+--   while its Pause call is in flight: a player that answers before the
+--   rescan (Chromium, in ~20 ms) is relinked with its queue still
+--   playing. strata turns its setting off (linking.pause-playback) and
+--   strata-core pauses.
 -- * Mute. The default sink stays, but its device switches it from a
---   headphones or headset port that now says nothing is plugged in to
---   another (a laptop's jack, one node for both). The new route is applied
+--   headphones or headset route that now says nothing is plugged in to
+--   another (a jack with one node for both). The new route is applied
 --   muted, as part of WirePlumber's own select-routes step (save = false:
---   never stored), and unmuted after HOLD_MSEC, only if this script muted
---   it.
+--   never stored), and unmuted after HOLD_MSEC if it still reads muted
+--   and no later mute took over.
 --
 -- A sink counts if it is an Audio/Sink that is not virtual, not a filter
 -- (node.link-group) and not one of strata's role sinks (strata.*).
@@ -33,9 +39,15 @@ HOLD_MSEC = 1000
 last_default = nil
 states = {}
 
--- The hold: until when no rescan runs, and whether one was stopped.
+-- The hold: its timer, the device whose sink went (a new sink of it ends
+-- the hold), and whether a rescan was stopped.
 hold_source = nil
+held_device = nil
 held_rescan = false
+
+-- The jack mute's pending unmute, by device: a newer mute replaces it.
+unmute_tokens = {}
+next_token = 0
 
 function guarded (props)
   if props == nil then
@@ -75,21 +87,102 @@ function sinkNode (name)
   }
 end
 
-function hold (why)
+function deviceOf (node)
+  local id = node.properties ["device.id"]
+  if id == nil then
+    return nil
+  end
+  return cutils.get_object_manager ("device"):lookup {
+    Constraint { "bound-id", "=", id, type = "gobject" },
+  }
+end
+
+-- A route's `port.type`, from its info: a count, then keys and values.
+function portType (route)
+  local info = route.info
+  if type (info) ~= "table" then
+    return nil
+  end
+  for i, v in ipairs (info) do
+    if v == "port.type" then
+      return info [i + 1]
+    end
+  end
+  return nil
+end
+
+function headphones (route)
+  local kind = portType (route)
+  local name = (route.name or ""):lower ()
+  return kind == "headphones" or kind == "headset"
+      or name:find ("headphone") ~= nil or name:find ("headset") ~= nil
+end
+
+-- The device's output route: by index, or the active one for `cpd`.
+function findRoute (device, param_id, index, cpd)
+  for p in device:iterate_params (param_id) do
+    local route = cutils.parseParam (p, param_id)
+    if route and route.direction == "Output" then
+      if index ~= nil and route.index == index then
+        return route
+      end
+      if index == nil and route.device == cpd then
+        return route
+      end
+    end
+  end
+  return nil
+end
+
+function routeMuted (route)
+  local props = route.props and route.props.properties
+  return props ~= nil and props.mute == true
+end
+
+-- The sink plays to a headphones or headset route that is now unplugged.
+function jackUnplugged (node)
+  local device = deviceOf (node)
+  local cpd = tonumber (node.properties ["card.profile.device"])
+  if device == nil or cpd == nil then
+    return false
+  end
+  local active = findRoute (device, "Route", nil, cpd)
+  if active == nil or not headphones (active) then
+    return false
+  end
+  local enum = findRoute (device, "EnumRoute", active.index, cpd)
+  return enum ~= nil and enum.available == "no"
+end
+
+function rescan ()
+  local source = Plugin.find ("standard-event-source")
+  if source ~= nil then
+    source:call ("schedule-rescan", "linking")
+  end
+end
+
+function release (why)
+  if hold_source ~= nil then
+    hold_source:destroy ()
+    hold_source = nil
+  end
+  held_device = nil
+  log:info ("hold over: " .. why)
+  if held_rescan then
+    held_rescan = false
+    rescan ()
+  end
+end
+
+function hold (why, device_id)
   log:info ("holding rescans for " .. HOLD_MSEC .. " ms: " .. why)
   if hold_source ~= nil then
     hold_source:destroy ()
   end
+  held_device = device_id
   hold_source = Core.timeout_add (HOLD_MSEC, function ()
     hold_source = nil
-    if held_rescan then
-      held_rescan = false
-      log:info ("hold over: rescanning")
-      local source = Plugin.find ("standard-event-source")
-      if source ~= nil then
-        source:call ("schedule-rescan", "linking")
-      end
-    end
+    release ("its time is up")
     return false
   end)
 end
@@ -112,13 +205,32 @@ SimpleEventHook {
       return
     end
     if name == defaultSink () or name == last_default then
-      hold ("the default sink " .. name .. " was removed")
+      hold ("the default sink " .. name .. " was removed", props ["device.id"])
     end
   end
 }:register ()
 
--- The default moved: off a sink that failed or is gone, it is an unplug;
--- off one that is fine, a pick by hand.
+-- A new sink of the device whose sink went: a profile switch, not an
+-- unplug.
+SimpleEventHook {
+  name = "strata/unplug-guard@sink-added",
+  interests = {
+    EventInterest {
+      Constraint { "event.type", "=", "node-added" },
+      Constraint { "media.class", "=", "Audio/Sink" },
+    },
+  },
+  execute = function (event)
+    local props = event:get_subject ().properties
+    if hold_source ~= nil and held_device ~= nil
+        and props ["device.id"] == held_device and guarded (props) then
+      release ("a new sink of the same device: " .. tostring (props ["node.name"]))
+    end
+  end
+}:register ()
+
+-- The default moved: off a sink that failed, or whose headphones were
+-- pulled out, it is an unplug; off one that is fine, a pick by hand.
 SimpleEventHook {
   name = "strata/unplug-guard@default-changed",
   interests = {
@@ -135,12 +247,14 @@ SimpleEventHook {
       return
     end
     local node = sinkNode (was)
-    if node == nil then
+    if node == nil or not guarded (node.properties) then
       -- Gone: the removal already held, if it was a guarded sink.
       return
     end
-    if guarded (node.properties) and states [was] == "error" then
-      hold ("the default moved off " .. was .. ", which failed")
+    if states [was] == "error" then
+      hold ("the default moved off " .. was .. ", which failed", nil)
+    elseif jackUnplugged (node) then
+      hold ("the default moved off " .. was .. ", whose headphones were pulled out", nil)
     end
   end
 }:register ()
@@ -193,43 +307,6 @@ SimpleEventHook {
     end
   end
 }:register ()
-
--- A route's `port.type`, from its info: a count, then keys and values.
-function portType (route)
-  local info = route.info
-  if type (info) ~= "table" then
-    return nil
-  end
-  for i, v in ipairs (info) do
-    if v == "port.type" then
-      return info [i + 1]
-    end
-  end
-  return nil
-end
-
-function headphones (route)
-  local kind = portType (route)
-  local name = route.name or ""
-  return kind == "headphones" or kind == "headset"
-      or name:find ("headphone") ~= nil or name:find ("headset") ~= nil
-      or name:find ("Headphone") ~= nil or name:find ("Headset") ~= nil
-end
-
-function findRoute (device, param_id, index, cpd)
-  for p in device:iterate_params (param_id) do
-    local route = cutils.parseParam (p, param_id)
-    if route and route.direction == "Output" then
-      if index ~= nil and route.index == index then
-        return route
-      end
-      if index == nil and route.device == cpd then
-        return route
-      end
-    end
-  end
-  return nil
-end
 
 function setMute (device, index, cpd, mute)
   device:set_param ("Route", Pod.Object {
@@ -309,10 +386,20 @@ SimpleEventHook {
         tostring (old.name), new.index, HOLD_MSEC))
 
     local index = new.index
+    local dev_id = device ["bound-id"]
+    next_token = next_token + 1
+    local token = next_token
+    unmute_tokens [dev_id] = token
     Core.timeout_add (HOLD_MSEC, function ()
+      if unmute_tokens [dev_id] ~= token then
+        return false
+      end
+      unmute_tokens [dev_id] = nil
       local ok, err = pcall (function ()
         local now = findRoute (device, "Route", nil, cpd)
-        if now ~= nil and now.index == index then
+        -- Still the route muted, and still muted: unmuted by hand or
+        -- switched since, it is left as it is.
+        if now ~= nil and now.index == index and routeMuted (now) then
           setMute (device, index, cpd, false)
           log:info (device, string.format ("route %d unmuted", index))
         end

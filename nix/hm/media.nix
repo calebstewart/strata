@@ -6,7 +6,11 @@
 #
 # WirePlumber reads scripts and wireplumber.conf.d only when it starts, so
 # a change to either restarts it (streams pause for a moment, once), as the
-# media ducking fragment does (hm/notifications.nix).
+# media ducking fragment does (hm/notifications.nix). home-manager runs
+# onChange only for a file that is new or changed, never for one removed:
+# so both files stay while strata is on, and the fragment says `{}` with
+# the option off. Turning it off then changes the fragment, and the
+# restart drops the guard.
 {
   lib,
   config,
@@ -22,13 +26,14 @@ let
   '';
 in
 {
-  config = lib.mkIf (cfg.enable && cfg.media.pauseOnUnplug) {
+  config = lib.mkIf cfg.enable {
+    # Loaded only through the fragment below; unused with the option off.
     xdg.dataFile.${guard.scriptPath} = {
       source = guard.script;
-      onChange = restartWirePlumber;
+      onChange = lib.optionalString cfg.media.pauseOnUnplug restartWirePlumber;
     };
     xdg.configFile."wireplumber/wireplumber.conf.d/50-strata-unplug-guard.conf" = {
-      text = guard.wireplumber;
+      text = if cfg.media.pauseOnUnplug then guard.wireplumber else guard.off;
       onChange = restartWirePlumber;
     };
   };

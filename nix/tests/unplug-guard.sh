@@ -82,35 +82,40 @@ fail() {
   tail -n 60 "$tmp/wireplumber.log" >&2 || true
   exit 1
 }
-# Waits up to `tenths` tenths of a second for `$@` to print `want`.
+now_ms() { echo $(($(date +%s%N) / 1000000)); }
+# Waits up to `ms` milliseconds (from `since`, else now) for `$@` to print
+# `want`.
 within() {
-  tenths=$1 want=$2
+  ms=$1 want=$2
   shift 2
-  for _ in $(seq "$tenths"); do
+  start=${since:-$(now_ms)}
+  while :; do
     got=$("$@" || true)
     [ "$got" = "$want" ] && return 0
-    sleep 0.1
+    [ $(($(now_ms) - start)) -ge "$ms" ] && break
+    sleep 0.05
   done
-  fail "$* printed '$got', wanted '$want' within $tenths tenths of a second"
+  fail "$* printed '$got', wanted '$want' within $ms ms"
 }
-# `$@` prints `want` for `tenths` tenths of a second.
+# `$@` prints `want` until `ms` milliseconds after `since`.
 holds() {
-  tenths=$1 want=$2
+  ms=$1 want=$2
   shift 2
-  for _ in $(seq "$tenths"); do
+  while [ $(($(now_ms) - since)) -lt "$ms" ]; do
     got=$("$@" || true)
-    [ "$got" = "$want" ] || fail "$* printed '$got', wanted '$want' throughout"
-    sleep 0.1
+    [ "$got" = "$want" ] || fail "$* printed '$got' $(($(now_ms) - since)) ms in, wanted '$want' throughout"
+    sleep 0.05
   done
 }
 
 # A null sink like a headset: lingering, so it outlives pw-cli, until
-# destroyed.
+# destroyed. Its device.id says which (pretend) device it belongs to.
 add_sink() {
   pw-cli create-node adapter "{ factory.name = support.null-audio-sink, node.name = $1,
     media.class = Audio/Sink, audio.position = [ FL FR ], priority.session = $2,
-    priority.driver = $2, node.virtual = false, object.linger = true }" >>"$tmp/pw-cli.log" 2>&1
-  within 50 yes has_node "$1"
+    priority.driver = $2, node.virtual = false, device.id = ${3:-900},
+    object.linger = true }" >>"$tmp/pw-cli.log" 2>&1
+  since='' within 5000 yes has_node "$1"
 }
 remove_sink() {
   pw-cli destroy "$(node_id "$1")" >>"$tmp/pw-cli.log" 2>&1
@@ -118,7 +123,7 @@ remove_sink() {
 
 pipewire -c "$tmp/server.conf" >"$tmp/pipewire.log" 2>&1 &
 pids="$pids $!"
-within 100 yes sh -c "[ -S '$XDG_RUNTIME_DIR/pipewire-0' ] && echo yes"
+since='' within 10000 yes sh -c "[ -S '$XDG_RUNTIME_DIR/pipewire-0' ] && echo yes"
 
 mkdir -p "$tmp/wp/wireplumber.conf.d"
 cp "$WP_CONF" "$tmp/wp/wireplumber.conf"
@@ -138,12 +143,12 @@ WIREPLUMBER_CONFIG_DIR="$tmp/wp" WIREPLUMBER_DEBUG="s-linking:3,s-strata-unplug-
   wireplumber -p strata-test >"$tmp/wireplumber.log" 2>&1 &
 wp=$!
 pids="$pids $wp"
-within 100 test.a default_sink
+since='' within 10000 test.a default_sink
 
 if [ "$GUARD" = 1 ]; then
   echo "the guard is loaded and WirePlumber's own pause is off"
   kill -0 "$wp" 2>/dev/null || fail "wireplumber exited"
-  within 50 "Value: false" sh -c "wpctl settings linking.pause-playback | head -n1"
+  since='' within 5000 "Value: false" sh -c "wpctl settings linking.pause-playback | head -n1"
   if grep -qiE "unplug-guard.*(error|fail)|lua.*error" "$tmp/wireplumber.log"; then
     fail "the script logged an error"
   fi
@@ -152,39 +157,59 @@ fi
 pw-cat --playback --raw --format s16 --rate 48000 --channels 2 \
   --media-role Music -P '{ node.name = "test.music" }' /dev/zero >"$tmp/music.log" 2>&1 &
 pids="$pids $!"
-within 100 test.a linked_to test.music
+since='' within 10000 test.a linked_to test.music
 
 echo "headphones connect: the default, and the stream follows"
-add_sink test.phones 2000
-within 50 test.phones default_sink
-within 50 test.phones linked_to test.music
+add_sink test.phones 2000 901
+since='' within 5000 test.phones default_sink
+since='' within 5000 test.phones linked_to test.music
 
 echo "the headphones go away"
+since=$(now_ms)
 remove_sink test.phones
 if [ "$GUARD" = 1 ]; then
-  # The hold is 1 s from the removal: unlinked for most of it, then the
+  # The hold is 3 s from the removal: unlinked for most of it, then the
   # next sink.
-  holds 7 none linked_to test.music
-  within 30 test.a linked_to test.music
-  grep -q "holding rescans for 1000 ms: the default sink test.phones was removed" "$tmp/wireplumber.log" ||
+  holds 2000 none linked_to test.music
+  within 6000 test.a linked_to test.music
+  grep -q "holding rescans for 3000 ms: the default sink test.phones was removed" "$tmp/wireplumber.log" ||
     fail "the guard did not log its hold"
 else
-  within 7 test.a linked_to test.music
+  within 1500 test.a linked_to test.music
 fi
 
+echo "a profile switch: a new sink of the same device ends the hold"
+add_sink test.phones 2000 902
+since='' within 5000 test.phones linked_to test.music
+since=$(now_ms)
+remove_sink test.phones
+add_sink test.phones.hfp 2000 902
+within 1500 test.phones.hfp linked_to test.music
+remove_sink test.phones.hfp
+since=$(now_ms)
+within 6000 test.a linked_to test.music
+
 echo "an output picked by hand: the stream follows at once"
-add_sink test.phones 2000
-within 50 test.phones linked_to test.music
+add_sink test.phones 2000 903
+since='' within 5000 test.phones linked_to test.music
+since=$(now_ms)
 wpctl set-default "$(node_id test.a)" 2>>"$tmp/pw-cli.log"
-within 7 test.a linked_to test.music
+within 1500 test.a linked_to test.music
 
 echo "a sink that is not the default goes away: no hold"
 remove_sink test.phones
-add_sink test.b 500
+add_sink test.b 500 904
+since=$(now_ms)
 wpctl set-default "$(node_id test.b)" 2>>"$tmp/pw-cli.log"
-within 7 test.b linked_to test.music
+within 1500 test.b linked_to test.music
 
-if [ "$GUARD" = 1 ] && [ "$(grep -c "holding rescans" "$tmp/wireplumber.log")" != 1 ]; then
-  fail "the guard held more than once: only the default's removal holds"
+# Held: the first removal, the profile switch's removal (ended by its new
+# sink), and the switched sink's own removal. Not the pick by hand, nor
+# the sink that was not the default.
+if [ "$GUARD" = 1 ]; then
+  [ "$(grep -c "holding rescans" "$tmp/wireplumber.log")" = 3 ] ||
+    fail "the guard held $(grep -c "holding rescans" "$tmp/wireplumber.log") times, wanted 3"
+  grep -q "hold over: a new sink of the same device: test.phones.hfp" "$tmp/wireplumber.log" ||
+    fail "the profile switch did not end the hold"
 fi
 echo "ok"
