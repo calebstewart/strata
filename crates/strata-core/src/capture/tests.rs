@@ -238,7 +238,7 @@ async fn unreadable_output_ends_the_run() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let result = tokio::time::timeout(
         Duration::from_secs(10),
-        monitor(program.to_str().unwrap(), &tx),
+        monitor(program.to_str().unwrap(), &tx, None),
     )
     .await
     .expect("returned without waiting for pw-dump to exit");

@@ -18,7 +18,8 @@ QtObject {
     // saver at low battery, and the profile back, #412) or "sounds"
     // (strata's own sound level, #425) or "display" (a monitor plugged in
     // or unplugged, #439) or "layout" (the keyboard layout switched,
-    // #439); empty before the first call.
+    // #439) or "unplug" (media paused as its output went away, #567);
+    // empty before the first call.
     property string kind: ""
     property bool shown: false
     // The overlay is open: hide, and ignore calls until it closes.
@@ -34,7 +35,7 @@ QtObject {
 
     // A key changed `k`'s level. False for an unknown kind.
     function show(k) {
-        if (k !== "volume" && k !== "sounds" && k !== "brightness" && k !== "mic" && k !== "power" && k !== "focus" && k !== "night" && k !== "saver" && k !== "display" && k !== "layout")
+        if (k !== "volume" && k !== "sounds" && k !== "brightness" && k !== "mic" && k !== "power" && k !== "focus" && k !== "night" && k !== "saver" && k !== "display" && k !== "layout" && k !== "unplug")
             return false;
         if (suppressed)
             return true;
@@ -43,7 +44,7 @@ QtObject {
             showing();
             shown = true;
         }
-        holdTimer.interval = k === "power" || k === "saver" || k === "display" ? powerHold : k === "focus" || k === "night" || k === "layout" ? focusHold : hold;
+        holdTimer.interval = k === "power" || k === "saver" || k === "display" || k === "unplug" ? powerHold : k === "focus" || k === "night" || k === "layout" ? focusHold : hold;
         holdTimer.restart();
         return true;
     }

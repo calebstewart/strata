@@ -584,6 +584,14 @@ programs.strata.notifications.sound.duckMedia = {
 };
 ```
 
+### Pausing on unplug
+
+When the audio output that was playing goes away, strata pauses what was playing, so it does not carry on out loud from the speakers. That covers headphones pulled from the jack, a USB headset unplugged, a Bluetooth headset switched off or out of range, and a dock with its own audio pulled out. A "Paused" pill names the device. Players stay paused: press play to go on.
+
+| Option | Default | |
+|---|---|---|
+| `media.pauseOnUnplug` | `true` | Pause every playing MPRIS player when the default output goes away. Connecting a device still switches to it (WirePlumber's choice), and pauses nothing. So do an output or port picked by hand, a Bluetooth profile switch, and PipeWire or WirePlumber restarting. Apps without MPRIS (most games) keep playing |
+
 ## Power
 
 The [Power mode and Charge limit tiles](usage.md#status-line-and-overlay) need no options: Power mode appears with power-profiles-daemon (`services.power-profiles-daemon.enable` on NixOS), and Charge limit with a battery that has `charge_control_end_threshold` and UPower 1.90 or later. Both daemons run as root and do the privileged part themselves; their polkit policies let the active session switch the profile and turn the limit on and off without a password.

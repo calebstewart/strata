@@ -8,7 +8,9 @@
 // switches to power saver at low battery and back (#412, PowerSaverState),
 // watched from its `power` part, and when a monitor is plugged in or
 // unplugged and the keyboard layout switches (#439, DisplayState and
-// LayoutState), watched from its `display` and `keyboard` parts.
+// LayoutState), watched from its `display` and `keyboard` parts, and when
+// strata paused the players because their output went away (#567,
+// UnplugState), watched from its `media` part.
 // Shift+Volume sets strata's own sound
 // level (#425) and shows it as the "sounds" pill, a bell, with the level the
 // key's `strata sound` command reported.
@@ -130,6 +132,14 @@ Scope {
         onChanged: state.show("layout")
     }
 
+    // The unplug pill (#567): players paused as their output went away.
+    UnplugState {
+        id: unplugState
+
+        part: StrataState.connected ? (StrataState.parts.media ?? null) : null
+        onChanged: state.show("unplug")
+    }
+
     OsdState {
         id: state
 
@@ -224,6 +234,8 @@ Scope {
             displayPlugged: displayState.plugged
             layoutWord: layoutState.word
             layoutDetail: layoutState.detail
+            unplugWord: unplugState.word
+            unplugDetail: unplugState.detail
 
             x: pill.shadowRoom
             width: implicitWidth

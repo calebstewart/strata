@@ -301,6 +301,9 @@ let
         # Capture in use (crates/strata-core/src/capture): PipeWire's graph
         # is followed with pw-dump --monitor.
         capture.pwDump = lib.getExe' pkgs.pipewire "pw-dump";
+        # Pausing media when the output goes away (#567), from the same
+        # pw-dump (crates/strata-core/src/media).
+        media = { inherit (cfg.media) pauseOnUnplug; };
         # The polkit authentication agent (hm/polkit.nix,
         # crates/strata-core/src/polkit).
         polkit = { inherit (cfg.polkit) enable maxFailures; };

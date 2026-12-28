@@ -58,6 +58,7 @@ pub struct Config {
     pub recordings: RecordingsConfig,
     pub share: ShareConfig,
     pub capture: CaptureConfig,
+    pub media: MediaConfig,
     pub polkit: PolkitConfig,
     pub bluetooth: BluetoothConfig,
     pub firmware: FirmwareConfig,
@@ -110,6 +111,7 @@ impl Default for Config {
             recordings: RecordingsConfig::default(),
             share: ShareConfig::default(),
             capture: CaptureConfig::default(),
+            media: MediaConfig::default(),
             polkit: PolkitConfig::default(),
             bluetooth: BluetoothConfig::default(),
             firmware: FirmwareConfig::default(),
@@ -593,6 +595,22 @@ impl Default for CaptureConfig {
     fn default() -> Self {
         Self {
             pw_dump: "pw-dump".into(),
+        }
+    }
+}
+
+/// Media (crate::media, #567), from `programs.strata.media`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaConfig {
+    /// Pause the players when the output that was playing goes away.
+    pub pause_on_unplug: bool,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            pause_on_unplug: true,
         }
     }
 }

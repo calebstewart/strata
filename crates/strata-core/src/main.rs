@@ -94,6 +94,7 @@ mod hyprdialog;
 mod keys;
 mod location;
 mod logind;
+mod media;
 mod nightlight;
 mod notifications;
 mod palette;
@@ -463,6 +464,7 @@ async fn run(config: Config) -> Result<(), String> {
     let dialog_hypr = hypr.clone();
     // Capture in use (#288): read once the project service exists, below.
     let capture_program = config.capture.pw_dump.clone();
+    let pause_on_unplug = config.media.pause_on_unplug;
     let capture_terminals = vec![config.terminal.class.clone(), config.scratch.class.clone()];
 
     // Portal dialogs (#286) are centred on the asking app's monitor.
@@ -565,7 +567,18 @@ async fn run(config: Config) -> Result<(), String> {
             })
         };
         tokio::spawn(capture::run(hub.clone(), rx, windows, capture_terminals));
-        tokio::spawn(capture::follow_pipewire(capture_program, tx.clone()));
+        // Pausing media when the output goes away (#567), from the same
+        // pw-dump.
+        let outputs = pause_on_unplug.then(|| {
+            let (outputs_tx, outputs_rx) = mpsc::unbounded_channel();
+            tokio::spawn(start_media(hub.clone(), outputs_rx));
+            outputs_tx
+        });
+        tokio::spawn(capture::follow_pipewire(
+            capture_program,
+            tx.clone(),
+            outputs,
+        ));
         tokio::spawn(capture::follow_cameras(tx.clone()));
         tokio::spawn(capture::follow_state(hub.clone(), tx.clone()));
         if let Some(recorder) = &recorder {
@@ -1243,6 +1256,25 @@ async fn start_location(
             tracing::warn!("location: no system bus ({err})");
             location.set_status(false, Some("no system bus".into()));
         }
+    }
+}
+
+/// Pauses the MPRIS players on the session bus when the output goes away
+/// (#567, crate::media).
+async fn start_media(
+    hub: Arc<StateHub>,
+    outputs: mpsc::UnboundedReceiver<Option<capture::Outputs>>,
+) {
+    match zbus::Connection::session().await {
+        Ok(session) => {
+            let mpris = media::Mpris::new(session);
+            let pause: media::PausePlaying = Arc::new(move || {
+                let mpris = mpris.clone();
+                Box::pin(async move { mpris.pause_playing().await })
+            });
+            media::run(hub, outputs, pause).await;
+        }
+        Err(err) => tracing::warn!("media: no session bus ({err})"),
     }
 }
 

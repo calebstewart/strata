@@ -15,7 +15,8 @@ GlassPanel {
     id: pill
 
     // "volume", "sounds" (strata's own level, #425: the bell), "brightness",
-    // "mic", "power", "focus", "night" or "saver".
+    // "mic", "power", "focus", "night", "saver", "display", "layout" or
+    // "unplug".
     property string kind: "volume"
     // 0..100 (volume can go past 100 when set elsewhere); -1 when unknown,
     // which for the mic means its mute state is unknown too.
@@ -48,6 +49,9 @@ GlassPanel {
     property bool displayPlugged: true
     property string layoutWord: ""
     property string layoutDetail: ""
+    // The unplug pill (#567): "Paused" and "Headphones unplugged".
+    property string unplugWord: ""
+    property string unplugDetail: ""
 
     readonly property bool hasLevel: percent >= 0
     readonly property bool isPower: kind === "power"
@@ -56,12 +60,13 @@ GlassPanel {
     readonly property bool isSaver: kind === "saver"
     readonly property bool isDisplay: kind === "display"
     readonly property bool isLayout: kind === "layout"
-    // A word and a detail, the focus, night light, power saver, display and
-    // layout pills.
-    readonly property bool isWorded: isFocus || isNight || isSaver || isDisplay || isLayout
-    readonly property string word: isLayout ? layoutWord : isDisplay ? displayWord : isSaver ? saverWord : isNight ? nightWord : focusWord
-    readonly property string wordDetail: isLayout ? layoutDetail : isDisplay ? displayDetail : isSaver ? saverDetail : isNight ? nightDetail : focusDetail
-    readonly property bool wordOn: isSaver || isLayout || (isDisplay ? displayPlugged : isNight ? nightOn : focusOn)
+    readonly property bool isUnplug: kind === "unplug"
+    // A word and a detail, the focus, night light, power saver, display,
+    // layout and unplug pills.
+    readonly property bool isWorded: isFocus || isNight || isSaver || isDisplay || isLayout || isUnplug
+    readonly property string word: isUnplug ? unplugWord : isLayout ? layoutWord : isDisplay ? displayWord : isSaver ? saverWord : isNight ? nightWord : focusWord
+    readonly property string wordDetail: isUnplug ? unplugDetail : isLayout ? layoutDetail : isDisplay ? displayDetail : isSaver ? saverDetail : isNight ? nightDetail : focusDetail
+    readonly property bool wordOn: isSaver || isLayout || isUnplug || (isDisplay ? displayPlugged : isNight ? nightOn : focusOn)
     // The mic-mute key has no level to show, only on or muted; the charging
     // pill has its word and figure; the focus and night light pills their
     // word and detail.
@@ -92,7 +97,7 @@ GlassPanel {
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.iconSize * 1.25
             height: width
-            name: pill.isLayout ? "keyboard" : pill.isDisplay ? "display" : pill.isSaver ? pill.saverGlyph : pill.isNight ? "sunset" : pill.isFocus ? (pill.focusOn ? "moon" : "moon-off") : pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.kind === "sounds" ? (pill.muted ? "bell-off" : "bell") : pill.muted ? "mute" : "volume"
+            name: pill.isUnplug ? "pause" : pill.isLayout ? "keyboard" : pill.isDisplay ? "display" : pill.isSaver ? pill.saverGlyph : pill.isNight ? "sunset" : pill.isFocus ? (pill.focusOn ? "moon" : "moon-off") : pill.isPower ? (pill.plugged ? "plug" : "battery") : pill.kind === "brightness" ? "sun" : pill.kind === "mic" ? (pill.muted ? "mic-off" : "mic") : pill.kind === "sounds" ? (pill.muted ? "bell-off" : "bell") : pill.muted ? "mute" : "volume"
             color: pill.dimmed ? Theme.text3 : Theme.foreground
         }
 

@@ -1184,6 +1184,26 @@ in
       };
     };
 
+    # Media (crates/strata-core/src/media, #567).
+    media = {
+      pauseOnUnplug = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        example = false;
+        description = ''
+          Pause what is playing when the audio output it plays on goes
+          away: headphones pulled from the jack, a USB headset unplugged, a
+          Bluetooth headset switched off or out of range, a dock pulled
+          out. Without it, PipeWire moves the sound to the next output
+          (often the speakers). Every MPRIS player that is playing is
+          paused (never resumed by strata), and a pill says so. A device
+          connecting, an output or port picked by hand, and PipeWire or
+          WirePlumber restarting pause nothing. Apps without MPRIS (most
+          games) keep playing.
+        '';
+      };
+    };
+
     # Clipboard history (crates/strata-core/src/clipboard): the palette's
     # Mod+V mode. In memory only, and cleared when the screen locks.
     clipboard = {
