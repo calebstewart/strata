@@ -98,8 +98,9 @@
 # handed straight to the session as GDM does it: greetd deactivates Plymouth
 # (it gives up DRM master and keeps its last frame and its fd) instead of
 # waiting for it to exit, and strata-plymouth-handoff quits it with
-# --retain-splash once another client is master. Quitting before then closes
-# Plymouth's fd, and the fbdev restore on the last close blanks the screen.
+# --retain-splash once another client is master and has its own frames on
+# every screen. Quitting before then frees Plymouth's framebuffers while they
+# are on screen, and the kernel switches those screens off.
 # A session that never takes the display (a text greeter) gets a plain quit
 # after 10 s, which gives the console back.
 # greetd's Type=idle (which waits up to 5 s for the job queue, with the
@@ -544,25 +545,41 @@ in
               lib.makeBinPath [
                 pkgs.coreutils
                 pkgs.gawk
+                pkgs.gnugrep
               ]
             }
-            # Whether a client other than Plymouth is DRM master: debugfs
-            # lists each client with a master flag (column 4). Without
-            # debugfs (lockdown, say), whether anything else has a card
-            # open: a compositor takes master as it opens one.
+            # Whether the session has its own frames on every screen. Being
+            # master is not enough: Plymouth's exit frees its framebuffers,
+            # and the kernel switches off any screen still showing one, so a
+            # quit between the compositor taking master and its first frame
+            # turns the screens off, and the compositor's first frame then
+            # turns them back on (a full mode set: monitors resync, seconds
+            # of black). debugfs lists each DRM client with a master flag
+            # (clients, column 4), and each plane's framebuffer with the
+            # program that allocated it (state).
             session_has_display() {
               clients=$(ls /sys/kernel/debug/dri/*/clients 2>/dev/null)
-              if [ -n "$clients" ]; then
+              states=$(ls /sys/kernel/debug/dri/*/state 2>/dev/null)
+              if [ -n "$clients" ] && [ -n "$states" ]; then
                 awk 'FNR > 1 && $4 == "y" && $1 != "plymouthd" { found = 1 }
-                     END { exit !found }' $clients 2>/dev/null
+                     END { exit !found }' $clients 2>/dev/null \
+                  && ! grep -qs 'allocated by = plymouthd' $states
                 return
               fi
+              # Without debugfs (debugfs=off, or a kernel built without it;
+              # lockdown still lets these read-only files be read): whether
+              # anything else has a card open, as a compositor does as it
+              # takes master, and then a second for its first frames, which
+              # cannot be seen here.
               for fd in /proc/[0-9]*/fd/*; do
                 case $(readlink "$fd" 2>/dev/null) in
                   /dev/dri/card*)
                     pid=''${fd#/proc/}
                     pid=''${pid%%/*}
-                    [ "$(cat /proc/$pid/comm 2>/dev/null)" != plymouthd ] && return 0 ;;
+                    if [ "$(cat /proc/$pid/comm 2>/dev/null)" != plymouthd ]; then
+                      sleep 1
+                      return 0
+                    fi ;;
                 esac
               done
               return 1
@@ -572,8 +589,9 @@ in
             # greeter, or one that failed) gets the console back.
             for _ in $(seq 100); do
               if session_has_display; then
-                # Plymouth is no longer master: leave the display and the
-                # VT as they are on the way out.
+                # Plymouth's frames are off every screen and it is no
+                # longer master: leave the display and the VT as they are
+                # on the way out.
                 exec ${plymouthBin} quit --retain-splash
               fi
               sleep 0.1
