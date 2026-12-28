@@ -100,6 +100,8 @@
 # waiting for it to exit, and strata-plymouth-handoff quits it with
 # --retain-splash once another client is master. Quitting before then closes
 # Plymouth's fd, and the fbdev restore on the last close blanks the screen.
+# A session that never takes the display (a text greeter) gets a plain quit
+# after 10 s, which gives the console back.
 # greetd's Type=idle (which waits up to 5 s for the job queue, with the
 # console up) becomes simple. A text console can still come up on tty1
 # between the two: greetd writes a clear-screen there, which with the
@@ -365,9 +367,12 @@ in
         Keep the framebuffer console off tty1 (`fbcon=vc:2-63`). With
         greetd, a text console can flash between the splash and the
         session, since greetd clears tty1 and that brings the console up;
-        this stops it. The cost: an emergency or rescue shell runs on tty1
-        and cannot be seen. Boot the previous generation then, or switch to
-        tty2 (`Ctrl+Alt+F2`) where logind is running.
+        this stops it. Only for a graphical session or greeter on tty1
+        (greetd's autologin into strata, say): a text greeter there, as
+        greetd's default agreety, cannot be seen with it. The other cost: an
+        emergency or rescue shell runs on tty1 and cannot be seen. Boot the
+        previous generation then, or switch to tty2 (`Ctrl+Alt+F2`) where
+        logind is running.
       '';
     };
 
@@ -507,7 +512,14 @@ in
       services.greetd.greeterManagesPlymouth = lib.mkDefault true;
       systemd.services.greetd = {
         wants = [ "strata-plymouth-handoff.service" ];
-        after = [ "plymouth-start.service" ];
+        # Deactivated, Plymouth draws nothing: a passphrase asked for later
+        # (a crypttab disk with nofail) would not be seen. greetd waited
+        # for Plymouth before; now it waits for the disks.
+        after = [
+          "plymouth-start.service"
+          "cryptsetup.target"
+          "remote-cryptsetup.target"
+        ];
         serviceConfig = {
           # Idle only kept boot messages off the console, which the splash
           # covers.
@@ -517,26 +529,56 @@ in
       };
       systemd.services.strata-plymouth-handoff = {
         description = "Quit Plymouth once the session has the display";
-        after = [ "greetd.service" ];
+        after = [
+          "greetd.service"
+          "sys-kernel-debug.mount"
+        ];
+        wants = [ "sys-kernel-debug.mount" ];
         # The stock quit would run first, and blank the screen.
         before = [ "plymouth-quit.service" ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = pkgs.writeShellScript "strata-plymouth-handoff" ''
-            # debugfs lists each DRM client with a master flag (column 4).
-            # Wait for one that is not Plymouth, at most 30 s, so a session
-            # that never comes up still gets the console back.
-            for _ in $(${pkgs.coreutils}/bin/seq 300); do
-              if ${lib.getExe pkgs.gawk} 'FNR > 1 && $4 == "y" && $1 != "plymouthd" { found = 1 }
-                      END { exit !found }' /sys/kernel/debug/dri/*/clients 2>/dev/null; then
-                break
+            PATH=${
+              lib.makeBinPath [
+                pkgs.coreutils
+                pkgs.gawk
+              ]
+            }
+            # Whether a client other than Plymouth is DRM master: debugfs
+            # lists each client with a master flag (column 4). Without
+            # debugfs (lockdown, say), whether anything else has a card
+            # open: a compositor takes master as it opens one.
+            session_has_display() {
+              clients=$(ls /sys/kernel/debug/dri/*/clients 2>/dev/null)
+              if [ -n "$clients" ]; then
+                awk 'FNR > 1 && $4 == "y" && $1 != "plymouthd" { found = 1 }
+                     END { exit !found }' $clients 2>/dev/null
+                return
               fi
-              ${pkgs.coreutils}/bin/sleep 0.1
+              for fd in /proc/[0-9]*/fd/*; do
+                case $(readlink "$fd" 2>/dev/null) in
+                  /dev/dri/card*)
+                    pid=''${fd#/proc/}
+                    pid=''${pid%%/*}
+                    [ "$(cat /proc/$pid/comm 2>/dev/null)" != plymouthd ] && return 0 ;;
+                esac
+              done
+              return 1
+            }
+
+            # At most 10 s: a session that never takes the display (a text
+            # greeter, or one that failed) gets the console back.
+            for _ in $(seq 100); do
+              if session_has_display; then
+                # Plymouth is no longer master: leave the display and the
+                # VT as they are on the way out.
+                exec ${plymouthBin} quit --retain-splash
+              fi
+              sleep 0.1
             done
-            # Plymouth is no longer master: leave the display and the VT as
-            # they are on the way out.
-            ${plymouthBin} quit --retain-splash || true
+            ${plymouthBin} quit || true
           '';
         };
       };

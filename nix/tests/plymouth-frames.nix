@@ -12,8 +12,8 @@
 #   6-unlocking    the right passphrase, entered
 #   7-handoff      once greetd has started: the deactivated splash's
 #                  last frame
-#   8-quit         after strata-plymouth-handoff quit it (no session here
-#                  takes the display, so after its 30 s wait)
+#   8-quit         after strata-plymouth-handoff quit it: no session here
+#                  takes the display, so its plain quit after 10 s
 #
 # The kernel's console is tty0 only, so Plymouth reads the keyboard there
 # (send_chars) rather than the serial line, and nothing waits on console
@@ -117,7 +117,7 @@ pkgs.testers.runNixOSTest {
       machine.screenshot("7-handoff")
 
       # No session here takes the display, so the handoff quits Plymouth
-      # after its 30 s wait: what is left on screen then.
+      # after its 10 s wait, with a plain quit: what is left on screen then.
       machine.wait_for_unit("strata-plymouth-handoff.service")
       time.sleep(1)
       machine.screenshot("8-quit")

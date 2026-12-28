@@ -11,7 +11,9 @@
 # shows the normal display again), "error" (a second prompt after an
 # Enter: systemd-cryptsetup asks again when the passphrase was wrong; Plymouth
 # says nothing more than that) and "boot" (no field). "checking" with no
-# prompt after it for strata.frames.settle is taken as the disk unlocked.
+# prompt after it for strata.frames.settle fades the field out as if the
+# disk unlocked; a prompt after that is still an error (`answered`), since a
+# wrong passphrase can take longer than that to be refused.
 
 Window.SetBackgroundTopColor(strata.background.red, strata.background.green, strata.background.blue);
 Window.SetBackgroundBottomColor(strata.background.red, strata.background.green, strata.background.blue);
@@ -106,14 +108,16 @@ for (i = 0; i < dot.max; i++) {
 
 state = "boot";
 drawn = "";
+answered = 0;
 bullets = 0;
 clock = 0;
 since = 0;
 opacity = 0;
 
 fun password_callback(prompt, count) {
-  if (global.state == "checking") {
+  if (global.state == "checking" || (global.state == "boot" && global.answered)) {
     global.state = "error";
+    global.answered = 0;
   } else if (global.state != "error" || count > 0) {
     global.state = "prompt";
   }
@@ -126,6 +130,7 @@ fun normal_callback() {
   if (global.state == "prompt" || global.state == "error") {
     global.state = "checking";
     global.since = global.clock;
+    global.answered = 1;
   }
 }
 

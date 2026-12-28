@@ -210,7 +210,8 @@ assert pkgs.lib.any (pkgs.lib.hasSuffix "/bin/plymouth deactivate") (
   pkgs.lib.toList splashGreetd.systemd.services.greetd.serviceConfig.ExecStartPre
 );
 assert pkgs.lib.elem "strata-plymouth-handoff.service" splashGreetd.systemd.services.greetd.wants;
-assert splashGreetd.systemd.services.strata-plymouth-handoff.after == [ "greetd.service" ];
+assert pkgs.lib.elem "greetd.service" splashGreetd.systemd.services.strata-plymouth-handoff.after;
+assert pkgs.lib.elem "cryptsetup.target" splashGreetd.systemd.services.greetd.after;
 assert splashGreetd.systemd.services.strata-plymouth-handoff.before == [ "plymouth-quit.service" ];
 assert pkgs.lib.all (a: a.assertion) splashGreetd.assertions;
 assert has splashHidden "fbcon=vc:2-63";
