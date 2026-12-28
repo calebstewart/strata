@@ -296,6 +296,9 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         tokio::time::sleep(unplug::WAIT).await;
+        // Its device is still there: a profile switch has longer.
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        tokio::time::sleep(unplug::DEVICE_WAIT).await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
         drop(tx);

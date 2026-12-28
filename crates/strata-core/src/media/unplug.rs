@@ -2,18 +2,28 @@
 //! outputs crate::capture's graph gives ([`Outputs`]), as a state machine
 //! with no I/O, so the tests drive it with graphs and times.
 //!
-//! An unplug is either:
+//! An unplug is one of:
 //!
 //! 1. The default sink's node was removed (a USB headset unplugged, a
 //!    Bluetooth headset off or out of range, a dock pulled out), and no
-//!    sink of the same device took its place within [`WAIT`]: a Bluetooth
-//!    profile switch (A2DP to headset and back) removes the node and makes
-//!    another on the same device. It is decided sooner once the device is
-//!    gone too and WirePlumber has moved the default to another sink.
+//!    sink of the same device took its place: a Bluetooth profile switch
+//!    (A2DP to headset and back) removes the node and makes another on the
+//!    same device. A sink of the device that was already there is no
+//!    replacement: a dock's other outputs go one read after another. Once
+//!    the device is gone too it is decided as soon as WirePlumber has
+//!    moved the default, else after [`WAIT`]. While the device is still
+//!    there (a profile switch under way, which can take a second or more
+//!    while BlueZ hands the transport over) it is decided after
+//!    [`DEVICE_WAIT`].
 //! 2. The default sink stayed, but the port it plays to moved off a
 //!    headphones or headset port that now says nothing is plugged in (a
-//!    laptop's 3.5 mm jack: the same node, another route). Within
-//!    [`WAIT`], in case the port's availability comes after the route.
+//!    laptop's 3.5 mm jack, one node for speakers and headphones: another
+//!    route). Within [`WAIT`], in case the port's availability comes
+//!    after the route.
+//! 3. The default moved off a sink that plays to a headphones or headset
+//!    port that now says nothing is plugged in (a laptop's jack where the
+//!    headphones and the speakers are nodes of their own, as SOF/UCM
+//!    cards have them). Within [`WAIT`], as 2.
 //!
 //! Nothing else is: a device connecting, an output picked by hand (the
 //! default moves, nothing goes away), a port picked by hand (the old one is
@@ -28,9 +38,14 @@ use tokio::time::Instant;
 
 use crate::capture::Outputs;
 
-/// How long a removed default sink may be replaced by another of its
-/// device, or a port's availability may follow its route, before deciding.
+/// How long a port's availability may follow its route, or WirePlumber
+/// may take to move the default once a removed sink's device is gone,
+/// before deciding.
 pub const WAIT: Duration = Duration::from_millis(500);
+
+/// How long a removed default sink may be replaced by another of its
+/// device while the device is still there: a Bluetooth profile switch.
+pub const DEVICE_WAIT: Duration = Duration::from_secs(3);
 
 /// What went away, for the pill.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,28 +58,24 @@ pub struct Unplugged {
 
 #[derive(Debug, Clone)]
 enum Pending {
-    /// The default sink `name`, of `device`, was removed.
+    /// The default sink `name`, of `device`, was removed; `siblings` are
+    /// the device's other sinks then.
     Removed {
         name: String,
         device: u32,
+        siblings: Vec<String>,
         what: Unplugged,
-        until: Instant,
+        since: Instant,
     },
-    /// The default sink `sink` moved off `port`.
+    /// The default sink `sink` moved off `port` (`left` false), or the
+    /// default left `sink` while it played to `port` (`left`).
     Port {
         sink: String,
         port: String,
+        left: bool,
         what: Unplugged,
-        until: Instant,
+        since: Instant,
     },
-}
-
-impl Pending {
-    fn until(&self) -> Instant {
-        match self {
-            Pending::Removed { until, .. } | Pending::Port { until, .. } => *until,
-        }
-    }
 }
 
 /// What to do about a pending unplug, given the outputs now.
@@ -103,9 +114,20 @@ impl Watch {
         fired
     }
 
-    /// When [`Watch::tick`] is due: the end of a pending unplug's wait.
+    /// When [`Watch::tick`] is due: the end of a pending unplug's wait,
+    /// on the outputs last seen.
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.as_ref().map(Pending::until)
+        let pending = self.pending.as_ref()?;
+        Some(match pending {
+            Pending::Removed { device, since, .. } => {
+                let there = self
+                    .last
+                    .as_ref()
+                    .is_some_and(|l| l.device(*device).is_some());
+                *since + if there { DEVICE_WAIT } else { WAIT }
+            }
+            Pending::Port { since, .. } => *since + WAIT,
+        })
     }
 
     /// The wait ended: decide on the outputs last seen.
@@ -133,7 +155,6 @@ impl Watch {
 /// A change from `last` to `now` that may be an unplug.
 fn detect(last: &Outputs, now: &Outputs, at: Instant) -> Option<Pending> {
     let was = last.default_sink()?;
-    let until = at + WAIT;
     match now.sink(&was.name) {
         None => {
             // WirePlumber went: its devices go with it.
@@ -151,18 +172,27 @@ fn detect(last: &Outputs, now: &Outputs, at: Instant) -> Option<Pending> {
             Some(Pending::Removed {
                 name: was.name.clone(),
                 device: was.device,
+                siblings: last
+                    .sinks
+                    .iter()
+                    .filter(|s| s.device == was.device && s.name != was.name)
+                    .map(|s| s.name.clone())
+                    .collect(),
                 what,
-                until,
+                since: at,
             })
         }
         Some(sink) => {
             let from = was.port.as_ref().filter(|p| p.headphones)?;
-            if sink.port.as_ref().map(|p| &p.name) == Some(&from.name) {
+            let moved_port = sink.port.as_ref().map(|p| &p.name) != Some(&from.name);
+            let left = now.default.as_deref() != Some(was.name.as_str());
+            if !moved_port && !left {
                 return None;
             }
             Some(Pending::Port {
                 sink: was.name.clone(),
                 port: from.name.clone(),
+                left: !moved_port,
                 what: Unplugged {
                     device: from
                         .description
@@ -170,7 +200,7 @@ fn detect(last: &Outputs, now: &Outputs, at: Instant) -> Option<Pending> {
                         .unwrap_or_else(|| "Headphones".into()),
                     bluetooth: false,
                 },
-                until,
+                since: at,
             })
         }
     }
@@ -181,24 +211,30 @@ fn verdict(pending: &Pending, now: &Outputs, at: Instant) -> Verdict {
         Pending::Removed {
             name,
             device,
+            siblings,
             what,
-            until,
+            since,
         } => {
             if !now.policy {
                 return Verdict::Cancel;
             }
-            // Back, or replaced by another of the device's sinks.
+            // Back, or replaced by a new sink of the device.
             if now
                 .sinks
                 .iter()
-                .any(|s| &s.name == name || s.device == *device)
+                .any(|s| &s.name == name || (s.device == *device && !siblings.contains(&s.name)))
             {
                 return Verdict::Cancel;
             }
-            // The device is gone and WirePlumber has moved on: nothing
+            if now.device(*device).is_some() {
+                if at >= *since + DEVICE_WAIT {
+                    return Verdict::Fire(what.clone());
+                }
+                return Verdict::Wait;
+            }
+            // The device is gone: once WirePlumber has moved on, nothing
             // more can come back.
-            let moved = now.default_sink().is_some();
-            if (now.device(*device).is_none() && moved) || at >= *until {
+            if now.default_sink().is_some() || at >= *since + WAIT {
                 return Verdict::Fire(what.clone());
             }
             Verdict::Wait
@@ -206,20 +242,26 @@ fn verdict(pending: &Pending, now: &Outputs, at: Instant) -> Verdict {
         Pending::Port {
             sink,
             port,
+            left,
             what,
-            until,
+            since,
         } => {
             let Some(s) = now.sink(sink) else {
                 return Verdict::Cancel;
             };
-            if s.port.as_ref().map(|p| &p.name) == Some(port) {
+            let back = if *left {
+                now.default.as_deref() == Some(sink.as_str())
+            } else {
+                s.port.as_ref().map(|p| &p.name) == Some(port)
+            };
+            if back {
                 return Verdict::Cancel;
             }
             if s.unavailable.contains(port) {
                 return Verdict::Fire(what.clone());
             }
-            // Still available: the port was picked by hand.
-            if at >= *until {
+            // Still available: picked by hand.
+            if at >= *since + WAIT {
                 return Verdict::Cancel;
             }
             Verdict::Wait
@@ -440,8 +482,136 @@ mod tests {
     fn a_removed_default_with_its_device_still_there_is_decided_after_the_wait() {
         let mut rig = with_headset();
         assert_eq!(rig.apply(0, json!([removed(91)])), None);
-        assert_eq!(rig.wait(WAIT.as_millis() as u64 - 10), None);
+        assert_eq!(rig.wait(DEVICE_WAIT.as_millis() as u64 - 10), None);
         assert_eq!(rig.wait(20), Some(headset_gone()));
+    }
+
+    #[test]
+    fn a_slow_bluetooth_profile_switch_is_not_an_unplug() {
+        let mut rig = with_headset();
+        assert_eq!(rig.apply(0, json!([removed(91)])), None);
+        assert_eq!(rig.wait(1200), None);
+        assert_eq!(rig.apply(0, json!([headset_sink(95, "2")])), None);
+        assert_eq!(rig.wait(5000), None);
+    }
+
+    #[test]
+    fn a_device_s_sinks_going_one_read_after_another_is_an_unplug() {
+        // A dock (device 100) with an analog sink, the default, and an
+        // S/PDIF one.
+        let dock_sink = |id: u32, name: &str| {
+            json!({"id": id, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {
+                "media.class": "Audio/Sink", "node.name": name, "device.id": 100}}})
+        };
+        let mut rig = Rig::new(&[
+            laptop("speaker", "no"),
+            json!([
+                {"id": 100, "type": "PipeWire:Interface:Device", "info": {"props": {
+                    "device.api": "alsa", "device.description": "USB-C Dock", "media.class": "Audio/Device"}}},
+                dock_sink(101, "alsa_output.usb-dock.analog-stereo"),
+                dock_sink(102, "alsa_output.usb-dock.iec958-stereo"),
+            ]),
+            default_is("alsa_output.usb-dock.analog-stereo"),
+        ]);
+        assert_eq!(rig.apply(0, json!([removed(101)])), None);
+        assert_eq!(rig.apply(5, json!([removed(102)])), None);
+        assert_eq!(
+            rig.apply(
+                5,
+                json!([removed(100)])
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .chain(
+                        default_is("alsa_output.pci.analog-stereo")
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .cloned()
+                    )
+                    .collect()
+            ),
+            Some(Unplugged {
+                device: "USB-C Dock".into(),
+                bluetooth: false
+            })
+        );
+    }
+
+    /// A SOF/UCM laptop card (80): the headphones and the speakers are
+    /// sinks of their own (81, 82), each with its route. `headphones` is
+    /// the headphones port's availability.
+    fn split_laptop(headphones: &str) -> Value {
+        let route = |device: u32, name: &str, desc: &str, kind: &str, available: &str| {
+            json!({"index": device, "direction": "Output", "name": name, "description": desc,
+                   "available": available, "device": device, "devices": [device],
+                   "info": [1, "port.type", kind]})
+        };
+        let phones = route(
+            1,
+            "[Out] Headphones",
+            "Headphones",
+            "headphones",
+            headphones,
+        );
+        let speaker = route(2, "[Out] Speaker", "Speaker", "speaker", "unknown");
+        let sink = |id: u32, name: &str, device: u32| {
+            json!({"id": id, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {
+                "media.class": "Audio/Sink", "node.name": name, "device.id": 80,
+                "card.profile.device": device}}})
+        };
+        json!([
+            {"id": 80, "type": "PipeWire:Interface:Device", "info": {
+                "props": {"device.api": "alsa", "device.description": "sof-hda-dsp", "media.class": "Audio/Device"},
+                "params": {"Route": [phones.clone(), speaker.clone()], "EnumRoute": [phones, speaker]}}},
+            sink(81, "alsa_output.sof.HiFi__Headphones__sink", 1),
+            sink(82, "alsa_output.sof.HiFi__Speaker__sink", 2),
+        ])
+    }
+
+    #[test]
+    fn pulling_headphones_from_a_split_jack_is_an_unplug() {
+        let phones = Some(Unplugged {
+            device: "Headphones".into(),
+            bluetooth: false,
+        });
+        let mut rig = Rig::new(&[
+            split_laptop("yes"),
+            default_is("alsa_output.sof.HiFi__Headphones__sink"),
+        ]);
+        // Availability first, then WirePlumber moves the default.
+        assert_eq!(rig.apply(0, split_laptop("no")), None);
+        assert_eq!(
+            rig.apply(20, default_is("alsa_output.sof.HiFi__Speaker__sink")),
+            phones
+        );
+
+        // The default first, then availability.
+        assert_eq!(rig.apply(5000, split_laptop("yes")), None);
+        assert_eq!(
+            rig.apply(10, default_is("alsa_output.sof.HiFi__Headphones__sink")),
+            None
+        );
+        assert_eq!(
+            rig.apply(10, default_is("alsa_output.sof.HiFi__Speaker__sink")),
+            None
+        );
+        assert_eq!(rig.apply(20, split_laptop("no")), phones);
+    }
+
+    #[test]
+    fn picking_the_speakers_on_a_split_jack_is_not_an_unplug() {
+        let mut rig = Rig::new(&[
+            split_laptop("yes"),
+            default_is("alsa_output.sof.HiFi__Headphones__sink"),
+        ]);
+        assert_eq!(
+            rig.apply(0, default_is("alsa_output.sof.HiFi__Speaker__sink")),
+            None
+        );
+        assert_eq!(rig.wait(2000), None);
+        assert_eq!(rig.apply(0, split_laptop("no")), None);
     }
 
     #[test]
