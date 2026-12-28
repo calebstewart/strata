@@ -1712,8 +1712,16 @@ PanelWindow {
             StrataState.call("notifications.focus", { project: String(t.project), enabled: t.on }, err => err ? fail(err.message) : done(entry));
             return;
         case "vpn":
-            StrataState.call(t.on ? "vpn.up" : "vpn.down", { uuid: t.uuid }, err => err ? fail(err.message) : done(entry));
-            return;
+            // Closed at once, as Wi-Fi and Bluetooth: strata-core replies
+            // only once NetworkManager has (polkit may take its time), and
+            // marks the connection pending meanwhile, which drops its row.
+            // A failure stays on the connection (`error`): the shade's list
+            // and this entry's hint show it.
+            StrataState.call(t.on ? "vpn.up" : "vpn.down", { uuid: t.uuid }, err => {
+                if (err)
+                    console.warn("strata: vpn", t.on ? "up" : "down", "failed:", err.message);
+            });
+            break;
         case "wifi":
             system.setWifiEnabled(t.on);
             break;
