@@ -1049,6 +1049,14 @@ fn nix_grants_validate_and_merge() {
                 &["yes"],
             ),
             p(crate::badges::TABLE, "other", "e.f", &["yes"]),
+            // Projects1: the one id.
+            p(
+                crate::project::bus::TABLE,
+                crate::project::bus::GRANT_ID,
+                "g.h",
+                &["no"],
+            ),
+            p(crate::project::bus::TABLE, "g.h", "g.h", &["yes"]),
         ],
         &tiles,
     );
@@ -1064,6 +1072,12 @@ fn nix_grants_validate_and_merge() {
                 crate::badges::URGENT_ID,
                 "e.f",
                 &["yes"]
+            ),
+            grant(
+                crate::project::bus::TABLE,
+                crate::project::bus::GRANT_ID,
+                "g.h",
+                &["no"]
             ),
         ]
     );

@@ -38,6 +38,8 @@
 //!   power-profiles-daemon and UPower.
 //! - `badges`: app badges (#561), a count, progress and urgent per app, read
 //!   from the LauncherEntry signal and tied to the sender's verified app id.
+//! - `project::bus`: strata's projects for any app over D-Bus (Projects1,
+//!   #554), once the user allows the app on the Access card.
 //! - `commands`: commands apps add to the palette over D-Bus (Commands1), shown
 //!   once the user allows the app on the Access card.
 //! - `extapp`: what the external-app services (tiles, commands) share: who the
@@ -531,6 +533,8 @@ async fn run(config: Config) -> Result<(), String> {
     let nix_tiles = config.nix_tiles();
     let nix_commands = config.nix_commands();
     let nix_attention = config.nix_attention();
+    let nix_projects = config.nix_projects();
+    let theme_path = config.theme.clone().map(PathBuf::from);
     let nix_grants = portal::permissions::nix_grants(&config.permissions, &nix_tiles);
     let projects = project::ProjectService::new(
         config,
@@ -918,6 +922,9 @@ async fn run(config: Config) -> Result<(), String> {
     // App badges (#561).
     let app_badges = badges::Badges::new(hub.clone(), portal_dialogs.clone(), nix_attention);
     badges::rpc::register(&mut registry, app_badges.clone());
+    // Projects for any app (#554, Projects1).
+    let projects_bus =
+        project::bus::Projects::new(portal_dialogs.clone(), nix_projects, theme_path);
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -1013,6 +1020,11 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(start_tiles(external_tiles));
     tokio::spawn(start_commands(app_commands));
     tokio::spawn(start_badges(app_badges));
+    tokio::spawn(start_projects_bus(
+        projects_bus,
+        hub.clone(),
+        portal_settings.reloads(),
+    ));
     tokio::spawn(start_portal(
         hub.clone(),
         portal_dialogs,
@@ -1446,6 +1458,42 @@ async fn start_badges(badges: Arc<badges::Badges>) {
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = badges::dbus::start(builder, badges, caller_of, app_name).await {
         // The connection holds the name and the match rule: keep it.
+        std::future::pending::<()>().await;
+        drop(connection);
+    }
+}
+
+/// Serves Projects1 on a session bus connection of its own, for as long as
+/// strata-core runs (see project::bus). `reloads` is `theme.reload`'s.
+async fn start_projects_bus(
+    projects: Arc<project::bus::Projects>,
+    hub: Arc<state::StateHub>,
+    mut reloads: tokio::sync::watch::Receiver<u64>,
+) {
+    tokio::spawn(projects.clone().follow(hub));
+    tokio::spawn(projects.clone().run());
+    {
+        let projects = projects.clone();
+        tokio::spawn(async move {
+            while reloads.changed().await.is_ok() {
+                projects.reload_colours().await;
+            }
+        });
+    }
+    let builder = match zbus::connection::Builder::session() {
+        Ok(builder) => builder,
+        Err(err) => {
+            tracing::warn!("projects bus: no session bus ({err})");
+            return;
+        }
+    };
+    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let app_name: extapp::AppName =
+        Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
+    if let Some(connection) =
+        project::bus::dbus::start(builder, projects, caller_of, app_name).await
+    {
+        // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(connection);
     }

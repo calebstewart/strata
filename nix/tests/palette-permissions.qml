@@ -117,6 +117,21 @@ TestCase {
         compare(Permissions.note(g, "no", names), "Denied. Telegram’s badge stops pulsing.");
     }
 
+    // An app's Projects1 grant (#554): one id, an entry per app.
+    function test_projects_grant() {
+        const app = "dev.zed.Zed";
+        const g = grant("strata-projects", "projects", app, ["yes"]);
+        const names = { "dev.zed.Zed": "Zed" };
+        const e = Permissions.entries([g], names, {})[0];
+        compare(e.label, "Zed · Projects");
+        compare(e.kind, "allowed");
+        compare(Permissions.next(g), "no");
+        compare(Permissions.next(grant("strata-projects", "projects", app, ["no"])), null);
+        compare(Permissions.footer(g), "↑↓ choose  -  Tab deny  -  Shift+Del forget  -  Esc back");
+        compare(Permissions.note(g, "no", names), "Denied. Zed no longer sees your projects.");
+        compare(Permissions.note(g, "remove", names), "Forgotten. Zed asks again the next time it looks.");
+    }
+
     function test_palette_commands() {
         const app = "org.example.Backup";
         const c = grant("strata-commands", app, app, ["yes"], { label: "Backup" });

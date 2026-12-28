@@ -92,6 +92,12 @@ title = "App badges"
 group = "Reference"
 description = "Showing a count, a progress or \"needs you\" for an app, with the LauncherEntry signal."
 
+[[page]]
+source = "external-projects.md"
+title = "External projects"
+group = "Reference"
+description = "Reading strata's projects and the one in front from an app, over D-Bus."
+
 # ---------------------------------------------------------------- features
 
 [[feature]]

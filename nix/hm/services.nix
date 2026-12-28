@@ -30,6 +30,10 @@ let
       table = "strata-attention";
       id = "urgent";
     };
+    projects = {
+      table = "strata-projects";
+      id = "projects";
+    };
     camera = {
       table = "devices";
       id = "camera";

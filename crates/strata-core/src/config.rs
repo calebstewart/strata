@@ -689,6 +689,40 @@ impl Config {
 
     /// The apps whose palette commands Nix answers (#524): app id to
     /// approved (`true`) or denied (`false`).
+    /// The apps whose Projects1 grant Nix answers (#554): app id to
+    /// approved (`true`) or denied (`false`), from `strata-projects` entries
+    /// with the id `projects`.
+    pub fn nix_projects(&self) -> std::collections::BTreeMap<String, bool> {
+        let mut apps = std::collections::BTreeMap::new();
+        for p in self
+            .permissions
+            .iter()
+            .filter(|p| p.table == crate::project::bus::TABLE)
+        {
+            let allow = match p.values.as_slice() {
+                [v] if v == "yes" => Some(true),
+                [v] if v == "no" => Some(false),
+                _ => None,
+            };
+            match allow {
+                Some(allow)
+                    if p.id == crate::project::bus::GRANT_ID
+                        && crate::extapp::valid_app_id(&p.app) =>
+                {
+                    apps.insert(p.app.clone(), allow);
+                }
+                _ => tracing::warn!(
+                    "permissions: ignoring {}/{} for {:?} ({:?}) set in Nix",
+                    p.table,
+                    p.id,
+                    p.app,
+                    p.values
+                ),
+            }
+        }
+        apps
+    }
+
     pub fn nix_commands(&self) -> std::collections::BTreeMap<String, bool> {
         let mut apps = std::collections::BTreeMap::new();
         for p in self
@@ -1229,6 +1263,30 @@ mod tests {
         assert_eq!(
             config.nix_tiles(),
             [("a.b/x", true), ("a.b/y", false), ("c.d/z", true)]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect()
+        );
+    }
+
+    #[test]
+    fn nix_projects_from_permissions() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "permissions": [
+                    {"table": "strata-projects", "id": "projects", "app": "a.b", "values": ["yes"]},
+                    {"table": "strata-projects", "id": "projects", "app": "c.d", "values": ["no"]},
+                    {"table": "strata-projects", "id": "other", "app": "e.f", "values": ["yes"]},
+                    {"table": "strata-projects", "id": "projects", "app": "g.h", "values": ["ask"]},
+                    {"table": "strata-projects", "id": "projects", "app": "bad id", "values": ["yes"]},
+                    {"table": "strata-attention", "id": "urgent", "app": "i.j", "values": ["yes"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.nix_projects(),
+            [("a.b", true), ("c.d", false)]
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v))
                 .collect()

@@ -118,7 +118,7 @@ When an app asks through a portal for something it needs your say on (the camera
 - `Tab` denies it, or sets a denied one to ask every time. Notifications have no "ask": the portal never asks about them, so `Tab` only denies. A share without asking can only be revoked: the app's next share brings the picker back. One that is running goes on until it ends; strata keeps it revoked when it does. While an app shares something it started without asking, that share is not listed: it comes back to the list when the share ends.
 - There is no key to allow: let the app ask, and allow it on the card.
 
-An app's palette commands are listed as "Backup · Palette commands": `Tab` denies them, and `Shift+Delete` forgets the answer, so the app asks again.
+An app's palette commands are listed as "Backup · Palette commands": `Tab` denies them, and `Shift+Delete` forgets the answer, so the app asks again. An app that reads your projects is listed as "Zed · Projects", and the same keys apply.
 
 A change only reaches the app's next request: an app already using the camera keeps it until it asks again. The list updates as apps' answers change while it is open.
 
