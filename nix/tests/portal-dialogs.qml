@@ -24,25 +24,63 @@ TestCase {
         compare(r.handled, { "1": true });
     }
 
-    function test_known_kinds_are_shown() {
+    function test_known_kinds_are_left_to_what_draws_them() {
         const r = Dialogs.step([dialog(1, "access"), dialog(2, "files")], ["access"], {});
-        compare(r.calls, [
-            { method: "portal.dialog.shown", params: { id: 1 } },
-            { method: "portal.dialog.answer", params: { id: 2, response: 2 } }
-        ]);
+        compare(r.calls, [{ method: "portal.dialog.answer", params: { id: 2, response: 2 } }]);
+        compare(r.handled, { "2": true });
     }
 
-    function test_each_dialog_is_acted_on_once() {
-        const first = Dialogs.step([dialog(1, "access")], ["access"], {});
-        const second = Dialogs.step([dialog(1, "access"), dialog(2, "access")], ["access"], first.handled);
-        compare(second.calls, [{ method: "portal.dialog.shown", params: { id: 2 } }]);
+    function test_each_dialog_is_answered_once() {
+        const first = Dialogs.step([dialog(1, "files")], ["access"], {});
+        const second = Dialogs.step([dialog(1, "files"), dialog(2, "files")], ["access"], first.handled);
+        compare(second.calls, [{ method: "portal.dialog.answer", params: { id: 2, response: 2 } }]);
     }
 
     function test_ids_no_longer_listed_are_forgotten() {
-        const r = Dialogs.step([dialog(2, "access")], ["access"], { "1": true, "2": true });
+        const r = Dialogs.step([dialog(2, "files")], [], { "1": true, "2": true });
         compare(r.calls, []);
         compare(r.handled, { "2": true });
         compare(Dialogs.step(null, [], r.handled), { calls: [], handled: {} });
+    }
+
+    // What draws a dialog says (#463).
+
+    function test_ids_of_kinds() {
+        compare(Dialogs.idsOf([dialog(1, "access"), dialog(2, "appChooser"), dialog(3, "fileChooser")], ["appChooser", "fileChooser"]), [2, 3]);
+        compare(Dialogs.idsOf(null, ["access"]), []);
+    }
+
+    function test_every_dialog_had_is_taken_and_the_one_on_screen_said() {
+        const r = Dialogs.acks([1, 2], 1, {});
+        compare(r.calls, [
+            { method: "portal.dialog.shown", params: { id: 1 } },
+            { method: "portal.dialog.visible", params: { id: 1, visible: true } },
+            { method: "portal.dialog.shown", params: { id: 2 } }
+        ]);
+        compare(r.acked, { "1": { visible: true }, "2": { visible: false } });
+    }
+
+    function test_held_back_is_taken_without_visible() {
+        // Under the lock, behind another card or the palette in use.
+        const r = Dialogs.acks([7], -1, {});
+        compare(r.calls, [{ method: "portal.dialog.shown", params: { id: 7 } }]);
+    }
+
+    function test_each_is_taken_once_and_visibility_said_as_it_changes() {
+        const first = Dialogs.acks([1], -1, {});
+        const same = Dialogs.acks([1], -1, first.acked);
+        compare(same.calls, []);
+        const up = Dialogs.acks([1], 1, same.acked);
+        compare(up.calls, [{ method: "portal.dialog.visible", params: { id: 1, visible: true } }]);
+        const down = Dialogs.acks([1], -1, up.acked);
+        compare(down.calls, [{ method: "portal.dialog.visible", params: { id: 1, visible: false } }]);
+    }
+
+    function test_dialogs_no_longer_had_are_dropped_silently() {
+        const r = Dialogs.acks([2], 2, { "1": { visible: true }, "2": { visible: false } });
+        compare(r.calls, [{ method: "portal.dialog.visible", params: { id: 2, visible: true } }]);
+        compare(r.acked, { "2": { visible: true } });
+        compare(Dialogs.acks(null, -1, r.acked), { calls: [], acked: {} });
     }
 
     // Access (#291).

@@ -58,6 +58,12 @@
 // One exclusive card at a time with the polkit card (#359): this one waits
 // while an older polkit request shows (polkit.js), and comes up fresh, not
 // armed, when it is gone.
+//
+// The card tells strata-core what it has (dialogs.js, `acks`): every
+// dialog in its queue is taken (`portal.dialog.shown`), also one waiting
+// its turn or under the lock, and the one on screen is said to be
+// (`portal.dialog.visible`). A card that failed to load takes nothing, so
+// the dialog times out as with no shell.
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Widgets
@@ -66,6 +72,7 @@ import ".."
 import "../agents"
 import "access.js" as Access
 import "background.js" as Background
+import "dialogs.js" as Dialogs
 import "hyprdialog.js" as HyprDialog
 import "shortcuts.js" as Shortcuts
 import "../polkit/polkit.js" as Polkit
@@ -93,6 +100,27 @@ PanelWindow {
     readonly property int dialogId: dialog?.id ?? -1
     // An older polkit request has the screen (#359).
     readonly property bool waiting: Polkit.portalWaits(dialog, Polkit.queue(StrataState.parts.polkit), StrataState.parts.notifications?.locked === true)
+
+    // On screen: shown, not behind the lock.
+    readonly property int onScreenId: visible && dialog && StrataState.parts.notifications?.locked !== true ? dialog.id : -1
+    // What was said to strata-core (dialogs.js, `acks`).
+    property var acked: ({})
+
+    function ack() {
+        const result = Dialogs.acks(queue.map(d => d.id), onScreenId, acked);
+        acked = result.acked;
+        for (const c of result.calls)
+            StrataState.call(c.method, c.params, err => {
+                if (err)
+                    console.warn("strata: " + c.method + " failed:", JSON.stringify(err));
+            });
+    }
+
+    // Once the bindings have settled: a new queue moves `visible` and
+    // `waiting` too.
+    onQueueChanged: Qt.callLater(ack)
+    onOnScreenIdChanged: Qt.callLater(ack)
+    Component.onCompleted: Qt.callLater(ack)
 
     property var values: ({})
     // A shortcuts dialog's rows (shortcuts.js).
@@ -191,8 +219,12 @@ PanelWindow {
 
     Connections {
         target: StrataState
+        // Also a strata-core that restarted, with new dialogs under old ids:
+        // each is taken again.
         function onResynced() {
             root.reset();
+            root.acked = {};
+            Qt.callLater(root.ack);
         }
         // strata-core left the capture submap on its own (no key in time):
         // the old key stays, and keys go to the card again.

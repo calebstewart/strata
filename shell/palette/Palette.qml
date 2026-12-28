@@ -227,6 +227,7 @@ import "../tray"
 import "../bluetooth"
 import "../tray/tray.js" as Tray
 import "../portal/shortcuts.js" as Shortcuts
+import "../portal/dialogs.js" as PortalAcks
 import "../notifications/centre.js" as Centre
 import "../nightlight.js" as NightLight
 import "../timers.js" as Timers
@@ -3704,9 +3705,34 @@ PanelWindow {
     // closed, unanswered, once its call has ended.
     readonly property var portalDialogs: StrataState.parts.portalDialogs ?? []
 
-    onPortalDialogsChanged: syncChooser()
+    onPortalDialogsChanged: {
+        syncChooser();
+        Qt.callLater(ackChoosers);
+    }
     // A shell that starts while an app waits shows its chooser.
-    Component.onCompleted: syncChooser()
+    Component.onCompleted: {
+        syncChooser();
+        Qt.callLater(ackChoosers);
+    }
+
+    // What the palette tells strata-core of its portal dialogs (#463;
+    // portal/dialogs.js, `acks`): every app and file chooser listed is
+    // taken, also one waiting for the palette or the unlock, and the one
+    // open in the palette is said to be on screen.
+    readonly property int chooserOnScreen: open && !locked ? (choosing?.id ?? filing?.id ?? -1) : -1
+    property var choosersAcked: ({})
+    onChooserOnScreenChanged: Qt.callLater(ackChoosers)
+
+    function ackChoosers() {
+        const ids = StrataState.connected ? PortalAcks.idsOf(portalDialogs, ["appChooser", "fileChooser"]) : [];
+        const result = PortalAcks.acks(ids, chooserOnScreen, choosersAcked);
+        choosersAcked = result.acked;
+        for (const c of result.calls)
+            StrataState.call(c.method, c.params, err => {
+                if (err)
+                    console.warn("strata: " + c.method + " failed:", err.message);
+            });
+    }
 
     function syncChooser() {
         const list = portalDialogs;
@@ -4279,6 +4305,8 @@ PanelWindow {
                 root.loadPermissions();
             root.choosersDone = {};
             root.syncChooser();
+            root.choosersAcked = {};
+            Qt.callLater(root.ackChoosers);
             root.appViewResynced();
         }
     }

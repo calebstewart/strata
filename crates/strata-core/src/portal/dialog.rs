@@ -4,12 +4,17 @@
 //! goes into the `portalDialogs` part, where it stays until it is answered
 //! or its call ends (the frontend closed the request, or the call was
 //! dropped), so a shell that restarts meanwhile shows it again. The shell
-//! says it shows a dialog with `portal.dialog.shown`, and answers with
-//! `portal.dialog.answer`; the first answer wins.
+//! takes a dialog with `portal.dialog.shown` (on screen, or held back:
+//! behind another card, under the lock, while the palette is in use), says
+//! when its card is on screen with `portal.dialog.visible`, and answers
+//! with `portal.dialog.answer`; the first answer wins.
 //!
-//! A dialog no shell says it shows within [`SHOWN_TIMEOUT`] is answered 2
-//! (no shell running, or one that does not know the dialog's `kind` and
-//! did not answer 2 itself), so the app is not left waiting.
+//! A dialog no shell takes within [`SHOWN_TIMEOUT`] is answered 2 (no
+//! shell running, one that does not know the dialog's `kind` and did not
+//! answer 2 itself, or one whose card failed to load), so the app is not
+//! left waiting. A dialog is taken only while a client that took it is
+//! connected: once the last one is gone (the shell stopped or crashed), the
+//! timeout starts again, and a shell that comes back takes it again.
 //!
 //! **Placement.** The frontend names the app's window as
 //! `wayland:<xdg-foreign handle>`; a layer surface cannot be transient for
@@ -29,14 +34,15 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use strata_ipc::{codes, RpcError};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
-use crate::rpc::Registry;
+use crate::rpc::{Peer, Registry};
 use crate::state::StateHub;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// How long the shell has to say it shows a dialog.
+/// How long the shell has to take a dialog, when it is listed and again
+/// when the last client that took it is gone.
 pub const SHOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Picks the monitor a dialog for an app is centred on.
@@ -93,7 +99,10 @@ struct View {
 
 struct Pending {
     view: View,
-    shown: Option<oneshot::Sender<()>>,
+    /// The clients that take the dialog, to the call waiting on it.
+    takers: mpsc::UnboundedSender<Arc<Peer>>,
+    /// Whether a client has its card on screen (`portal.dialog.visible`).
+    visible: bool,
     answer: Option<oneshot::Sender<Answer>>,
 }
 
@@ -157,8 +166,10 @@ impl Dialogs {
         self.ask_watched(ask, listed, || {}).await
     }
 
-    /// As [`Self::ask_with`], calling `on_shown` once a shell says it shows
-    /// the dialog (not when it never does).
+    /// As [`Self::ask_with`], calling `on_shown` once a shell takes the
+    /// dialog (not when it never does). A shell that takes it and then goes
+    /// away leaves it to the timeout again: the answer is then 2, after
+    /// `on_shown`.
     pub async fn ask_watched(
         &self,
         ask: Ask,
@@ -166,7 +177,7 @@ impl Dialogs {
         on_shown: impl FnOnce() + Send,
     ) -> Answer {
         let monitor = self.placer.monitor(&ask.app_id).await;
-        let (shown_tx, mut shown_rx) = oneshot::channel();
+        let (takers_tx, mut takers_rx) = mpsc::unbounded_channel();
         let (answer_tx, mut answer_rx) = oneshot::channel();
         let id = {
             let mut inner = self.lock();
@@ -187,7 +198,8 @@ impl Dialogs {
                         since,
                         body: ask.body,
                     },
-                    shown: Some(shown_tx),
+                    takers: takers_tx,
+                    visible: false,
                     answer: Some(answer_tx),
                 },
             );
@@ -196,17 +208,39 @@ impl Dialogs {
         };
         let _guard = Guard { dialogs: self, id };
         listed(id);
-        tokio::select! {
-            answer = &mut answer_rx => return answer.unwrap_or_else(|_| Answer::other()),
-            shown = tokio::time::timeout(SHOWN_TIMEOUT, &mut shown_rx) => {
-                if !matches!(shown, Ok(Ok(()))) {
+        let mut on_shown = Some(on_shown);
+        let mut takers: Vec<Arc<Peer>> = Vec::new();
+        // When the timeout ends, while nobody has the dialog.
+        let mut deadline = Some(tokio::time::Instant::now() + SHOWN_TIMEOUT);
+        loop {
+            takers.retain(|p| !p.is_closed());
+            if takers.is_empty() && deadline.is_none() {
+                tracing::warn!("portal: the shell showing dialog {id} went away");
+                deadline = Some(tokio::time::Instant::now() + SHOWN_TIMEOUT);
+            }
+            if !takers.is_empty() {
+                deadline = None;
+                if let Some(f) = on_shown.take() {
+                    f();
+                }
+            }
+            // Waits on the oldest taker: once it is gone, the loop looks at
+            // the others (a closed one is dropped there).
+            let first = takers.first().cloned();
+            tokio::select! {
+                answer = &mut answer_rx => return answer.unwrap_or_else(|_| Answer::other()),
+                Some(peer) = takers_rx.recv() => {
+                    if !takers.iter().any(|p| Arc::ptr_eq(p, &peer)) {
+                        takers.push(peer);
+                    }
+                }
+                () = async { first.as_ref().unwrap().closed().await }, if first.is_some() => {}
+                () = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
                     tracing::warn!("portal: no shell showed dialog {id}; answering 2");
                     return Answer::other();
                 }
-                on_shown();
             }
         }
-        answer_rx.await.unwrap_or_else(|_| Answer::other())
     }
 
     /// Replaces dialog `id`'s body (its call's content changed while it
@@ -221,17 +255,37 @@ impl Dialogs {
         true
     }
 
-    /// The shell shows dialog `id`.
-    pub fn shown(&self, id: u64) -> Result<(), RpcError> {
+    /// `peer` takes dialog `id`: it shows it, or holds it back. It stays
+    /// taken while `peer` is connected.
+    pub fn take(&self, id: u64, peer: Arc<Peer>) -> Result<(), RpcError> {
+        let inner = self.lock();
+        let pending = inner.pending.get(&id).ok_or_else(|| not_found(id))?;
+        let _ = pending.takers.send(peer);
+        Ok(())
+    }
+
+    /// `peer` has dialog `id`'s card on screen, or no longer. On screen
+    /// takes it too (it may come before `shown`); going out of sight does
+    /// not give it up.
+    pub fn visible(&self, id: u64, visible: bool, peer: Arc<Peer>) -> Result<(), RpcError> {
         let mut inner = self.lock();
-        let pending = inner
-            .pending
-            .get_mut(&id)
-            .ok_or_else(|| RpcError::new(codes::NOT_FOUND, format!("no portal dialog {id}")))?;
-        if let Some(tx) = pending.shown.take() {
-            let _ = tx.send(());
+        let pending = inner.pending.get_mut(&id).ok_or_else(|| not_found(id))?;
+        pending.visible = visible;
+        if visible {
+            let _ = pending.takers.send(peer);
         }
         Ok(())
+    }
+
+    /// Whether dialog `id`'s card is on screen.
+    pub fn is_visible(&self, id: u64) -> bool {
+        self.lock().pending.get(&id).is_some_and(|p| p.visible)
+    }
+
+    /// A shell that never goes away takes dialog `id`.
+    #[cfg(test)]
+    pub fn shown(&self, id: u64) -> Result<(), RpcError> {
+        self.take(id, open_peer())
     }
 
     /// Answers dialog `id`. False when it was answered already or is gone:
@@ -259,10 +313,29 @@ impl Dialogs {
     }
 }
 
+/// A client whose connection stays open for the test's length.
+#[cfg(test)]
+pub(crate) fn open_peer() -> Arc<Peer> {
+    let (tx, rx) = mpsc::channel(1);
+    std::mem::forget(rx);
+    Arc::new(Peer::new(tx))
+}
+
+fn not_found(id: u64) -> RpcError {
+    RpcError::new(codes::NOT_FOUND, format!("no portal dialog {id}"))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdParams {
     id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VisibleParams {
+    id: u64,
+    visible: bool,
 }
 
 #[derive(Deserialize)]
@@ -276,10 +349,18 @@ struct AnswerParams {
 
 pub fn register(registry: &mut Registry, dialogs: Arc<Dialogs>) {
     let d = dialogs.clone();
-    registry.register("portal.dialog.shown", move |p: IdParams| {
+    registry.register_peer("portal.dialog.shown", move |p: IdParams, peer| {
         let d = d.clone();
         async move {
-            d.shown(p.id)?;
+            d.take(p.id, peer)?;
+            Ok::<Value, RpcError>(Value::Null)
+        }
+    });
+    let d = dialogs.clone();
+    registry.register_peer("portal.dialog.visible", move |p: VisibleParams, peer| {
+        let d = d.clone();
+        async move {
+            d.visible(p.id, p.visible, peer)?;
             Ok::<Value, RpcError>(Value::Null)
         }
     });
