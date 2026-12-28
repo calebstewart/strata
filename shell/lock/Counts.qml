@@ -1,7 +1,8 @@
 // The lock screen footer's data: counts, and only counts.
 //
-// Source: strata-core's `attention.counts` method, which returns three
-// integers (`unread`, `agentsRunning`, `agentsWaiting`) and nothing else. This
+// Source: strata-core's `attention.counts` method, which returns integers
+// (`unread`, `agentsRunning`, `agentsWaiting`, and the app badges' (#561)
+// `badgedApps` and `urgentApps`) and nothing else. This
 // file keeps its own minimal connection to the daemon instead of the main
 // shell's StrataState: that one subscribes to the state stream, which
 // carries notification and agent content, and the lock must never receive
@@ -39,6 +40,8 @@ Singleton {
     readonly property int agentsRunning: source.agentsRunning
     readonly property int agentsWaiting: source.agentsWaiting
     readonly property int unreadNotifications: source.unread
+    // Apps whose badge is urgent and approved (#561): a count, never which.
+    readonly property int urgentApps: source.urgentApps
 
     QtObject {
         id: source
@@ -47,6 +50,7 @@ Singleton {
         property int unread: 0
         property int agentsRunning: 0
         property int agentsWaiting: 0
+        property int urgentApps: 0
         // The id of the request in flight, or -1. A poll that finds the last
         // one unanswered marks the counts stale.
         property int pending: -1
@@ -70,7 +74,9 @@ Singleton {
             const unread = count(result?.unread);
             const running = count(result?.agentsRunning);
             const waiting = count(result?.agentsWaiting);
-            if (unread === null || running === null || waiting === null) {
+            // A daemon from before badges has none: zero, not an error.
+            const urgent = result?.urgentApps === undefined ? 0 : count(result?.urgentApps);
+            if (unread === null || running === null || waiting === null || urgent === null) {
                 // An error (a daemon without the method, say), or a reply of
                 // the wrong shape: show nothing rather than something wrong.
                 fresh = false;
@@ -79,6 +85,7 @@ Singleton {
             source.unread = unread;
             source.agentsRunning = running;
             source.agentsWaiting = waiting;
+            source.urgentApps = urgent;
             fresh = true;
         }
 

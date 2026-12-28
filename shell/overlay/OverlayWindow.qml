@@ -38,11 +38,13 @@ PanelWindow {
     readonly property var calendar: StrataState.connected ? (StrataState.parts.calendar ?? null) : null
     readonly property bool hasAgenda: !!calendar && calendar.configured === true
     readonly property real topHeight: strip.height + Theme.spaceXl + Math.max(clock.height, tiles.height) + Theme.spaceL
+    readonly property bool hasApps: appsBox.rows.length > 0
+    readonly property real appsHeight: hasApps ? appsBox.implicitHeight + Theme.spaceM : 0
     readonly property bool hasDrives: drivesBox.rows.length > 0
     readonly property real drivesHeight: hasDrives ? drivesBox.implicitHeight + Theme.spaceM : 0
     readonly property bool hasBackground: backgroundBox.rows.length > 0
     readonly property real backgroundHeight: hasBackground ? backgroundBox.implicitHeight + Theme.spaceM : 0
-    readonly property real boxesHeight: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight) + drivesHeight + backgroundHeight
+    readonly property real boxesHeight: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight) + appsHeight + drivesHeight + backgroundHeight
     readonly property real shadeHeight: Math.min(maxShadeHeight, Math.ceil(topHeight + boxesHeight + Theme.spaceXl))
 
     // 0 hidden .. 1 shown. The shade drops down as it opens and slides back
@@ -275,17 +277,20 @@ PanelWindow {
                     // what the boxes above leave, but at least half the room;
                     // each box then says how many more it has.
                     readonly property real topNeeds: Math.max(agentsBox.implicitHeight, notesBox.implicitHeight)
-                    // The drives first (a line or two), then the
-                    // background apps in what is left.
-                    readonly property real drivesRoom: root.hasDrives ? Math.min(drivesBox.implicitHeight, Math.max((height - Theme.spaceM) / 3, height - Theme.spaceM - topNeeds)) : 0
+                    // The app badges first (two lines at most, #561), the
+                    // drives (a line or two), then the background apps in
+                    // what is left.
+                    readonly property real appsRoom: root.hasApps ? Math.min(appsBox.implicitHeight, Math.max((height - Theme.spaceM) / 3, height - Theme.spaceM - topNeeds)) : 0
+                    readonly property real appsSpace: root.hasApps ? appsRoom + Theme.spaceM : 0
+                    readonly property real drivesRoom: root.hasDrives ? Math.min(drivesBox.implicitHeight, Math.max((height - appsSpace - Theme.spaceM) / 3, height - appsSpace - Theme.spaceM - topNeeds)) : 0
                     readonly property real drivesSpace: root.hasDrives ? drivesRoom + Theme.spaceM : 0
-                    readonly property real backgroundRoom: root.hasBackground ? Math.min(backgroundBox.implicitHeight, Math.max((height - drivesSpace - Theme.spaceM) / 2, height - drivesSpace - Theme.spaceM - topNeeds)) : 0
+                    readonly property real backgroundRoom: root.hasBackground ? Math.min(backgroundBox.implicitHeight, Math.max((height - appsSpace - drivesSpace - Theme.spaceM) / 2, height - appsSpace - drivesSpace - Theme.spaceM - topNeeds)) : 0
 
                     Row {
                         id: topBoxes
 
                         width: parent.width
-                        height: parent.height - boxes.drivesSpace - (root.hasBackground ? boxes.backgroundRoom + Theme.spaceM : 0)
+                        height: parent.height - boxes.appsSpace - boxes.drivesSpace - (root.hasBackground ? boxes.backgroundRoom + Theme.spaceM : 0)
                         spacing: Theme.spaceM
 
                         AgentsSection {
@@ -303,11 +308,21 @@ PanelWindow {
                         }
                     }
 
+                    AppsSection {
+                        id: appsBox
+
+                        visible: root.hasApps
+                        y: topBoxes.height + Theme.spaceM
+                        width: parent.width
+                        height: boxes.appsRoom
+                        host: root.host
+                    }
+
                     DrivesSection {
                         id: drivesBox
 
                         visible: root.hasDrives
-                        y: topBoxes.height + Theme.spaceM
+                        y: topBoxes.height + boxes.appsSpace + Theme.spaceM
                         width: parent.width
                         height: boxes.drivesRoom
                         host: root.host
@@ -317,7 +332,7 @@ PanelWindow {
                         id: backgroundBox
 
                         visible: root.hasBackground
-                        y: topBoxes.height + boxes.drivesSpace + Theme.spaceM
+                        y: topBoxes.height + boxes.appsSpace + boxes.drivesSpace + Theme.spaceM
                         width: parent.width
                         height: boxes.backgroundRoom
                         host: root.host

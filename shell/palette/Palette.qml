@@ -231,6 +231,7 @@ import "../portal/dialogs.js" as PortalAcks
 import "../notifications/centre.js" as Centre
 import "../nightlight.js" as NightLight
 import "../timers.js" as Timers
+import "../badges.js" as Badges
 
 PanelWindow {
     id: root
@@ -1352,9 +1353,14 @@ PanelWindow {
             });
         }
         // The desktop apps, and each one's desktop actions, a hidden entry's
-        // too (#514, entries.js apps).
-        for (const e of Entries.apps(DesktopEntries.applications.values, ShellConfig.paletteHideActions, iconFor))
+        // too (#514, entries.js apps). An app's own row carries its badge
+        // (#561, badges.js): drawn as a pill, never ranked on.
+        const badges = Badges.byApp(StrataState.connected ? StrataState.parts.badges : null);
+        for (const e of Entries.apps(DesktopEntries.applications.values, ShellConfig.paletteHideActions, iconFor)) {
+            if (e.app)
+                e.badge = Badges.forEntry(badges, e.app.id);
             out.push(e);
+        }
         // Commands running apps added (#524, commands.js), approved ones only.
         for (const e of Commands.rows(StrataState.connected ? (StrataState.parts.commands ?? null) : null, iconFor, appIconFor))
             out.push(e);
@@ -5066,11 +5072,39 @@ PanelWindow {
                             font: Theme.hint
                         }
 
+                        // An app's badge (#561): its count, in the
+                        // attention colour while it pulses.
+                        Rectangle {
+                            id: badgePill
+
+                            readonly property var badge: row.header ? null : (row.modelData.entry.badge ?? null)
+                            readonly property string count: badge ? Badges.countText(badge.count) : ""
+
+                            visible: count !== ""
+                            anchors.right: hint.left
+                            anchors.rightMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(height, badgeCount.implicitWidth + 2 * Theme.spaceXs)
+                            height: badgeCount.implicitHeight + Theme.spaceXs / 2
+                            radius: Theme.radiusPill
+                            color: badge?.pulse ? Theme.attention : Theme.muted
+
+                            Text {
+                                id: badgeCount
+
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: badgePill.count
+                                color: badgePill.badge?.pulse ? Theme.background : Theme.foreground
+                                font: Theme.hint
+                            }
+                        }
+
                         Text {
                             visible: !row.header
                             anchors.left: kind.right
                             anchors.leftMargin: Theme.spaceM
-                            anchors.right: hint.left
+                            anchors.right: badgePill.visible ? badgePill.left : hint.left
                             anchors.rightMargin: Theme.spaceM
                             anchors.verticalCenter: parent.verticalCenter
                             elide: Text.ElideRight

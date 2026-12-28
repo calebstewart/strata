@@ -497,6 +497,12 @@ WlSessionLockSurface {
                 }
 
                 CountPill {
+                    count: Counts.urgentApps
+                    label: count === 1 ? "app needs you" : "apps need you"
+                    dot: Theme.attention
+                }
+
+                CountPill {
                     count: Counts.unreadNotifications
                     label: count === 1 ? "notification" : "notifications"
                     dot: Theme.notify

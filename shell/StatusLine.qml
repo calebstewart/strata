@@ -7,7 +7,7 @@
 //     its own monitor's project);
 //   - notify: unread notifications;
 //   - attention (pulsing): an agent is blocked on you (needs permission or
-//     input);
+//     input), or an app's badge is urgent and its pulse approved (#561);
 //   - subtle: battery, its width the charge left; warn below 20%, error
 //     below 10%, ok while charging (see Battery.qml);
 //   - error, steady, at the far end: a camera or mic is in use or the

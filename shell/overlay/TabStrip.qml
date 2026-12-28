@@ -236,12 +236,13 @@ Item {
         }
     }
 
-    // Agents waiting for the user. The name is cut short before "needs you"
-    // is.
+    // Agents waiting for the user, and apps whose urgent badge pulses
+    // (#561): who, cut short before "needs you" is (StatusSegments'
+    // needsParts).
     Item {
         id: agentTab
 
-        readonly property var waiting: StatusSegments.waitingAgents
+        readonly property var parts: StatusSegments.needsParts
 
         visible: StatusSegments.needsYou
         x: root.layout.agentX
@@ -260,7 +261,7 @@ Item {
 
             visible: false
             font: Theme.body
-            text: agentTab.waiting.length === 1 ? " needs you" : ""
+            text: agentTab.parts?.tail ?? ""
         }
 
         FixedLabel {
@@ -269,7 +270,7 @@ Item {
             visible: root.captureCovers !== "agent"
             color: Theme.attention
             width: Math.min(implicitWidth, agentTab.width - 2 * Theme.spaceM - needs.implicitWidth)
-            text: agentTab.waiting.length === 1 ? (agentTab.waiting[0].title || agentTab.waiting[0].name || "an agent") : agentTab.waiting.length + " agents need you"
+            text: agentTab.parts?.lead ?? ""
         }
 
         FixedLabel {

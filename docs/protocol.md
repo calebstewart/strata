@@ -198,7 +198,7 @@ How notifications are routed (toast or history), and what "open" and "unread" me
 
 ### Attention
 
-- **`attention.counts`**: no params. Returns `{"unread": int, "agentsRunning": int, "agentsWaiting": int}`: the `notifications` part's `unread`, and how many agents are `running` and `needs_permission` or `waiting_input`. Numbers only, by design: it is what the lock screen shows, and the lock never subscribes to the state stream, whose parts and events carry content. A missing feature counts as zero.
+- **`attention.counts`**: no params. Returns `{"unread": int, "agentsRunning": int, "agentsWaiting": int, "badgedApps": int, "urgentApps": int}`: the `notifications` part's `unread`, how many agents are `running` and `needs_permission` or `waiting_input`, and how many apps have a badge shown and how many pulse (urgent and approved; [App badges](#app-badges)). Numbers only, by design: it is what the lock screen shows, and the lock never subscribes to the state stream, whose parts and events carry content. A missing feature counts as zero.
 
 What the daemon joins together (`crates/strata-core/src/attention/`):
 
@@ -407,6 +407,12 @@ strata-core follows NetworkManager's saved connections of type `vpn` (any plugin
 Tiles that apps ask for over D-Bus (#367, [External tiles](external-tiles.md)), in the [`tiles` part](#parts). `key` is a tile's `<app-id>/<tile-id>` there.
 
 - **`tiles.action`**: params `{"key": string, "action": string, "value"?: any}`. The user acted on an approved tile; strata-core sends the app `Action`. `toggle` (a toggle; the value sent is the opposite of its `on`, and the tile is `waiting` until the app sends `on`, at most 3 s), `select` (a toggle or menu; `value` a row's `id`), `open` (`value` a bool), `press` (a button), `level` (a slider; `value` 0 to 1, sent at most every 50 ms, the last one held back and sent after). Returns `{}`; -32001 for a key the part doesn't have, -32602 for an action the kind doesn't take, a tile that is gone, disabled or not approved, or a bad value.
+
+### App badges
+
+Badges that apps send with the LauncherEntry signal (#561, [App badges](external-badges.md)), in the [`badges` part](#parts).
+
+- **`badges.list`**: no params. Every badge, shown or not, and the claims refused lately: `{"server": string, "badges": [...], "refused": [{"claim", "sender", "reason", "at": ms}]}`, the newest refusal first, at most 16. Each badge is as in the part, with `active` (whether it shows), `owner` (the sender's unique name) and `fields`, the values as merged (`{"count", "countVisible", "progress", "progressVisible"}`). `strata badges` prints it.
 
 ### External commands
 
@@ -1508,6 +1514,17 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 ```
 
 `tiles` are the approved ones, by key (a tile waiting for an answer is asked about on the Access card, a `portalDialogs` dialog of kind `access`). `kind` is `toggle`, `menu`, `button`, `text` or `slider`. Text is plain and cut to its limits; `glyph` is a name strata may not know (the shell then tries `glyphPath`, SVG path data, then `icon`, a theme name). `level` is below 0 for none. `nix`: answered by being named in Nix (only approved tiles are in `tiles`). `gone`: its app's connection closed less than 10 s ago (it is then dropped). `waiting`: a toggle the user clicked whose app has not yet sent `on`. Published at most every 100 ms.
+
+**`badges`**: app badges ([App badges](#app-badges)). `server` is `owned` while strata-core owns `com.canonical.Unity`, `taken` when another process does (broadcasts are still read), `unavailable` without a session bus, `starting` before it asks.
+
+```json
+{"server": "owned",
+ "badges": [{"app": "org.telegram.desktop", "name": "Telegram", "count": 3, "progress": null,
+             "urgent": true, "urgentApproval": "approved", "pulse": true,
+             "since": 1767000000000, "urgentSince": 1767000060000}]}
+```
+
+`badges` are those shown (a count above 0 with `count-visible`, a progress with `progress-visible`, or `urgent`): those that `pulse` first, the oldest urgent first, then by `since`, when each began to show (ms). `app` is the verified app id and `name` its desktop entry's `Name`, else the id. `count` (1 to 9999) and `progress` (0 to 1) are `null` when hidden. `urgentApproval` is `approved`, `pending` or `denied` once the app has sent `urgent`, else `null`. `pulse`: urgent and approved. Published at most every 100 ms.
 
 **`commands`**: palette commands apps registered ([External commands](#external-commands)). `server` is as for `tiles`, for `art.calebstew.Strata.Commands`.
 

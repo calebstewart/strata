@@ -508,6 +508,7 @@ let
           programs.strata.permissions = {
             tiles."org.example.App/sync" = true;
             tiles."org.syncthing.Syncthing/sync" = false;
+            attention."org.telegram.desktop" = true;
             camera."com.example.App" = false;
             commands."org.example.Backup" = true;
             commands."org.example.Nope" = false;
@@ -1435,6 +1436,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # and not as approved tiles (#521).
   permCore=$(grep -o -- '--config /nix/store/[^ ]*' ${permissionsFiles}/.config/systemd/user/strata-core.service | cut -d' ' -f2)
   ${pkgs.lib.getExe pkgs.jq} -e '.tiles == {"approved": []} and .permissions == [
+    {"table":"strata-attention","id":"urgent","app":"org.telegram.desktop","values":["yes"]},
     {"table":"background","id":"background","app":"com.example.App","values":["no"]},
     {"table":"devices","id":"camera","app":"com.example.App","values":["no"]},
     {"table":"strata-commands","id":"org.example.Backup","app":"org.example.Backup","values":["yes"]},

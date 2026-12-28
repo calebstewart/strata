@@ -16,6 +16,7 @@ const BYPASS: &str = "bypassPermissions";
 const BYPASS_WARNING: &str = "bypassPermissions lets Claude Code run every tool without asking, \
      commands and edits included, in the agent's worktree; add --yes to confirm";
 
+mod badge;
 mod command;
 mod dialog;
 mod hook;
@@ -137,6 +138,27 @@ enum Command {
     /// `commands <json>` on stdin to replace them, and `open <token> <json>`,
     /// `update <view> <json>` and `close <view>` for views, until stopped.
     Command(CommandArgs),
+    /// The app badges strata shows (docs/external-badges.md): each app's
+    /// count, progress and urgent flag, from the LauncherEntry signal.
+    Badges {
+        /// Also every badge with nothing to show, and who sent it.
+        #[arg(long)]
+        all: bool,
+        /// The updates refused lately, and why (a claim that did not hold).
+        #[arg(long)]
+        refused: bool,
+    },
+    /// Send an app's badge from a script, as an app does (the LauncherEntry
+    /// signal), until stopped: `strata badge org.example.App count=3
+    /// urgent=true`, then one update per line on stdin. Owns the bus name
+    /// APP, so strata takes the claim.
+    Badge {
+        /// The app's desktop id, without `.desktop`.
+        app: String,
+        /// `count=N`, `progress=0.4`, `urgent=true`, `count-visible=false`,
+        /// `progress-visible=false`.
+        updates: Vec<String>,
+    },
     /// Print the state the UI draws (and follow it with --watch).
     State {
         /// Keep printing updates, one JSON object per line.
@@ -917,6 +939,19 @@ fn main() -> ExitCode {
             }
         };
     }
+    // And a script's badge.
+    if matches!(cli.command, Command::Badge { .. }) {
+        let Command::Badge { app, updates } = cli.command else {
+            unreachable!()
+        };
+        return match badge::run(badge::Args { app, updates }) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("strata badge: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // So are a script's palette commands.
     if matches!(cli.command, Command::Command(_)) {
         let Command::Command(args) = cli.command else {
@@ -1194,6 +1229,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 )
             });
         }
+        Command::Badges { all, refused } => {
+            let reply = call(&mut client, "badges.list", Value::Null)?;
+            print_or(json_out, &reply, || badges_text(&reply, all, refused));
+        }
+        Command::Badge { .. } => unreachable!("sent over D-Bus above"),
         Command::Window(WindowCommand::List) => {
             let reply = call(&mut client, "window.list", Value::Null)?;
             let windows: Vec<WindowInfo> = parse(&reply)?;
@@ -2869,6 +2909,77 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
+/// `strata badges`: one line per badge shown (with `all`, every badge and
+/// its sender), then with `refused` the claims refused lately.
+fn badges_text(reply: &Value, all: bool, refused: bool) -> String {
+    let mut lines = Vec::new();
+    let server = reply["server"].as_str().unwrap_or("unknown");
+    if server != "owned" {
+        lines.push(format!(
+            "com.canonical.Unity: {} (libunity apps and Thunderbird send nothing)",
+            clean(server)
+        ));
+    }
+    let empty = Vec::new();
+    let badges = reply["badges"].as_array().unwrap_or(&empty);
+    let listed: Vec<&Value> = badges
+        .iter()
+        .filter(|b| all || b["active"] == true)
+        .collect();
+    if listed.is_empty() {
+        lines.push("no badges".to_owned());
+    }
+    for b in listed {
+        let mut parts = Vec::new();
+        if let Some(n) = b["count"].as_i64() {
+            parts.push(n.to_string());
+        }
+        if let Some(p) = b["progress"].as_f64() {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let filled = (p.clamp(0.0, 1.0) * 6.0).round() as usize;
+            parts.push(format!(
+                "{}{} {:.0}%",
+                "\u{2593}".repeat(filled),
+                "\u{2591}".repeat(6 - filled),
+                p * 100.0
+            ));
+        }
+        if b["urgent"] == true {
+            parts.push(match b["urgentApproval"].as_str() {
+                Some("approved") => "urgent".to_owned(),
+                Some(a) => format!("urgent ({})", clean(a)),
+                None => "urgent".to_owned(),
+            });
+        }
+        if all {
+            if b["active"] != true {
+                parts.push("(nothing shown)".to_owned());
+            }
+            parts.push(format!("from {}", clean(b["owner"].as_str().unwrap_or(""))));
+        }
+        lines.push(format!(
+            "{:<24} {}",
+            clean(b["name"].as_str().unwrap_or("")),
+            parts.join("  ")
+        ));
+    }
+    if refused {
+        let rs = reply["refused"].as_array().unwrap_or(&empty);
+        if rs.is_empty() {
+            lines.push("nothing refused".to_owned());
+        }
+        for r in rs {
+            lines.push(format!(
+                "refused {} from {}: {}",
+                clean(r["claim"].as_str().unwrap_or("")),
+                clean(r["sender"].as_str().unwrap_or("")),
+                clean(r["reason"].as_str().unwrap_or(""))
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
@@ -2892,6 +3003,40 @@ fn print_or(json_out: bool, reply: &Value, human: impl FnOnce() -> String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badges_print_one_line_each() {
+        let reply = json!({"server": "owned", "badges": [
+            {"app": "a.Chat", "name": "Chat", "count": 3, "progress": null, "urgent": true,
+             "urgentApproval": "approved", "active": true, "owner": ":1.4"},
+            {"app": "a.Fox", "name": "Firefox", "count": null, "progress": 0.5, "urgent": false,
+             "urgentApproval": null, "active": true, "owner": ":1.5"},
+            {"app": "a.Quiet", "name": "Quiet", "count": null, "progress": null, "urgent": false,
+             "urgentApproval": null, "active": false, "owner": ":1.6"}
+        ], "refused": [{"claim": "a.Chat", "sender": ":1.9", "reason": "not yours", "at": 1}]});
+        let text = badges_text(&reply, false, false);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].starts_with("Chat") && lines[0].ends_with("3  urgent"),
+            "{text}"
+        );
+        assert!(lines[1].contains("50%"), "{text}");
+        let text = badges_text(&reply, true, true);
+        assert!(text.contains("Quiet"), "{text}");
+        assert!(text.contains("from :1.6"), "{text}");
+        assert!(
+            text.contains("refused a.Chat from :1.9: not yours"),
+            "{text}"
+        );
+        let none = badges_text(
+            &json!({"server": "taken", "badges": [], "refused": []}),
+            false,
+            false,
+        );
+        assert!(none.starts_with("com.canonical.Unity: taken"), "{none}");
+        assert!(none.ends_with("no badges"), "{none}");
+    }
 
     #[test]
     fn a_tray_item_by_id_app_or_title() {

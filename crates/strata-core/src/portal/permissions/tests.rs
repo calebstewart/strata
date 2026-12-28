@@ -1041,6 +1041,14 @@ fn nix_grants_validate_and_merge() {
             // Commands: the id is the app.
             p(crate::commands::TABLE, "c.d", "c.d", &["yes"]),
             p(crate::commands::TABLE, "c.d/x", "c.d", &["no"]),
+            // Badges' urgent pulse: the one id.
+            p(
+                crate::badges::TABLE,
+                crate::badges::URGENT_ID,
+                "e.f",
+                &["yes"],
+            ),
+            p(crate::badges::TABLE, "other", "e.f", &["yes"]),
         ],
         &tiles,
     );
@@ -1051,6 +1059,12 @@ fn nix_grants_validate_and_merge() {
             grant(crate::tiles::TABLE, "a.b/on", "a.b", &["yes"]),
             grant("devices", "camera", "com.example.App", &["no"]),
             grant(crate::commands::TABLE, "c.d", "c.d", &["yes"]),
+            grant(
+                crate::badges::TABLE,
+                crate::badges::URGENT_ID,
+                "e.f",
+                &["yes"]
+            ),
         ]
     );
 }

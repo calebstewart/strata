@@ -629,6 +629,39 @@ impl Config {
         tiles
     }
 
+    /// The apps whose urgent badge pulse Nix answers (#561): app id to
+    /// approved (`true`) or denied (`false`), from `strata-attention`
+    /// entries with the id `urgent`.
+    pub fn nix_attention(&self) -> std::collections::BTreeMap<String, bool> {
+        let mut apps = std::collections::BTreeMap::new();
+        for p in self
+            .permissions
+            .iter()
+            .filter(|p| p.table == crate::badges::TABLE)
+        {
+            let allow = match p.values.as_slice() {
+                [v] if v == "yes" => Some(true),
+                [v] if v == "no" => Some(false),
+                _ => None,
+            };
+            match allow {
+                Some(allow)
+                    if p.id == crate::badges::URGENT_ID && crate::extapp::valid_app_id(&p.app) =>
+                {
+                    apps.insert(p.app.clone(), allow);
+                }
+                _ => tracing::warn!(
+                    "permissions: ignoring {}/{} for {:?} ({:?}) set in Nix",
+                    p.table,
+                    p.id,
+                    p.app,
+                    p.values
+                ),
+            }
+        }
+        apps
+    }
+
     /// The apps whose palette commands Nix answers (#524): app id to
     /// approved (`true`) or denied (`false`).
     pub fn nix_commands(&self) -> std::collections::BTreeMap<String, bool> {
@@ -1171,6 +1204,30 @@ mod tests {
         assert_eq!(
             config.nix_tiles(),
             [("a.b/x", true), ("a.b/y", false), ("c.d/z", true)]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect()
+        );
+    }
+
+    #[test]
+    fn nix_attention_from_permissions() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "permissions": [
+                    {"table": "strata-attention", "id": "urgent", "app": "a.b", "values": ["yes"]},
+                    {"table": "strata-attention", "id": "urgent", "app": "c.d", "values": ["no"]},
+                    {"table": "strata-attention", "id": "other", "app": "e.f", "values": ["yes"]},
+                    {"table": "strata-attention", "id": "urgent", "app": "g.h", "values": ["ask"]},
+                    {"table": "strata-attention", "id": "urgent", "app": "bad id", "values": ["yes"]},
+                    {"table": "strata-commands", "id": "i.j", "app": "i.j", "values": ["yes"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.nix_attention(),
+            [("a.b", true), ("c.d", false)]
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v))
                 .collect()

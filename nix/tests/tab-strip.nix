@@ -45,6 +45,7 @@ pkgs.runCommand "strata-tab-strip-test"
         readonly property bool unread: false
         readonly property bool needsYou: false
         readonly property var waitingAgents: []
+        readonly property var needsParts: ({ lead: "", tail: "" })
         readonly property int unreadCount: 0
         property var captureUses: []
         readonly property bool capturing: captureUses.length > 0
