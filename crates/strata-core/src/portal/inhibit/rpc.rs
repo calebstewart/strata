@@ -20,7 +20,9 @@ struct EndParams {
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
-pub fn register(registry: &mut Registry, inhibits: Arc<Inhibits>) {
+/// `awake`: the agents' hold, let go before a suspend (logind would
+/// refuse it otherwise).
+pub fn register(registry: &mut Registry, inhibits: Arc<Inhibits>, awake: Arc<crate::awake::Awake>) {
     let s = inhibits.clone();
     registry.register("session.queryEnd", move |_: NoParams| {
         let s = s.clone();
@@ -39,6 +41,12 @@ pub fn register(registry: &mut Registry, inhibits: Arc<Inhibits>) {
     let s = inhibits;
     registry.register("session.end", move |p: EndParams| {
         let s = s.clone();
-        async move { Ok::<Value, RpcError>(s.end(p.action).await) }
+        let awake = awake.clone();
+        async move {
+            if p.action == EndAction::Suspend {
+                awake.let_go_for_suspend("suspend anyway").await;
+            }
+            Ok::<Value, RpcError>(s.end(p.action).await)
+        }
     });
 }

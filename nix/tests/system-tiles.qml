@@ -1884,6 +1884,32 @@ Rectangle {
             compare(t.detail, "by restic: backing up home");
         }
 
+        // Agent sessions working hold suspend off: named as sessions, with
+        // what each is doing.
+        function test_working_sessions_hold_it() {
+            const session = (id, app, reason) => holder({ id: "a:" + id, source: "agent", app: app, appId: null, reason: reason, what: ["sleep"] });
+            block.awake = awakePart({ agents: true, holders: [session("1", "fix-lid-switch", "Bash: cargo test")] });
+            const t = awakeTile();
+            compare(t.value, "Held");
+            verify(t.held);
+            compare(t.detail, "by fix-lid-switch: Bash: cargo test");
+            block.awake = awakePart({ agents: true, holders: [session("1", "fix-lid-switch", null), session("2", "docs-pass", "background: site build")] });
+            compare(t.detail, "by 2 sessions · fix-lid-switch, docs-pass");
+            block.toggleList("awake");
+            const list = openedList();
+            compare(list.title, "Keep awake · off · held by 2 sessions");
+            const row = list.rows.find(r => r.key === "holder-a:2");
+            compare(row.name, "docs-pass: background: site build");
+            compare(row.meta, "suspend · 12 min");
+            compare(row.glyph, "moon");
+            block.closeList();
+            // With an app too, and your own keep awake on.
+            block.awake = awakePart({ holders: [holder({}), session("1", "fix-lid-switch", null)] });
+            compare(t.detail, "by 2 holders · Files, fix-lid-switch");
+            block.awake = awakePart({ on: true, inhibiting: true, holders: [session("1", "fix-lid-switch", null)] });
+            compare(t.detail, "until turned off · +1 session");
+        }
+
         // A window holding idle off (#433): held like an app's, with its own
         // glyph and words.
         function test_a_window_holding_idle_off_is_named() {

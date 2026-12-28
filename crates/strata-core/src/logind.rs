@@ -144,7 +144,7 @@ impl crate::awake::Inhibitor for AwakeInhibitor {
         &self,
         kind: crate::awake::Kind,
     ) -> Pin<Box<dyn Future<Output = Result<Held, String>> + Send + '_>> {
-        Box::pin(self.inhibitors.take(kind.as_str(), "strata", "Keep awake"))
+        Box::pin(self.inhibitors.take(kind.as_str(), "strata", kind.why()))
     }
 }
 

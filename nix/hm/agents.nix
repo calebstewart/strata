@@ -223,6 +223,38 @@ in
     };
   };
 
+  options.programs.strata.agents.keepAwake = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = config.programs.claude-code.enable or false;
+      defaultText = lib.literalExpression "config.programs.claude-code.enable";
+      description = ''
+        Hold off suspend while an agent session is working: strata-core
+        holds a logind `sleep` block (`systemd-inhibit --list` shows
+        "Agent sessions working"), so the machine does not suspend
+        mid-turn. The session still locks and the screens still turn off
+        on the idle chain's schedule, and closing the lid still suspends.
+
+        A session works while it runs a turn, or while a hosted session's
+        background task or sub-agent runs. Waiting on you (a permission, a
+        question) does not count, and neither does a turn not heard from
+        for 30 minutes. Once work ends, the machine suspends at once if
+        the idle time has passed. The keep-awake tile names the sessions.
+      '';
+    };
+
+    maxHours = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = 4;
+      description = ''
+        The longest one session holds suspend off in a row, in hours. Past
+        it, the session lets go until you next prompt or answer it, so a
+        background task that never ends (a dev server) cannot keep the
+        machine up for good. `null`: no limit.
+      '';
+    };
+  };
+
   options.programs.strata.agents.host = {
     enable = lib.mkOption {
       type = lib.types.bool;

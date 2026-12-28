@@ -19,6 +19,8 @@ struct Fake {
     sleep: Arc<AtomicUsize>,
     refuse: Arc<AtomicBool>,
     delay: Arc<AtomicU64>,
+    /// The kinds taken, in order.
+    taken: Arc<std::sync::Mutex<Vec<Kind>>>,
 }
 
 struct Guard(Arc<AtomicUsize>, Option<Arc<AtomicUsize>>);
@@ -45,7 +47,8 @@ impl Inhibitor for Fake {
                 return Err("access denied".into());
             }
             self.held.fetch_add(1, Ordering::SeqCst);
-            let sleep = (kind == Kind::Sleep).then(|| {
+            self.taken.lock().unwrap().push(kind);
+            let sleep = (kind.as_str() == "sleep").then(|| {
                 self.sleep.fetch_add(1, Ordering::SeqCst);
                 self.sleep.clone()
             });
@@ -736,4 +739,283 @@ async fn the_part_carries_strata_idleds_state() {
     assert_eq!(awake.get()["idle"], idle);
     awake.set_idle(Value::Null);
     assert_eq!(part(&hub)["idle"], Value::Null);
+}
+
+// The agents' hold (`super::agents`).
+
+fn working(id: &str) -> super::agents::Holder {
+    super::agents::Holder {
+        id: id.into(),
+        title: format!("session {id}"),
+        reason: Some("Bash: cargo test".into()),
+        since: START,
+    }
+}
+
+fn taken(fake: &Fake) -> Vec<Kind> {
+    fake.taken.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_working_session_holds_sleep_until_it_stops() {
+    let (awake, fake, hub) = setup();
+    awake.set_agents(vec![working("a")], true).await;
+    assert_eq!((held(&fake), sleeping(&fake)), (1, 1));
+    assert_eq!(taken(&fake), [Kind::Agents]);
+    let p = part(&hub);
+    assert_eq!(p["on"], false);
+    assert_eq!(p["agents"], true);
+    assert_eq!(p["inhibitor"], "sleep");
+    assert_eq!(p["holders"][0]["source"], "agent");
+    assert_eq!(p["holders"][0]["id"], "a:a");
+    assert_eq!(p["holders"][0]["app"], "session a");
+    assert_eq!(p["holders"][0]["what"], serde_json::json!(["sleep"]));
+
+    // Another session, then the first gone: the same one inhibitor.
+    awake
+        .set_agents(vec![working("a"), working("b")], true)
+        .await;
+    awake.set_agents(vec![working("b")], true).await;
+    assert_eq!(held(&fake), 1);
+    assert_eq!(part(&hub)["holders"].as_array().unwrap().len(), 1);
+
+    awake.set_agents(vec![], true).await;
+    assert_eq!(held(&fake), 0);
+    let p = part(&hub);
+    assert_eq!(p["agents"], false);
+    assert_eq!(p["holders"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn the_lock_leaves_the_agents_hold_alone() {
+    let (awake, fake, _hub) = setup();
+    awake.set_agents(vec![working("a")], true).await;
+    awake.set_locked(true).await;
+    awake.set_locked(false).await;
+    assert_eq!(taken(&fake), [Kind::Agents]);
+    assert_eq!(held(&fake), 1);
+}
+
+#[tokio::test]
+async fn keep_awake_stands_for_the_agents_and_hands_back_without_a_gap() {
+    let (awake, fake, _hub) = setup();
+    awake.set_agents(vec![working("a")], true).await;
+    // On: keep awake's idle, which holds suspend too, in place of it.
+    awake.set(true, None).await.unwrap();
+    assert_eq!(taken(&fake), [Kind::Agents, Kind::Idle]);
+    assert_eq!((held(&fake), sleeping(&fake)), (1, 0));
+    awake.set_locked(true).await;
+    assert_eq!(taken(&fake).last(), Some(&Kind::Sleep));
+    // Off while a session works: the agents' sleep again, taken before
+    // keep awake's goes.
+    awake.set(false, None).await.unwrap();
+    assert_eq!(taken(&fake).last(), Some(&Kind::Agents));
+    assert_eq!((held(&fake), sleeping(&fake)), (1, 1));
+    // The session stopping while keep awake is on changes nothing held.
+    awake.set(true, None).await.unwrap();
+    awake.set_agents(vec![], true).await;
+    assert_eq!(held(&fake), 1);
+    awake.set(false, None).await.unwrap();
+    assert_eq!(held(&fake), 0);
+}
+
+#[tokio::test]
+async fn a_refused_keep_awake_leaves_the_agents_hold_and_no_error() {
+    let (awake, fake, hub) = setup();
+    awake.set_agents(vec![working("a")], true).await;
+    fake.refuse.store(true, Ordering::SeqCst);
+    let err = awake.set(true, None).await.unwrap_err();
+    assert!(err.message.contains("idle"), "{}", err.message);
+    assert_eq!(held(&fake), 1);
+    let p = part(&hub);
+    assert_eq!(
+        (p["on"].clone(), p["agents"].clone()),
+        (false.into(), true.into())
+    );
+    assert_eq!(p["error"], Value::Null);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_agents_hold_is_retried() {
+    let (awake, fake, hub) = setup();
+    fake.refuse.store(true, Ordering::SeqCst);
+    awake.set_agents(vec![working("a")], true).await;
+    assert_eq!(held(&fake), 0);
+    assert_eq!(part(&hub)["error"], "access denied");
+    fake.refuse.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(held(&fake), 1);
+    assert_eq!(part(&hub)["error"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_agents_hold_goes_to_the_store_but_not_the_file() {
+    let k = kept("agents-store", None);
+    k.awake.set_agents(vec![working("a")], true).await;
+    assert_eq!(
+        *k.store.stored.lock().unwrap(),
+        vec!["awake-agents".to_owned()]
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(k.dir.join("awake.json")).unwrap()).unwrap();
+    assert_eq!(saved["on"], false);
+    k.awake.set_agents(vec![], true).await;
+    assert_eq!(
+        *k.store.removed.lock().unwrap(),
+        vec!["awake-agents".to_owned()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_the_agents_hold_waits_for_the_host() {
+    let k = kept("agents-kept", None);
+    let fd = kept_fd(&k.fake);
+    k.awake.recover(vec![(Kind::Agents, fd)]).await;
+    assert_eq!(held(&k.fake), 1);
+    assert_eq!(part(&k.hub)["agents"], true);
+    // No session working yet, the host not back: kept.
+    k.awake.set_agents(vec![], false).await;
+    assert_eq!(held(&k.fake), 1);
+    assert!(k.fake.taken.lock().unwrap().is_empty());
+    // The host is back and says none works: it goes.
+    k.awake.set_agents(vec![], true).await;
+    assert_eq!(held(&k.fake), 0);
+    assert_eq!(
+        *k.store.removed.lock().unwrap(),
+        vec!["awake-agents".to_owned()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_the_agents_hold_goes_after_its_grace() {
+    let k = kept("agents-grace", None);
+    let fd = kept_fd(&k.fake);
+    k.awake.recover(vec![(Kind::Agents, fd)]).await;
+    k.wall.fetch_add(30_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(held(&k.fake), 1);
+    // No watcher at all (agents.keepAwake turned off): the grace ends it.
+    k.wall.fetch_add(31_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    assert_eq!(held(&k.fake), 0);
+    assert_eq!(part(&k.hub)["agents"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_a_working_session_keeps_the_kept_hold() {
+    let k = kept("agents-working", None);
+    let fd = kept_fd(&k.fake);
+    k.awake.recover(vec![(Kind::Agents, fd)]).await;
+    k.awake.set_agents(vec![working("a")], false).await;
+    k.wall.fetch_add(61_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    // The kept one, still: never taken again.
+    assert_eq!(held(&k.fake), 1);
+    assert!(k.fake.taken.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn after_a_restart_keep_awake_on_and_the_agents_hold_kept() {
+    let k = kept(
+        "agents-and-on",
+        Some(serde_json::json!({ "on": true, "until": null, "minutes": null })),
+    );
+    let idle = kept_fd(&k.fake);
+    let agents = kept_fd(&k.fake);
+    k.awake
+        .recover(vec![(Kind::Agents, agents), (Kind::Idle, idle)])
+        .await;
+    // Keep awake's idle kept, the agents' let go.
+    assert_eq!(held(&k.fake), 1);
+    assert_eq!(
+        *k.store.removed.lock().unwrap(),
+        vec!["awake-agents".to_owned()]
+    );
+    assert_eq!(part(&k.hub)["inhibitor"], "idle");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_suspend_by_hand_lets_the_agents_hold_go_for_a_minute() {
+    let (awake, fake, _hub) = setup();
+    awake.set_agents(vec![working("a")], true).await;
+    awake.let_go_for_suspend("suspend anyway").await;
+    assert_eq!(held(&fake), 0);
+    // The session goes on working meanwhile: still let go.
+    awake
+        .set_agents(vec![working("a"), working("b")], true)
+        .await;
+    assert_eq!(held(&fake), 0);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    // A second suspend restarts the minute.
+    awake.let_go_for_suspend("suspend anyway").await;
+    tokio::time::sleep(Duration::from_secs(45)).await;
+    assert_eq!(held(&fake), 0);
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    assert_eq!(held(&fake), 1);
+    assert_eq!(taken(&fake), [Kind::Agents, Kind::Agents]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_suspend_by_hand_leaves_keep_awake_and_its_timer_alone() {
+    let s = setup_all();
+    s.awake.set(true, Some(2)).await.unwrap();
+    s.awake.let_go_for_suspend("suspend anyway").await;
+    assert_eq!(held(&s.fake), 1);
+    assert_eq!(part(&s.hub)["on"], true);
+    s.pass(121).await;
+    assert_eq!(part(&s.hub)["on"], false);
+}
+
+#[tokio::test]
+async fn turning_keep_awake_off_ignores_the_agents_refusal() {
+    let (awake, fake, hub) = setup();
+    fake.refuse.store(true, Ordering::SeqCst);
+    awake.set_agents(vec![working("a")], true).await;
+    assert!(awake.set(false, None).await.is_ok());
+    // Listed, but not held: the tile shows the refusal, not "Held".
+    let p = part(&hub);
+    assert_eq!(p["holders"][0]["held"], false);
+    assert_eq!(p["error"], "access denied");
+    fake.refuse.store(false, Ordering::SeqCst);
+    awake.set(true, None).await.unwrap();
+    awake.set(false, None).await.unwrap();
+    assert_eq!(part(&hub)["holders"][0]["held"], true);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_suspend_by_hand_shows_the_sessions_not_held() {
+    let (awake, _fake, hub) = setup();
+    awake.set_agents(vec![working("a")], true).await;
+    assert_eq!(part(&hub)["holders"][0]["held"], true);
+    awake.let_go_for_suspend("suspend anyway").await;
+    assert_eq!(part(&hub)["holders"][0]["held"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hold_waits_for_a_host_that_left() {
+    let s = setup_all();
+    s.awake.set_agents(vec![working("a")], true).await;
+    // The host leaves: its sessions are not known to work any more.
+    s.awake.set_agents(vec![], false).await;
+    assert_eq!(held(&s.fake), 1);
+    // Back within the minute, the task still running: held throughout.
+    s.pass(20).await;
+    s.awake.set_agents(vec![working("a")], true).await;
+    assert_eq!(held(&s.fake), 1);
+    assert_eq!(taken(&s.fake), [Kind::Agents]);
+    // It leaves again and stays away: the hold goes after the minute.
+    s.awake.set_agents(vec![], false).await;
+    s.pass(59).await;
+    assert_eq!(held(&s.fake), 1);
+    s.pass(2).await;
+    assert_eq!(held(&s.fake), 0);
+}
+
+#[tokio::test]
+async fn a_session_ending_without_a_host_lets_go_at_once() {
+    let (awake, fake, _hub) = setup();
+    // No host at all (terminal sessions only).
+    awake.set_agents(vec![working("a")], false).await;
+    awake.set_agents(vec![], false).await;
+    assert_eq!(held(&fake), 0);
 }

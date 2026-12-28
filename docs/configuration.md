@@ -887,6 +887,8 @@ Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.
 | `agents.design.approve.pullRequest` | `null` | Whether a design's Approve asks the agent to open a pull request after implementing it. `null`: on for projects whose `origin` is on GitHub. A project's own setting wins (`strata project approve`, the palette) |
 | `agents.design.approve.codeReview` | `null` | Whether it asks for code review once done; `null` as above |
 | `agents.design.approve.message` | `null` | The whole message Approve sends, in place of the one built from the two above |
+| `agents.keepAwake.enable` | `programs.claude-code.enable` | Hold off suspend (not the lock or the screens) while an agent session is working: a turn, or a hosted session's background task. Waiting on you does not count. [More](usage.md#lock-and-idle) |
+| `agents.keepAwake.maxHours` | `4` | The longest one session holds suspend off in a row, until you next prompt or answer it. `null`: no limit |
 | `agents.spend.weeklyAlertUsd` | `null` | A notification when the week's estimated [spend](agents.md#spend) passes this many US dollars. `null` turns it off |
 | `agents.remote.enable` | `false` | `strata-remote.service`, the bridge for [remote access](agents.md#remote-access). Set it up from strata: the token goes in the login keyring, not in Nix |
 

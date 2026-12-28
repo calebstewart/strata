@@ -40,9 +40,20 @@
 //! on, keeps the one it has, and the daemon tries again, backing off from
 //! 5 s to a minute.
 //!
+//! Agent sessions hold the machine up too ([`agents`]): while one is
+//! working, and keep awake is off, the daemon holds a `sleep` block of its
+//! own (`Kind::Agents`, "Agent sessions working"), through the same
+//! machinery: one inhibitor at a time, swapped without a gap, kept in the
+//! fd store (`awake-agents`) and taken again after a refusal. Keep awake on
+//! holds more (`idle`, or `sleep` while locked), so it stands for both. The
+//! sessions are holders (`"source": "agent"`). The hold is never saved: a
+//! restarted daemon keeps the one systemd kept for [`AGENTS_GRACE_MS`], or
+//! until the agent host has attached, and the sessions decide from then on.
+//!
 //! Publishes the `awake` part; `awake.set` turns it on or off
 //! (docs/protocol.md).
 
+pub mod agents;
 pub mod bus;
 pub mod logind;
 pub mod rpc;
@@ -76,20 +87,34 @@ pub const MAX_MINUTES: u32 = 7 * 24 * 60;
 /// How often a running timer looks at the wall clock, at most.
 const TICK_MS: i64 = 60_000;
 
-/// Which inhibitor keep awake holds: `idle` while unlocked, `sleep` while
-/// locked.
+/// After a restart, how long a kept agents' hold stays without a working
+/// session, unless the agent host attaches first.
+pub const AGENTS_GRACE_MS: i64 = 60_000;
+
+/// How long the agents' hold is let go for a suspend asked for by hand or
+/// by a critical battery ([`Awake::let_go_for_suspend`]): logind refuses a
+/// suspend while it is held.
+pub const SUSPEND_GRACE: Duration = Duration::from_secs(60);
+
+/// Which inhibitor the part holds: keep awake's `idle` while unlocked and
+/// `sleep` while locked, or, with keep awake off, the working sessions'
+/// `sleep` (`Agents`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Idle,
     Sleep,
+    Agents,
 }
 
 impl Kind {
+    /// Every kind, as main.rs looks for them in the fd store.
+    pub const ALL: [Kind; 3] = [Kind::Idle, Kind::Sleep, Kind::Agents];
+
     /// logind's name for it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Idle => "idle",
-            Self::Sleep => "sleep",
+            Self::Sleep | Self::Agents => "sleep",
         }
     }
 
@@ -98,6 +123,15 @@ impl Kind {
         match self {
             Self::Idle => "awake",
             Self::Sleep => "awake-sleep",
+            Self::Agents => "awake-agents",
+        }
+    }
+
+    /// Why, as logind lists it (`systemd-inhibit --list`).
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Idle | Self::Sleep => "Keep awake",
+            Self::Agents => "Agent sessions working",
         }
     }
 }
@@ -149,6 +183,11 @@ struct Holders {
     /// strata-idled's state (`bus::idle_json`), null while it is not on the
     /// bus.
     idle: Value,
+    /// The agent sessions working now, oldest first ([`agents`]).
+    agents: Vec<agents::Holder>,
+    /// An inhibitor that holds suspend off is held now (the agents', or
+    /// keep awake's, which stands for it): the sessions' `held`.
+    agents_held: bool,
 }
 
 struct WindowHolder {
@@ -187,6 +226,8 @@ impl Holders {
                 shown.push(value);
             }
         }
+        // A session's title is no app's name: never left out.
+        shown.extend(self.agents.iter().map(|h| h.to_json(self.agents_held)));
         Value::Array(shown)
     }
 }
@@ -235,6 +276,18 @@ struct Inner {
     error: Option<String>,
     /// A task is trying to take a refused inhibitor again.
     retrying: bool,
+    /// An agent session is working ([`agents`]).
+    agents: bool,
+    /// After a restart that kept the agents' hold: it stays until then
+    /// (unix ms) even with no session working, unless the host attaches.
+    agents_kept_until: Option<i64>,
+    /// The agents' hold is let go for a suspend ([`SUSPEND_GRACE`]); the
+    /// number of the latest, so an earlier one's end does not end it.
+    agents_paused: Option<u64>,
+    /// Suspends let go for so far.
+    pauses: u64,
+    /// The agent host was attached when the sessions last said.
+    host_attached: bool,
 }
 
 impl Inner {
@@ -246,16 +299,18 @@ impl Inner {
             "locked": self.locked,
             "inhibiting": self.held.is_some(),
             "inhibitor": self.held.as_ref().map(|(kind, _)| kind.as_str()),
+            "agents": self.agents,
             "error": self.error,
         })
     }
 
     /// The kind that should be held now, if any.
     fn wanted(&self) -> Option<Kind> {
-        match (self.on, self.locked) {
-            (false, _) => None,
-            (true, false) => Some(Kind::Idle),
-            (true, true) => Some(Kind::Sleep),
+        match (self.on, self.locked, self.agents) {
+            (true, false, _) => Some(Kind::Idle),
+            (true, true, _) => Some(Kind::Sleep),
+            (false, _, true) if self.agents_paused.is_none() => Some(Kind::Agents),
+            (false, _, _) => None,
         }
     }
 
@@ -412,11 +467,13 @@ impl Awake {
     }
 
     /// Picks keep awake up after a restart: the switch from `keep`, the
-    /// inhibitors systemd kept (`kept`: `awake`'s and `awake-sleep`'s, if
-    /// any). On until turned off or with time left, it is on again, keeping
-    /// a kept inhibitor (the kind it wants now, else the other until the
-    /// swap) and taking one if none was kept; timed out meanwhile, or off,
-    /// the kept ones go.
+    /// inhibitors systemd kept (`kept`: `awake`'s, `awake-sleep`'s and
+    /// `awake-agents`', if any). On until turned off or with time left, it
+    /// is on again, keeping a kept inhibitor (the kind it wants now, else
+    /// another until the swap) and taking one if none was kept; timed out
+    /// meanwhile, or off, the kept ones go, but for the agents' one: it
+    /// stays for [`AGENTS_GRACE_MS`], or until the sessions say
+    /// ([`Self::set_agents`]).
     pub async fn recover(self: &Arc<Self>, kept: Vec<(Kind, Held)>) {
         let saved: Option<Saved> = self
             .keep
@@ -425,6 +482,11 @@ impl Awake {
         let now = (self.clock)();
         let mut inner = self.inner.lock().await;
         let any_kept = !kept.is_empty();
+        if kept.iter().any(|(kind, _)| *kind == Kind::Agents) {
+            inner.agents = true;
+            tracing::info!("keep awake: kept the agents' hold across a restart");
+            self.start_agents_grace(&mut inner, now);
+        }
         match saved {
             Some(saved) if saved.on && saved.until.is_none_or(|u| u > now) => {
                 inner.on = true;
@@ -458,18 +520,139 @@ impl Awake {
                 );
                 self.retry_if_refused(&mut inner);
             }
-            Some(saved) if saved.on => {
-                tracing::info!("keep awake: ran out while strata-core was down; off");
-                for (kind, _) in kept {
-                    self.store.remove(kind.fd_name());
+            saved => {
+                if saved.is_some_and(|s| s.on) {
+                    tracing::info!("keep awake: ran out while strata-core was down; off");
                 }
-            }
-            _ => {
-                for (kind, _) in kept {
-                    self.store.remove(kind.fd_name());
+                for (kind, held) in kept {
+                    if kind == Kind::Agents {
+                        inner.held = Some((kind, held));
+                    } else {
+                        self.store.remove(kind.fd_name());
+                    }
                 }
             }
         }
+        self.publish(&inner);
+    }
+
+    /// The agent sessions working now ([`agents`]), and whether the agent
+    /// host is attached. While one works and keep awake is off, the
+    /// agents' `sleep` block is held. With none, a hold kept across a
+    /// restart stays until [`AGENTS_GRACE_MS`] has passed or the host has
+    /// attached (and listed its background tasks).
+    pub async fn set_agents(self: &Arc<Self>, holders: Vec<agents::Holder>, host_attached: bool) {
+        let want = !holders.is_empty();
+        {
+            let mut all = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+            if all.agents != holders {
+                all.agents = holders;
+                self.show_holders(&all);
+            }
+        }
+        let now = (self.clock)();
+        let mut inner = self.inner.lock().await;
+        // The host went away (a dropped connection, a restart of the
+        // sidecar): its sessions' background tasks may run on, unknown
+        // until it is back. Held on as after a restart of strata-core.
+        let detached = inner.host_attached && !host_attached;
+        inner.host_attached = host_attached;
+        if detached && inner.agents && !want && inner.agents_kept_until.is_none() {
+            tracing::info!("keep awake: the agent host left; the agents' hold waits for it");
+            self.start_agents_grace(&mut inner, now);
+        }
+        let grace =
+            !want && !host_attached && inner.agents_kept_until.is_some_and(|until| now < until);
+        if !grace {
+            inner.agents_kept_until = None;
+        }
+        let agents = want || grace;
+        if inner.agents == agents {
+            return;
+        }
+        inner.agents = agents;
+        tracing::info!(
+            "keep awake: {}",
+            if agents {
+                "an agent session is working; suspend waits"
+            } else {
+                "no agent session is working"
+            }
+        );
+        self.reconcile(&mut inner).await;
+        self.retry_if_refused(&mut inner);
+        self.publish(&inner);
+    }
+
+    /// A suspend asked for by hand (the palette's, `session.end`) or by a
+    /// critical battery: the agents' hold goes for [`SUSPEND_GRACE`], since
+    /// logind would refuse the suspend while it holds. Keep awake's own is
+    /// left alone (its `idle` does not stop a suspend, and its locked
+    /// `sleep` is the user's to turn off).
+    pub async fn let_go_for_suspend(self: &Arc<Self>, why: &str) {
+        let mut inner = self.inner.lock().await;
+        // Not `generation`, which would stop keep awake's timer.
+        inner.pauses += 1;
+        let pause = inner.pauses;
+        inner.agents_paused = Some(pause);
+        if inner
+            .held
+            .as_ref()
+            .is_some_and(|(kind, _)| *kind == Kind::Agents)
+        {
+            tracing::info!("keep awake: {why}: the agents' hold is let go for a minute");
+        }
+        self.reconcile(&mut inner).await;
+        self.publish(&inner);
+        drop(inner);
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(SUSPEND_GRACE).await;
+            let mut inner = this.inner.lock().await;
+            if inner.agents_paused != Some(pause) {
+                return;
+            }
+            inner.agents_paused = None;
+            this.reconcile(&mut inner).await;
+            this.retry_if_refused(&mut inner);
+            this.publish(&inner);
+        });
+    }
+
+    /// The agents' hold stays for [`AGENTS_GRACE_MS`] with no session
+    /// working, unless the host attaches first: after a restart, or while
+    /// the host is away.
+    fn start_agents_grace(self: &Arc<Self>, inner: &mut Inner, now: i64) {
+        inner.agents_kept_until = Some(now + AGENTS_GRACE_MS);
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(AGENTS_GRACE_MS as u64)).await;
+            this.end_agents_grace().await;
+        });
+    }
+
+    /// A hold kept for the host, once its grace is over, goes unless a
+    /// session is working by then.
+    async fn end_agents_grace(self: &Arc<Self>) {
+        let working = !self
+            .holders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .agents
+            .is_empty();
+        let now = (self.clock)();
+        let mut inner = self.inner.lock().await;
+        // A later grace has its own timer.
+        if inner.agents_kept_until.is_none_or(|until| now < until) {
+            return;
+        }
+        inner.agents_kept_until = None;
+        if working || !inner.agents {
+            return;
+        }
+        tracing::info!("keep awake: no agent session is working, and the host is not back");
+        inner.agents = false;
+        self.reconcile(&mut inner).await;
         self.publish(&inner);
     }
 
@@ -519,14 +702,22 @@ impl Awake {
         inner.until = minutes.map(|m| (self.clock)() + i64::from(m) * 60_000);
         inner.minutes = minutes;
         self.reconcile(&mut inner).await;
-        if let Some(err) = inner.error.clone().filter(|_| !was_on) {
+        // Only keep awake's own refusal: one of the agents' hold (being
+        // retried) is not this call's.
+        if let Some(err) = inner.error.clone().filter(|_| on && !was_on) {
+            let refused = inner.wanted().unwrap_or(Kind::Idle);
             inner.on = false;
             inner.until = None;
             inner.minutes = None;
+            // The agents' hold, if any, is what is wanted again: it still
+            // holds it, so the refusal is no longer the part's.
+            if inner.agents {
+                self.reconcile(&mut inner).await;
+            }
             self.publish(&inner);
             return Err(RpcError::internal(format!(
                 "logind refused the {} inhibitor: {err}",
-                inner.wanted().unwrap_or(Kind::Idle).as_str()
+                refused.as_str()
             )));
         }
         tracing::info!(
@@ -652,7 +843,8 @@ impl Awake {
     /// The part: the switch and the holders.
     fn value(&self, inner: &Inner) -> Value {
         let mut value = inner.to_json();
-        let holders = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        let mut holders = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        holders.agents_held = inner.held.is_some();
         value["holders"] = holders.to_json();
         value["idle"] = holders.idle.clone();
         value

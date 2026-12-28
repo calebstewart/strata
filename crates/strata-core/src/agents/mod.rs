@@ -95,6 +95,7 @@ mod store;
 pub mod suggestion;
 pub mod title;
 pub mod upgrade;
+pub mod working;
 pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -986,6 +987,32 @@ impl AgentService {
     pub fn list(&self) -> Vec<AgentInfo> {
         let mut inner = self.lock();
         self.infos(&mut inner)
+    }
+
+    /// The sessions working at `now` ([`working`]), oldest first, and
+    /// whether the agent host is attached: until it is, after a restart of
+    /// strata-core, hosted sessions' background tasks are not known yet.
+    pub fn working(&self, now: i64) -> (Vec<working::Working>, bool) {
+        let mut inner = self.lock();
+        let mut found: Vec<(Agent, Option<String>)> = inner
+            .agents
+            .values()
+            .filter_map(|a| {
+                working::working(a, inner.live.get(&a.id), now).map(|why| (a.clone(), why))
+            })
+            .collect();
+        found.sort_by(|(a, _), (b, _)| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+        let list = found
+            .into_iter()
+            .map(|(agent, reason)| working::Working {
+                title: self.info(&mut inner, &agent).title,
+                id: agent.id,
+                reason,
+                state_since: agent.since,
+                running: agent.state == AgentState::Running,
+            })
+            .collect();
+        (list, inner.upgrade.attached)
     }
 
     /// Asks the UI to open a project's agent window (`agent.window.open`):

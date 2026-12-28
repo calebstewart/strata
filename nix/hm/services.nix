@@ -200,6 +200,11 @@ let
         weather = {
           inherit (cfg.weather) enable units;
         };
+        # Working agent sessions hold off suspend
+        # (crates/strata-core/src/awake/agents.rs).
+        agentsKeepAwake = {
+          inherit (cfg.agents.keepAwake) enable maxHours;
+        };
         # The lock screen's agenda (#377; crates/strata-core/src/calendar):
         # strata-core cuts calendar.lock down to this level, and with "off"
         # there is no such method. The lock gets the same (hm/lock.nix).

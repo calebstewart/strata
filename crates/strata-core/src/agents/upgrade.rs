@@ -109,7 +109,7 @@ impl HostRestarter for CommandRestarter {
 #[derive(Debug, Default)]
 pub(super) struct Upgrade {
     /// A host is attached.
-    attached: bool,
+    pub(super) attached: bool,
     /// The build the attached (or last) host reported.
     reported: Option<String>,
     /// It is not the build strata-core expects.

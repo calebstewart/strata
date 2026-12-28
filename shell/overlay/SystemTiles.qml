@@ -700,6 +700,16 @@ Column {
     // (The same rule as shell/palette/ending.js's awakeHolders.)
     readonly property var awakeHolders: (awake?.holders ?? []).filter(h => h.held && (h.what ?? []).some(k => k === "idle" || k === "sleep"))
 
+    // How many hold: "2 apps", "1 session" (agent sessions working,
+    // `source` "agent"), or "3 holders" for both. (shell/palette/ending.js's
+    // count is the same.)
+    function holderCount(holders) {
+        const n = holders.length;
+        const agents = holders.filter(h => h.source === "agent").length;
+        const noun = agents === n ? "session" : agents === 0 ? "app" : "holder";
+        return n + " " + noun + (n === 1 ? "" : "s");
+    }
+
     // "Files: copying 3 files", or the app alone.
     function holderText(h) {
         return h.reason ? h.app + ": " + h.reason : h.app;
@@ -731,7 +741,7 @@ Column {
                 iconKind: "off",
                 value: "Held",
                 held: true,
-                detail: holders.length === 1 ? "by " + holderText(holders[0]) : "by " + holders.length + " apps · " + holders.map(h => h.app).join(", ")
+                detail: holders.length === 1 ? "by " + holderText(holders[0]) : "by " + holderCount(holders) + " · " + holders.map(h => h.app).join(", ")
             };
         }
         if (!a.on)
@@ -746,7 +756,7 @@ Column {
         if (a.error)
             return { iconKind: "on", value: "Awake", connected: true, detail: "logind refused: " + a.error };
         const until = typeof a.until === "number" ? a.until : null;
-        const more = holders.length === 0 ? "" : " · +" + holders.length + (holders.length === 1 ? " app" : " apps");
+        const more = holders.length === 0 ? "" : " · +" + holderCount(holders);
         return {
             iconKind: "on",
             value: "Awake",
@@ -801,7 +811,7 @@ Column {
                 });
             }
         }
-        const by = holders.length === 0 ? "" : " · held by " + (holders.length === 1 ? holders[0].app : holders.length + " apps");
+        const by = holders.length === 0 ? "" : " · held by " + (holders.length === 1 ? holders[0].app : holderCount(holders));
         return { title: "Keep awake · " + (on ? "on" : "off") + by, rows: rows };
     }
 
