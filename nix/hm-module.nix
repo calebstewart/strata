@@ -55,6 +55,7 @@
 #                    options)
 #   hm/ozone.nix     Wayland for Electron apps: ELECTRON_OZONE_PLATFORM_HINT
 #                    in the session (declares its own option)
+#   hm/media.nix     pausing media on unplug: the WirePlumber unplug guard
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -98,5 +99,6 @@
     ./hm/nightlight.nix
     ./hm/wallpaper.nix
     ./hm/ozone.nix
+    ./hm/media.nix
   ];
 }

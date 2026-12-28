@@ -183,6 +183,10 @@
           # writes, in a PipeWire and WirePlumber of the build's own.
           media-ducking = import ./nix/tests/media-ducking.nix { inherit pkgs; };
 
+          # The unplug guard (#567): the WirePlumber script media.pauseOnUnplug
+          # writes, in a PipeWire and WirePlumber of the build's own.
+          unplug-guard = import ./nix/tests/unplug-guard.nix { inherit pkgs; };
+
           # strata's Plymouth theme builds whole: its files, and each image
           # at each scale at the tokens' size.
           plymouth-theme = import ./nix/tests/plymouth-theme.nix { inherit pkgs; };
@@ -622,6 +626,7 @@
                 expect ".#checks.$sys.hm-hyprlang" nix/hm/hyprland.nix
                 expect ".#checks.$sys.docs-site" docs/agents.md
                 expect ".#checks.$sys.media-ducking" nix/media-roles.nix
+                expect ".#checks.$sys.unplug-guard" nix/unplug-guard.lua
                 expect "run the full gate" flake.nix
                 expect "Only the full gate covers" .github/workflows/pages.yml
                 touch $out
