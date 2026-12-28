@@ -19,6 +19,11 @@
 # agent beside nixpkgs' own, without the demo agent, from the static source
 # (NixOS's location.*, refused without it) or from Wi-Fi.
 # udisks (#435) likewise, with drives.enable and services.udisks2.enable.
+# The boot splash is off by default and adds nothing then; on, Plymouth
+# runs strata's theme in the palette given, quietly, and with greetd it is
+# handed to the session (deactivated, then quit with --retain-splash by
+# strata-plymouth-handoff); without greetd neither, and hideConsole alone
+# keeps fbcon off tty1.
 {
   pkgs,
   nixpkgs,
@@ -88,6 +93,31 @@ let
   } { };
   geoNowhere = eval { geolocation.enable = true; };
   geoclueConf = c: c.environment.etc."geoclue/geoclue.conf".text;
+  greetd = {
+    services.greetd = {
+      enable = true;
+      settings.default_session.command = "true";
+    };
+  };
+  splash = evalWith {
+    plymouth = {
+      enable = true;
+      colors = (import ../theme.nix { inherit (pkgs) lib; }).defaultPalette // {
+        base00 = "000000";
+      };
+    };
+  } { };
+  splashGreetd = evalWith { plymouth.enable = true; } greetd;
+  splashHidden = evalWith {
+    plymouth = {
+      enable = true;
+      hideConsole = true;
+      quiet = false;
+    };
+  } { };
+  plainGreetd = evalWith { } greetd;
+  splashTheme = pkgs.lib.head splash.boot.plymouth.themePackages;
+  has = c: p: pkgs.lib.elem p c.boot.kernelParams;
 in
 assert limited.services.upower.enable;
 assert pkgs.lib.hasInfix "battery:*:*:dmi:*\n CHARGE_LIMIT=75,85\n" limited.services.udev.extraHwdb;
@@ -161,7 +191,38 @@ assert pkgs.lib.all (a: a.assertion) geoWifi.assertions;
 assert pkgs.lib.any (
   a: !a.assertion && pkgs.lib.hasInfix "location.latitude and location.longitude" a.message
 ) geoNowhere.assertions;
+assert !plain.boot.plymouth.enable;
+assert !has plain "quiet";
+assert !has plain "fbcon=vc:2-63";
+assert !(plain.systemd.services ? "strata-plymouth-handoff");
+assert !(plainGreetd.systemd.services ? "strata-plymouth-handoff");
+assert !plainGreetd.services.greetd.greeterManagesPlymouth;
+assert plainGreetd.systemd.services.greetd.serviceConfig.Type == "idle";
+assert splash.boot.plymouth.enable;
+assert splash.boot.plymouth.theme == "strata";
+assert has splash "quiet" && has splash "udev.log_level=3";
+assert splash.boot.consoleLogLevel == 3;
+assert !has splash "fbcon=vc:2-63";
+assert !(splash.systemd.services ? "strata-plymouth-handoff");
+assert splashGreetd.services.greetd.greeterManagesPlymouth;
+assert splashGreetd.systemd.services.greetd.serviceConfig.Type == "simple";
+assert pkgs.lib.any (pkgs.lib.hasSuffix "/bin/plymouth deactivate") (
+  pkgs.lib.toList splashGreetd.systemd.services.greetd.serviceConfig.ExecStartPre
+);
+assert pkgs.lib.elem "strata-plymouth-handoff.service" splashGreetd.systemd.services.greetd.wants;
+assert splashGreetd.systemd.services.strata-plymouth-handoff.after == [ "greetd.service" ];
+assert splashGreetd.systemd.services.strata-plymouth-handoff.before == [ "plymouth-quit.service" ];
+assert pkgs.lib.all (a: a.assertion) splashGreetd.assertions;
+assert has splashHidden "fbcon=vc:2-63";
+assert !has splashHidden "quiet";
 pkgs.runCommand "strata-nixos-module" { } ''
+  # The splash is in the palette given: its script's background is base00.
+  grep -qxF 'strata.background.red = 0.000000;' ${splashTheme}/share/plymouth/themes/strata/strata.script \
+    || { echo "the splash ignores plymouth.colors"; head -8 ${splashTheme}/share/plymouth/themes/strata/strata.script; exit 1; }
+  handoff=${splashGreetd.systemd.services.strata-plymouth-handoff.serviceConfig.ExecStart}
+  grep -q 'plymouth quit --retain-splash' "$handoff" \
+    || { echo "the handoff does not quit with --retain-splash"; cat "$handoff"; exit 1; }
+
   entry=${sessionPackage}/share/wayland-sessions/strata.desktop
   grep -qxF 'Exec=${sessionCommand}' "$entry" \
     || { echo "strata.desktop does not run session.command"; cat "$entry"; exit 1; }

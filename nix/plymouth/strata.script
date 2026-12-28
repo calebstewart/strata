@@ -1,0 +1,229 @@
+# strata's boot splash: the logic. nix/theme.nix's mkPlymouth writes the
+# constants (strata.*) above this, and nix/plymouth.nix renders the images
+# it loads.
+#
+# The lock screen's background, the status line's 3px track along the top
+# with the busy band sweeping along it, and, while the disk asks for its
+# passphrase, the lock screen's password field, centred. Plymouth calls
+# refresh_callback 50 times a second; durations are counted in frames.
+#
+# The field's states: "prompt" (typing), "checking" (after Enter: Plymouth
+# shows the normal display again), "error" (a second prompt after an
+# Enter: systemd-cryptsetup asks again when the passphrase was wrong; Plymouth
+# says nothing more than that) and "boot" (no field). "checking" with no
+# prompt after it for strata.frames.settle is taken as the disk unlocked.
+
+Window.SetBackgroundTopColor(strata.background.red, strata.background.green, strata.background.blue);
+Window.SetBackgroundBottomColor(strata.background.red, strata.background.green, strata.background.blue);
+
+screen.x = Window.GetX();
+screen.y = Window.GetY();
+screen.width = Window.GetWidth();
+screen.height = Window.GetHeight();
+
+# The scale: programs.strata.plymouth.scale, or one from the screen's height.
+s = strata.scale;
+if (s < 1) {
+  s = 1;
+  if (screen.height >= 1600) {
+    s = 2;
+  }
+  if (screen.height >= 2400) {
+    s = 3;
+  }
+}
+if (s == 1) {
+  suffix = "-1.png";
+} else if (s == 2) {
+  suffix = "-2.png";
+} else {
+  suffix = "-3.png";
+}
+
+# Drawn at 1920x1080 and stretched: the gradient is laid out in fractions of
+# the screen, as the lock screen's is.
+background.sprite = Sprite(Image("background.png").Scale(screen.width, screen.height));
+background.sprite.SetPosition(screen.x, screen.y, -10);
+
+#------------------------------------------------------------- the line
+
+accent = Image("accent.png");
+line.height = strata.size.track * s;
+line.track = Sprite(accent.Scale(screen.width, line.height));
+line.track.SetPosition(screen.x, screen.y, 10);
+if (strata.still) {
+  line.track.SetOpacity(strata.line.still);
+} else {
+  line.track.SetOpacity(strata.line.track);
+}
+
+band.width = Math.Int(screen.width * strata.band.span);
+band.sprite = Sprite(Image("band.png").Scale(band.width, line.height));
+band.sprite.SetPosition(screen.x - band.width, screen.y, 11);
+band.sprite.SetOpacity(0);
+# The frame the current pass started at: each pass after a pause starts
+# from the left.
+band.start = 0;
+
+#------------------------------------------------------------- the field
+
+field.normal = Image("field-normal" + suffix);
+field.checking = Image("field-checking" + suffix);
+field.error = Image("field-error" + suffix);
+field.width = field.normal.GetWidth();
+field.height = field.normal.GetHeight();
+field.x = screen.x + Math.Int((screen.width - field.width) / 2);
+field.y = screen.y + Math.Int((screen.height - field.height) / 2);
+field.sprite = Sprite(field.normal);
+field.sprite.SetPosition(field.x, field.y, 20);
+field.sprite.SetOpacity(0);
+
+hint.prompt = Image("hint-prompt" + suffix);
+hint.checking = Image("hint-checking" + suffix);
+hint.error = Image("hint-error" + suffix);
+hint.sprite = Sprite(hint.prompt);
+hint.sprite.SetPosition(field.x, field.y + field.height + strata.size.gap * s, 20);
+hint.sprite.SetOpacity(0);
+
+cursor.width = strata.size.cursorWidth * s;
+cursor.height = strata.size.cursorHeight * s;
+cursor.sprite = Sprite(accent.Scale(cursor.width, cursor.height));
+cursor.sprite.SetPosition(field.x, field.y + Math.Int((field.height - cursor.height) / 2), 21);
+cursor.sprite.SetOpacity(0);
+
+# A dot per character, then the cursor, a gap apart. Past what fits, the
+# field stays full: the newest dots are the ones in view, as on the lock.
+dot.image = Image("dot" + suffix);
+dot.pitch = (strata.size.dot + strata.size.gap) * s;
+dot.left = field.x + strata.size.padding * s;
+dot.top = field.y + Math.Int((field.height - dot.image.GetHeight()) / 2);
+dot.max = Math.Int((field.width - 2 * strata.size.padding * s - cursor.width) / dot.pitch);
+for (i = 0; i < dot.max; i++) {
+  dots[i] = Sprite(dot.image);
+  dots[i].SetPosition(dot.left + i * dot.pitch, dot.top, 21);
+  dots[i].SetOpacity(0);
+}
+
+state = "boot";
+drawn = "";
+bullets = 0;
+clock = 0;
+since = 0;
+opacity = 0;
+
+fun password_callback(prompt, count) {
+  if (global.state == "checking") {
+    global.state = "error";
+  } else if (global.state != "error" || count > 0) {
+    global.state = "prompt";
+  }
+  global.bullets = count;
+  # A key restarts the blink, with the cursor shown.
+  global.since = global.clock;
+}
+
+fun normal_callback() {
+  if (global.state == "prompt" || global.state == "error") {
+    global.state = "checking";
+    global.since = global.clock;
+  }
+}
+
+fun refresh_callback() {
+  global.clock = global.clock + 1;
+  if (global.state == "checking" && global.clock - global.since > strata.frames.settle) {
+    global.state = "boot";
+  }
+
+  # The field fades in and out over motion.fast; leaving, it keeps the
+  # images it had.
+  target = 0;
+  if (global.state != "boot") {
+    target = 1;
+  }
+  step = 1 / strata.frames.fast;
+  if (global.opacity < target) {
+    global.opacity = Math.Min(target, global.opacity + step);
+  }
+  if (global.opacity > target) {
+    global.opacity = Math.Max(target, global.opacity - step);
+  }
+
+  if (global.state != global.drawn && global.state != "boot") {
+    if (global.state == "checking") {
+      field.sprite.SetImage(field.checking);
+      hint.sprite.SetImage(hint.checking);
+    } else if (global.state == "error") {
+      field.sprite.SetImage(field.error);
+      hint.sprite.SetImage(hint.error);
+    } else {
+      field.sprite.SetImage(field.normal);
+      hint.sprite.SetImage(hint.prompt);
+    }
+    global.drawn = global.state;
+  }
+  field.sprite.SetOpacity(global.opacity);
+  hint.sprite.SetOpacity(global.opacity);
+
+  shown = Math.Min(global.bullets, dot.max);
+  for (i = 0; i < dot.max; i++) {
+    if (i < shown) {
+      dots[i].SetOpacity(global.opacity);
+    } else {
+      dots[i].SetOpacity(0);
+    }
+  }
+
+  # The cursor, while typing: hidden while checking, as on the lock.
+  blinkOn = 1;
+  if (!strata.still) {
+    k = Math.Int((global.clock - global.since) / strata.frames.blink);
+    if (k - Math.Int(k / 2) * 2 == 1) {
+      blinkOn = 0;
+    }
+  }
+  cursor.sprite.SetX(dot.left + shown * dot.pitch);
+  if ((global.state == "prompt" || global.state == "error") && blinkOn) {
+    cursor.sprite.SetOpacity(global.opacity);
+  } else {
+    cursor.sprite.SetOpacity(0);
+  }
+
+  # The band sweeps while the machine works, not while it waits for you:
+  # strata.frames.sweep across, eased in and out, then strata.frames.rest.
+  if (strata.still || global.state == "prompt" || global.state == "error") {
+    band.sprite.SetOpacity(0);
+    global.band.start = global.clock + 1;
+  } else {
+    cycle = strata.frames.sweep + strata.frames.rest;
+    c = global.clock - band.start;
+    c = c - Math.Int(c / cycle) * cycle;
+    if (c < strata.frames.sweep) {
+      phase = (1 - Math.Cos(Math.Pi * c / strata.frames.sweep)) / 2;
+      centre = phase * (1 + strata.band.span) - strata.band.span / 2;
+      band.sprite.SetX(screen.x + Math.Int(centre * screen.width - band.width / 2));
+      band.sprite.SetOpacity(1);
+    } else {
+      band.sprite.SetOpacity(0);
+    }
+  }
+}
+
+# Whatever is drawn last stays on screen until the session's first modeset
+# (the handoff, nix/nixos-module.nix). Plymouth stops drawing once greetd
+# deactivates it, so this only helps when it quits while still active.
+fun quit_callback() {
+  band.sprite.SetOpacity(0);
+  line.track.SetOpacity(0);
+  field.sprite.SetOpacity(0);
+  hint.sprite.SetOpacity(0);
+  cursor.sprite.SetOpacity(0);
+  for (i = 0; i < dot.max; i++) {
+    dots[i].SetOpacity(0);
+  }
+}
+
+Plymouth.SetRefreshFunction(refresh_callback);
+Plymouth.SetDisplayPasswordFunction(password_callback);
+Plymouth.SetDisplayNormalFunction(normal_callback);
+Plymouth.SetQuitFunction(quit_callback);

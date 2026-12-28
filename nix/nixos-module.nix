@@ -90,6 +90,21 @@
 # as the way in. programs.hyprland brings what the session needs of the
 # system (portals with xdph, graphics, xwayland); the compositor that runs
 # is the one the user's command names.
+#
+# The boot splash (plymouth.enable, off by default): nix/plymouth.nix, a
+# Plymouth script theme drawn from the palette (theme.nix's mkPlymouth), in
+# the initrd (the systemd initrd, nixpkgs' only one). The system cannot see a
+# home's palette, so it has its own `colors`. With greetd, the splash is
+# handed straight to the session as GDM does it: greetd deactivates Plymouth
+# (it gives up DRM master and keeps its last frame and its fd) instead of
+# waiting for it to exit, and strata-plymouth-handoff quits it with
+# --retain-splash once another client is master. Quitting before then closes
+# Plymouth's fd, and the fbdev restore on the last close blanks the screen.
+# greetd's Type=idle (which waits up to 5 s for the job queue, with the
+# console up) becomes simple. A text console can still come up on tty1
+# between the two: greetd writes a clear-screen there, which with the
+# kernel's deferred fbcon takeover makes fbcon take tty1. hideConsole keeps
+# fbcon off tty1, at the cost of an emergency shell there being invisible.
 {
   lib,
   config,
@@ -99,6 +114,12 @@
 }:
 let
   cfg = config.programs.strata;
+  theme = import ./theme.nix { inherit lib; };
+  splash = cfg.plymouth;
+  plymouthTheme = pkgs.callPackage ./plymouth.nix {
+    inherit (splash) colors reducedMotion scale;
+  };
+  plymouthBin = "${config.boot.plymouth.package}/bin/plymouth";
 
   strataSession = pkgs.writeShellScript "strata-session" ''
     session="$HOME/.config/strata/session"
@@ -272,6 +293,84 @@ in
       '';
     };
 
+    plymouth.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        strata's boot splash: a Plymouth theme in strata's palette
+        (`boot.plymouth.enable`, with `boot.plymouth.theme = "strata"`). The
+        lock screen's background, a 3px accent line along the top with a
+        band sweeping along it, and the lock screen's password field for a
+        disk passphrase. With greetd, the splash stays on screen until the
+        session takes the display, with no console in between.
+      '';
+    };
+
+    plymouth.colors = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.strMatching "[0-9a-fA-F]{6}");
+      default = theme.defaultPalette;
+      defaultText = lib.literalMD "Catppuccin Mocha";
+      example = lib.literalExpression "config.home-manager.users.alice.programs.strata.colors";
+      description = ''
+        base16 palette for the splash, as home-manager's
+        `programs.strata.colors`. The system does not see a home's palette:
+        with home-manager as a NixOS module, pass that user's.
+      '';
+    };
+
+    plymouth.reducedMotion = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Nothing moves on the splash: the line is still and the cursor does
+        not blink. As home-manager's `programs.strata.ui.reducedMotion`,
+        which the system does not see.
+      '';
+    };
+
+    plymouth.scale = lib.mkOption {
+      type = lib.types.nullOr (
+        lib.types.enum [
+          1
+          2
+          3
+        ]
+      );
+      default = null;
+      example = 2;
+      description = ''
+        The splash's scale. null picks one from the screen's height: 1
+        below 1600 pixels, 2 below 2400, 3 above.
+      '';
+    };
+
+    plymouth.quiet = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      example = false;
+      description = ''
+        Keep kernel, udev and systemd messages off the screen while the
+        splash is up: `quiet`, `udev.log_level=3`, `systemd.show_status=auto`
+        and their initrd forms, and `boot.consoleLogLevel = 3` (a default).
+        Esc on the splash still shows them.
+      '';
+    };
+
+    plymouth.hideConsole = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        Keep the framebuffer console off tty1 (`fbcon=vc:2-63`). With
+        greetd, a text console can flash between the splash and the
+        session, since greetd clears tty1 and that brings the console up;
+        this stops it. The cost: an emergency or rescue shell runs on tty1
+        and cannot be seen. Boot the previous generation then, or switch to
+        tty2 (`Ctrl+Alt+F2`) where logind is running.
+      '';
+    };
+
     chargeLimit = lib.mkOption {
       type = lib.types.nullOr (lib.types.ints.between 20 100);
       default = null;
@@ -382,6 +481,65 @@ in
     })
     (lib.mkIf cfg.drives.enable {
       services.udisks2.enable = lib.mkDefault true;
+    })
+    (lib.mkIf splash.enable {
+      boot.plymouth = {
+        enable = true;
+        theme = "strata";
+        themePackages = [ plymouthTheme ];
+      };
+    })
+    (lib.mkIf (splash.enable && splash.quiet) {
+      boot.kernelParams = [
+        "quiet"
+        "udev.log_level=3"
+        "rd.udev.log_level=3"
+        "systemd.show_status=auto"
+        "rd.systemd.show_status=auto"
+      ];
+      boot.consoleLogLevel = lib.mkDefault 3;
+    })
+    (lib.mkIf (splash.enable && splash.hideConsole) {
+      # 1-based: tty2 to tty63.
+      boot.kernelParams = [ "fbcon=vc:2-63" ];
+    })
+    (lib.mkIf (splash.enable && config.services.greetd.enable) {
+      services.greetd.greeterManagesPlymouth = lib.mkDefault true;
+      systemd.services.greetd = {
+        wants = [ "strata-plymouth-handoff.service" ];
+        after = [ "plymouth-start.service" ];
+        serviceConfig = {
+          # Idle only kept boot messages off the console, which the splash
+          # covers.
+          Type = lib.mkForce "simple";
+          ExecStartPre = [ "-${plymouthBin} deactivate" ];
+        };
+      };
+      systemd.services.strata-plymouth-handoff = {
+        description = "Quit Plymouth once the session has the display";
+        after = [ "greetd.service" ];
+        # The stock quit would run first, and blank the screen.
+        before = [ "plymouth-quit.service" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = pkgs.writeShellScript "strata-plymouth-handoff" ''
+            # debugfs lists each DRM client with a master flag (column 4).
+            # Wait for one that is not Plymouth, at most 30 s, so a session
+            # that never comes up still gets the console back.
+            for _ in $(${pkgs.coreutils}/bin/seq 300); do
+              if ${lib.getExe pkgs.gawk} 'FNR > 1 && $4 == "y" && $1 != "plymouthd" { found = 1 }
+                      END { exit !found }' /sys/kernel/debug/dri/*/clients 2>/dev/null; then
+                break
+              fi
+              ${pkgs.coreutils}/bin/sleep 0.1
+            done
+            # Plymouth is no longer master: leave the display and the VT as
+            # they are on the way out.
+            ${plymouthBin} quit --retain-splash || true
+          '';
+        };
+      };
     })
     (lib.mkIf (cfg.chargeLimit != null) {
       services.upower.enable = lib.mkDefault true;
