@@ -323,14 +323,14 @@ pub async fn check_claim(
         .map(|_| ())
 }
 
-/// As [`check_claim`], returning what was learnt of the caller (whether it
-/// is a Flatpak, its unit).
+/// As [`check_claim`], returning what was learnt of the caller: its pid (0
+/// when the bus did not say), whether it is a Flatpak, its unit.
 pub async fn claim_caller(
     connection: &Connection,
     sender: &str,
     app_id: &str,
     caller_of: &CallerOf,
-) -> Result<Caller, ClaimError> {
+) -> Result<(Caller, u32), ClaimError> {
     let dbus = zbus::fdo::DBusProxy::new(connection)
         .await
         .map_err(ClaimError::Bus)?;
@@ -364,7 +364,7 @@ pub async fn claim_caller(
         caller.unit.as_deref(),
     )
     .map_err(ClaimError::Unknown)?;
-    Ok(caller)
+    Ok((caller, pid))
 }
 
 /// Whether `sender` has left the bus (an error means not).

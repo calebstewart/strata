@@ -1009,7 +1009,20 @@ async fn run(config: Config) -> Result<(), String> {
         tokio::spawn(start_drives(drives));
     }
     // Both intakes' clicks carry a token, so the app's window comes forward.
-    let tokens = notifications::activation::start(hypr::Locator::Env);
+    // Each token made for an app is remembered a moment: proof of the
+    // user's click for Projects1's Show and OpenTerminal (#554).
+    let given_tokens = Arc::new(notifications::activation::Given::default());
+    let tokens = notifications::activation::recorded(
+        notifications::activation::start(hypr::Locator::Env),
+        given_tokens.clone(),
+    );
+    projects_bus.use_actions(project::bus::Actions {
+        desk: projects.clone(),
+        given: given_tokens,
+        proc: project::terminal::ProcFs::default(),
+        caller_of: extapp::proc_caller_of(Arc::new(portal::background::Proc)),
+        hub: hub.clone(),
+    });
     tokio::spawn(start_notification_server(
         notifications.clone(),
         projects,

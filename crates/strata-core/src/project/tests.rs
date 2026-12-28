@@ -2818,3 +2818,159 @@ async fn windows_holding_idle_off_are_told_on_each_refresh() {
     service.refresh_logged().await;
     assert!(late.lock().unwrap().last().unwrap().is_empty());
 }
+
+// Projects1's PlaceWindow and quiet terminals (#554).
+
+/// A window an app maps, by title and pid, on `workspace`.
+fn map_app_window(f: &Fixture, address: &str, title: &str, pid: i64, workspace: &str) {
+    f.hypr.state.lock().unwrap().clients.push(json!({
+        "address": address, "mapped": true, "class": "dev.zed.Zed", "pid": pid,
+        "title": title, "initialTitle": title, "at": [0, 0],
+        "workspace": {"address": workspace, "id": 1, "name": workspace},
+    }));
+}
+
+fn zed_spec(title: &str) -> WindowSpec {
+    WindowSpec {
+        title: Some(title.to_owned()),
+        class: None,
+        pid: None,
+    }
+}
+
+#[tokio::test]
+async fn place_window_moves_only_the_apps_own_windows() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    service.refresh_logged().await;
+    map_app_window(&f, "0xb1", "notes", 500, "1");
+    map_app_window(&f, "0xb2", "notes", 600, "1");
+    // The app is pid 500; 600 is someone else's window of the same title.
+    let owns: Owns = Arc::new(|pid| pid == 500);
+    let placed = service
+        .place_window("dev.zed.Zed", project.id, zed_spec("notes"), owns.clone())
+        .await
+        .unwrap();
+    assert_eq!(placed, Some(Placed::Placed));
+    assert_eq!(
+        f.hypr.workspace_of("0xb1").as_deref(),
+        Some(project.workspace.as_str())
+    );
+    assert_eq!(f.hypr.workspace_of("0xb2").as_deref(), Some("1"));
+    let sent = f.hypr.dispatches();
+    assert!(sent.last().unwrap().contains("follow = false"), "{sent:?}");
+}
+
+#[tokio::test]
+async fn place_window_waits_for_the_window_to_map() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    service.refresh_logged().await;
+    let owns: Owns = Arc::new(|pid| pid == 500);
+    let placed = service
+        .place_window("dev.zed.Zed", project.id, zed_spec("later"), owns.clone())
+        .await
+        .unwrap();
+    assert_eq!(placed, Some(Placed::Waiting));
+    // Another app's window of that title is not it.
+    map_app_window(&f, "0xc0", "later", 600, "1");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xc0").as_deref(), Some("1"));
+    // The app's: moved once, as it maps.
+    map_app_window(&f, "0xc1", "later", 500, "1");
+    service.refresh_logged().await;
+    assert_eq!(
+        f.hypr.workspace_of("0xc1").as_deref(),
+        Some(project.workspace.as_str())
+    );
+    // The request is spent: a second one stays.
+    map_app_window(&f, "0xc2", "later", 500, "1");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xc2").as_deref(), Some("1"));
+
+    // At most EXPECT_MAX waits, and they go with the app.
+    for i in 0..EXPECT_MAX {
+        let spec = zed_spec(&format!("w{i}"));
+        assert_eq!(
+            service
+                .place_window("dev.zed.Zed", project.id, spec, owns.clone())
+                .await
+                .unwrap(),
+            Some(Placed::Waiting)
+        );
+    }
+    assert_eq!(
+        service
+            .place_window("dev.zed.Zed", project.id, zed_spec("more"), owns.clone())
+            .await
+            .unwrap(),
+        None
+    );
+    service.forget_expected("dev.zed.Zed").await;
+    assert!(service.inner.lock().await.expected.is_empty());
+
+    // Past EXPECT_FOR, a request is dropped.
+    service
+        .place_window("dev.zed.Zed", project.id, zed_spec("late"), owns)
+        .await
+        .unwrap();
+    for e in &mut service.inner.lock().await.expected {
+        e.until = Instant::now() - Duration::from_secs(1);
+    }
+    map_app_window(&f, "0xc3", "late", 500, "1");
+    service.refresh_logged().await;
+    assert_eq!(f.hypr.workspace_of("0xc3").as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn place_window_refuses_home() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let home = service.list().await.unwrap().into_iter().find(|p| p.home);
+    let Some(home) = home else {
+        return;
+    };
+    let err = service
+        .place_window("dev.zed.Zed", home.id, zed_spec("x"), Arc::new(|_| true))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, strata_ipc::codes::INVALID_PARAMS);
+}
+
+#[tokio::test]
+async fn a_quiet_terminal_opens_in_its_project_without_switching() {
+    let f = Fixture::new().await;
+    let service = f.service();
+    let project = service.open_path(&f.repo_path()).await.unwrap().project;
+    service.close(Some(&project.id.to_string())).await.unwrap();
+    f.spawner.take();
+    let dispatches = f.hypr.dispatches().len();
+    service
+        .open_terminal_quietly(project.id, &f.repo_path(), &["make".to_owned()])
+        .await
+        .unwrap();
+    let launched = f.spawner.take();
+    assert_eq!(launched.len(), 1);
+    assert!(
+        launched[0].0.iter().any(|a| a.contains("make")),
+        "{launched:?}"
+    );
+    // Nothing focused, nothing moved yet.
+    assert_eq!(f.hypr.dispatches().len(), dispatches);
+    // Its window goes where the closed project's windows wait.
+    let pending = service
+        .inner
+        .lock()
+        .await
+        .launches
+        .last()
+        .unwrap()
+        .workspace
+        .clone();
+    assert_eq!(
+        pending,
+        format!("special:strata-hidden-{}", project.workspace)
+    );
+}

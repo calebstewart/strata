@@ -171,6 +171,58 @@ struct Inner {
     shown_at_removal: HashMap<String, String>,
     /// The `monitors` list of the `hyprland` part, as of the last refresh.
     monitors_part: serde_json::Value,
+    /// Windows apps asked to have placed in a project before they mapped
+    /// (Projects1's `PlaceWindow`, [`bus`]).
+    expected: Vec<Expected>,
+}
+
+/// How long a window asked to be placed is waited for.
+pub const EXPECT_FOR: Duration = Duration::from_secs(10);
+/// Windows one app may have waited for at once.
+pub const EXPECT_MAX: usize = 8;
+
+/// Which window an app means: by its first title or its class, and
+/// perhaps its pid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowSpec {
+    pub title: Option<String>,
+    pub class: Option<String>,
+    pub pid: Option<i64>,
+}
+
+impl WindowSpec {
+    fn matches(&self, client: &hypr::Client) -> bool {
+        let title = if client.initial_title.is_empty() {
+            &client.title
+        } else {
+            &client.initial_title
+        };
+        self.title.as_ref().is_none_or(|t| t == title)
+            && self.class.as_ref().is_none_or(|c| *c == client.class)
+            && self.pid.is_none_or(|p| p == client.pid)
+            && (self.title.is_some() || self.class.is_some())
+    }
+}
+
+/// Whether a window's pid is the asking app's (see [`bus`]).
+pub type Owns = Arc<dyn Fn(i64) -> bool + Send + Sync>;
+
+/// Where `PlaceWindow` left a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    /// Moved now (or already there).
+    Placed,
+    /// Not mapped yet: it is moved when it maps, within [`EXPECT_FOR`].
+    Waiting,
+}
+
+struct Expected {
+    /// The app that asked.
+    tag: String,
+    project_id: i64,
+    spec: WindowSpec,
+    owns: Owns,
+    until: Instant,
 }
 
 #[derive(Debug, Serialize)]
@@ -659,6 +711,15 @@ impl ProjectService {
                 &projects,
                 inner.active_window.as_deref(),
             ));
+            let mut expected = std::mem::take(&mut inner.expected);
+            moves.extend(Self::place_expected(
+                &mut expected,
+                &inner.windows,
+                &windows,
+                &projects,
+                inner.active_window.as_deref(),
+            ));
+            inner.expected = expected;
         }
         inner.windows = windows;
         inner.listed = true;
@@ -877,6 +938,168 @@ impl ProjectService {
             }
         }
         dispatches
+    }
+
+    /// Windows apps asked for (`expected`) that just mapped (in `windows`,
+    /// not in `before`), moved to their project as agent windows are: once,
+    /// silently. Each request places one window, the first to map; those
+    /// past [`EXPECT_FOR`] are dropped.
+    fn place_expected(
+        expected: &mut Vec<Expected>,
+        before: &BTreeMap<String, hypr::Client>,
+        windows: &BTreeMap<String, hypr::Client>,
+        projects: &[ProjectRow],
+        active_window: Option<&str>,
+    ) -> Vec<Dispatch> {
+        let now = Instant::now();
+        expected.retain(|e| e.until > now);
+        if expected.is_empty() {
+            return Vec::new();
+        }
+        let mut dispatches = Vec::new();
+        for (address, client) in windows {
+            if before.contains_key(address) {
+                continue;
+            }
+            let Some(at) = expected
+                .iter()
+                .position(|e| e.spec.matches(client) && (e.owns)(client.pid))
+            else {
+                continue;
+            };
+            let e = expected.remove(at);
+            let Some(project) = projects.iter().find(|p| p.id == e.project_id) else {
+                continue;
+            };
+            dispatches.extend(Self::place_one(address, client, project, active_window));
+        }
+        dispatches
+    }
+
+    /// Moves `client` to `project`'s workspace, or where its windows wait
+    /// while it is closed. A window that has focus keeps it.
+    fn place_one(
+        address: &str,
+        client: &hypr::Client,
+        project: &ProjectRow,
+        active_window: Option<&str>,
+    ) -> Vec<Dispatch> {
+        let target = if project.is_open {
+            project.workspace.clone()
+        } else {
+            project.park_workspace()
+        };
+        if client.workspace.key() == target {
+            return Vec::new();
+        }
+        let mut out = vec![Dispatch::MoveWindowSilent {
+            address: address.to_owned(),
+            workspace: target,
+        }];
+        if project.is_open && active_window == Some(address) {
+            out.push(Dispatch::FocusWindow {
+                address: address.to_owned(),
+            });
+        }
+        out
+    }
+
+    /// Projects1's `PlaceWindow`: moves the windows matching `spec` whose
+    /// pid `owns` says is the app's to `project_id`, once and silently; with
+    /// none mapped yet, waits [`EXPECT_FOR`] for the first. `tag` is the app,
+    /// which may wait for [`EXPECT_MAX`] windows at once (`None` past that).
+    pub async fn place_window(
+        &self,
+        tag: &str,
+        project_id: i64,
+        spec: WindowSpec,
+        owns: Owns,
+    ) -> Result<Option<Placed>, RpcError> {
+        let project = store::get(&self.store.conn(), project_id)
+            .map_err(db_err)?
+            .ok_or_else(|| RpcError::invalid_params(format!("no project {project_id}")))?;
+        if project.is_home() {
+            return Err(RpcError::invalid_params(
+                "Home has no workspace of its own: its windows stay where they open",
+            ));
+        }
+        let mut inner = self.inner.lock().await;
+        self.refresh(&mut inner).await?;
+        let mine: Vec<(String, hypr::Client)> = inner
+            .windows
+            .iter()
+            .filter(|(_, c)| spec.matches(c) && owns(c.pid))
+            .map(|(a, c)| (a.clone(), c.clone()))
+            .collect();
+        if mine.is_empty() {
+            let now = Instant::now();
+            inner.expected.retain(|e| e.until > now);
+            if inner.expected.iter().filter(|e| e.tag == tag).count() >= EXPECT_MAX {
+                return Ok(None);
+            }
+            inner.expected.push(Expected {
+                tag: tag.to_owned(),
+                project_id,
+                spec,
+                owns,
+                until: now + EXPECT_FOR,
+            });
+            return Ok(Some(Placed::Waiting));
+        }
+        let active = inner.active_window.clone();
+        for (address, client) in &mine {
+            for d in Self::place_one(address, client, &project, active.as_deref()) {
+                self.hypr.dispatch(&d).await?;
+            }
+        }
+        self.refresh(&mut inner).await?;
+        Ok(Some(Placed::Placed))
+    }
+
+    /// The windows app `tag` waits for are no longer waited for.
+    pub async fn forget_expected(&self, tag: &str) {
+        self.inner.lock().await.expected.retain(|e| e.tag != tag);
+    }
+
+    /// The pid of the focused window, if any.
+    pub async fn focused_pid(&self) -> Option<i64> {
+        let mut inner = self.inner.lock().await;
+        if let Err(err) = self.refresh(&mut inner).await {
+            tracing::debug!("cannot read the focused window: {}", err.message);
+        }
+        let address = inner.active_window.clone()?;
+        inner
+            .windows
+            .get(&address)
+            .map(|c| c.pid)
+            .filter(|p| *p > 0)
+    }
+
+    /// As [`Self::open_terminal`] in a project, without switching to it: the
+    /// terminal maps on the project's workspace, or where its windows wait
+    /// while it is closed (for Home, the numbered workspace in front).
+    pub async fn open_terminal_quietly(
+        &self,
+        project_id: i64,
+        cwd: &Path,
+        command: &[String],
+    ) -> Result<(), RpcError> {
+        let project = store::get(&self.store.conn(), project_id)
+            .map_err(db_err)?
+            .ok_or_else(|| RpcError::invalid_params(format!("no project {project_id}")))?;
+        let launch = Launch {
+            argv: terminal::command_argv(&self.config.terminal, cwd, command),
+            cwd: cwd.to_owned(),
+        };
+        let mut inner = self.inner.lock().await;
+        let target = if project.is_home() {
+            monitors::focused_home_target(&inner)
+        } else if project.is_open {
+            project.workspace.clone()
+        } else {
+            project.park_workspace()
+        };
+        self.launch(&mut inner, &project, &target, None, &launch)
     }
 
     /// Reads cwd, foreground program and column order of every live

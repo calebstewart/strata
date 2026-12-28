@@ -193,8 +193,83 @@ impl Dispatch<XdgActivationTokenV1, Pending> for State {
     }
 }
 
+/// How long a token handed to an app counts as the user's click, for
+/// Projects1's `Show` and `OpenTerminal` ([`crate::project::bus`]).
+pub const GIVEN_FOR: Duration = Duration::from_secs(10);
+/// Tokens remembered at once; the oldest goes first.
+const GIVEN_MAX: usize = 64;
+
+/// The tokens handed to apps, each with the app it was made for: what an
+/// app may show as proof that the user just clicked something of its.
+#[derive(Default)]
+pub struct Given {
+    list: Mutex<std::collections::VecDeque<(String, String, std::time::Instant)>>,
+}
+
+impl Given {
+    pub fn record(&self, token: &str, app: &str) {
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        if list.len() >= GIVEN_MAX {
+            list.pop_front();
+        }
+        list.push_back((token.to_owned(), app.to_owned(), std::time::Instant::now()));
+    }
+
+    /// Whether `token` was handed to `app` within [`GIVEN_FOR`]. A token is
+    /// good once: it is spent here, whoever shows it.
+    pub fn take(&self, token: &str, app: &str) -> bool {
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(at) = list.iter().position(|(t, _, _)| t == token) else {
+            return false;
+        };
+        let (_, owner, when) = list.remove(at).expect("the position is in the list");
+        owner == app && when.elapsed() < GIVEN_FOR
+    }
+}
+
+/// `tokens`, recording in `given` each token made for an app.
+pub fn recorded(tokens: Tokens, given: Arc<Given>) -> Tokens {
+    Arc::new(move |app_id: Option<String>| {
+        let tokens = tokens.clone();
+        let given = given.clone();
+        Box::pin(async move {
+            let token = tokens(app_id.clone()).await;
+            if let (Some(t), Some(app)) = (&token, app_id.filter(|a| !a.is_empty())) {
+                given.record(t, &app);
+            }
+            token
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    #[test]
+    fn a_given_token_is_good_once_and_only_for_its_app() {
+        let given = super::Given::default();
+        given.record("t1", "org.example.A");
+        given.record("t2", "org.example.A");
+        assert!(!given.take("t1", "org.example.B"));
+        // Spent by the wrong app's try, too.
+        assert!(!given.take("t1", "org.example.A"));
+        assert!(given.take("t2", "org.example.A"));
+        assert!(!given.take("t2", "org.example.A"));
+        assert!(!given.take("never", "org.example.A"));
+    }
+
+    #[tokio::test]
+    async fn recorded_tokens_name_their_app() {
+        let given = Arc::new(super::Given::default());
+        let tokens: super::Tokens =
+            Arc::new(|app| Box::pin(async move { app.map(|a| format!("tok-{a}")) }));
+        let tokens = super::recorded(tokens, given.clone());
+        assert_eq!(tokens(Some("a.b".into())).await.as_deref(), Some("tok-a.b"));
+        assert_eq!(tokens(None).await, None);
+        assert!(given.take("tok-a.b", "a.b"));
+    }
+
     #[tokio::test]
     async fn no_compositor_no_token() {
         let shared = super::Shared::default();

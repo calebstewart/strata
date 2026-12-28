@@ -48,7 +48,12 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::task::AbortHandle;
 
-use crate::extapp::{clip, Approval, BoxFuture, Grants};
+use strata_ipc::{codes, RpcError};
+
+use super::terminal::ProcFs;
+use super::{Owns, Placed, WindowSpec};
+use crate::extapp::{clip, Approval, BoxFuture, CallerOf, Grants, Val};
+use crate::notifications::activation::Given;
 use crate::portal::access::{self, Dialog};
 use crate::portal::dialog::{Answer, Ask, Dialogs};
 use crate::state::StateHub;
@@ -70,6 +75,16 @@ pub const PENDING_APPS_MAX: usize = 8;
 /// Signals go out at most this often, per kind.
 pub const TICK: Duration = Duration::from_millis(100);
 pub const CARD_TITLE_PREFIX: &str = "Let ";
+/// The state part with the places apps set.
+pub const PLACES_PART: &str = "projectPlaces";
+/// Places per app and project.
+pub const PLACES_MAX: usize = 16;
+pub const PLACE_LABEL_MAX: usize = 32;
+/// `OpenTerminal`'s arguments, and their bytes in all.
+pub const ARGV_MAX: usize = 64;
+pub const ARGV_BYTES_MAX: usize = 16 * 1024;
+/// A window's process is the app's within this many generations.
+pub const OWN_GENERATIONS: usize = 64;
 
 /// One project, as an app sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +196,65 @@ pub fn read_colours(path: &Path) -> Option<Vec<String>> {
     )
 }
 
+/// An optional string option.
+fn opt_str<'a>(map: &'a BTreeMap<String, Val>, key: &str) -> Result<Option<&'a str>, Refused> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(Val::Str(s)) => Ok(Some(s)),
+        Some(_) => Err(Refused::Invalid(format!("{key} must be a string"))),
+    }
+}
+
+/// An optional pid option: a whole number above 1.
+fn opt_pid(map: &BTreeMap<String, Val>, key: &str) -> Result<Option<i64>, Refused> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(Val::Num(n)) if n.fract() == 0.0 && *n > 1.0 && *n <= f64::from(u32::MAX) => {
+            // Checked to be whole and in range just above.
+            #[allow(clippy::cast_possible_truncation)]
+            Ok(Some(*n as i64))
+        }
+        Some(_) => Err(Refused::Invalid(format!("{key} must be a process id"))),
+    }
+}
+
+/// A place as `SetPlaces` keeps it: an absolute, existing folder (its real
+/// path), not `/` and not the home folder itself; the label plain text, by
+/// default the folder's name.
+pub fn place(path: &str, label: &str, home: Option<&Path>) -> Result<Place, Refused> {
+    let raw = Path::new(path);
+    if !raw.is_absolute() {
+        return Err(Refused::Invalid(format!(
+            "{path:?} is not an absolute path"
+        )));
+    }
+    let real = raw
+        .canonicalize()
+        .ok()
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| Refused::Invalid(format!("{path:?} is not a folder")))?;
+    let home = home.and_then(|h| h.canonicalize().ok());
+    if real == Path::new("/") || home.as_deref() == Some(real.as_path()) {
+        return Err(Refused::Invalid(format!(
+            "{path:?} is too wide to be a project's place"
+        )));
+    }
+    let Some(text) = real.to_str() else {
+        return Err(Refused::Invalid(format!("{path:?} is not UTF-8")));
+    };
+    let label = match clip(label, PLACE_LABEL_MAX) {
+        l if l.is_empty() => clip(
+            real.file_name().and_then(|n| n.to_str()).unwrap_or(text),
+            PLACE_LABEL_MAX,
+        ),
+        l => l,
+    };
+    Ok(Place {
+        path: text.to_owned(),
+        label,
+    })
+}
+
 /// What the app is told it may not do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -188,6 +262,23 @@ pub enum Refused {
     NotRegistered(String),
     NotApproved(String),
     TooMany(String),
+    NoSuchProject(String),
+    NotYours(String),
+    NotNow(String),
+    Sandboxed(String),
+    Invalid(String),
+    Unavailable(String),
+}
+
+impl Refused {
+    /// A desktop error: bad parameters, or anything else that failed.
+    fn of(err: RpcError) -> Self {
+        if err.code == codes::INVALID_PARAMS {
+            Self::Invalid(err.message)
+        } else {
+            Self::Unavailable(err.message)
+        }
+    }
 }
 
 /// The signals, each to one connection.
@@ -229,7 +320,8 @@ struct App {
     nix: bool,
     /// Whether the store answered, so an answer can be kept.
     asks: bool,
-    sandboxed: bool,
+    /// Who the connection is: its pid, Flatpak and unit.
+    ident: Ident,
     /// The Access card, while it is up.
     card: Option<AbortHandle>,
 }
@@ -255,6 +347,123 @@ struct Inner {
     /// Bumped by every store change of [`GRANT_ID`], so a `Register` that
     /// read the store while one came in reads it again.
     store_changes: u64,
+    /// The chooser places apps set (`SetPlaces`), by app and project id.
+    places: BTreeMap<(String, i64), Vec<Place>>,
+}
+
+/// What strata knows of a registered connection's process.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ident {
+    pub pid: u32,
+    pub flatpak: Option<String>,
+    pub unit: Option<String>,
+}
+
+/// A folder an app added to a project's chooser places.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub path: String,
+    pub label: String,
+}
+
+/// What the actions (`Show`, `PlaceWindow`, `OpenTerminal`) need of the
+/// desktop: the project service, in strata-core.
+pub trait Desk: Send + Sync {
+    /// Opens (shows and focuses) the project.
+    fn show(&self, project: i64) -> BoxFuture<'_, Result<(), RpcError>>;
+    /// Shows the scratch terminal `pid` runs in; false when it is in none.
+    fn reveal_scratch(&self, pid: i64) -> BoxFuture<'_, Result<bool, RpcError>>;
+    fn focused_pid(&self) -> BoxFuture<'_, Option<i64>>;
+    /// `None`: the app already waits for as many windows as it may.
+    fn place_window<'a>(
+        &'a self,
+        app: &'a str,
+        project: i64,
+        spec: WindowSpec,
+        owns: Owns,
+    ) -> BoxFuture<'a, Result<Option<Placed>, RpcError>>;
+    fn forget_expected<'a>(&'a self, app: &'a str) -> BoxFuture<'a, ()>;
+    /// With `switch`, the project is opened first, as for its own
+    /// terminals; without, the terminal maps there without switching.
+    fn open_terminal<'a>(
+        &'a self,
+        project: i64,
+        cwd: &'a Path,
+        argv: &'a [String],
+        switch: bool,
+    ) -> BoxFuture<'a, Result<(), RpcError>>;
+}
+
+impl Desk for crate::project::ProjectService {
+    fn show(&self, project: i64) -> BoxFuture<'_, Result<(), RpcError>> {
+        Box::pin(async move { self.open_key(&project.to_string()).await.map(|_| ()) })
+    }
+
+    fn reveal_scratch(&self, pid: i64) -> BoxFuture<'_, Result<bool, RpcError>> {
+        Box::pin(self.reveal_scratch(pid))
+    }
+
+    fn focused_pid(&self) -> BoxFuture<'_, Option<i64>> {
+        Box::pin(self.focused_pid())
+    }
+
+    fn place_window<'a>(
+        &'a self,
+        app: &'a str,
+        project: i64,
+        spec: WindowSpec,
+        owns: Owns,
+    ) -> BoxFuture<'a, Result<Option<Placed>, RpcError>> {
+        Box::pin(self.place_window(app, project, spec, owns))
+    }
+
+    fn forget_expected<'a>(&'a self, app: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(self.forget_expected(app))
+    }
+
+    fn open_terminal<'a>(
+        &'a self,
+        project: i64,
+        cwd: &'a Path,
+        argv: &'a [String],
+        switch: bool,
+    ) -> BoxFuture<'a, Result<(), RpcError>> {
+        Box::pin(async move {
+            if switch {
+                self.open_terminal(Some(project), cwd, argv).await
+            } else {
+                self.open_terminal_quietly(project, cwd, argv).await
+            }
+        })
+    }
+}
+
+/// What the actions use, attached once the project service exists.
+pub struct Actions {
+    pub desk: Arc<dyn Desk>,
+    /// The activation tokens handed to apps (notification clicks).
+    pub given: Arc<Given>,
+    pub proc: ProcFs,
+    pub caller_of: CallerOf,
+    /// Where the `projectPlaces` part goes.
+    pub hub: Arc<StateHub>,
+}
+
+/// Whether `pid` is the app `ident`'s: the app's own process or one of its
+/// descendants, or in its Flatpak, or in its systemd unit.
+pub fn owns(ident: &Ident, proc: &ProcFs, caller_of: &CallerOf, pid: i64) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    if ident.pid > 1 && proc.descends_within(pid, i64::from(ident.pid), OWN_GENERATIONS) {
+        return true;
+    }
+    let Ok(pid) = u32::try_from(pid) else {
+        return false;
+    };
+    let window = caller_of(pid);
+    (ident.flatpak.is_some() && window.flatpak == ident.flatpak)
+        || (ident.flatpak.is_none() && ident.unit.is_some() && window.unit == ident.unit)
 }
 
 pub struct Projects {
@@ -267,6 +476,7 @@ pub struct Projects {
     inner: Mutex<Inner>,
     grants: OnceLock<Arc<dyn Grants>>,
     signals: OnceLock<Arc<dyn Signals>>,
+    actions: OnceLock<Actions>,
 }
 
 impl Projects {
@@ -284,12 +494,17 @@ impl Projects {
             inner: Mutex::new(Inner::default()),
             grants: OnceLock::new(),
             signals: OnceLock::new(),
+            actions: OnceLock::new(),
         })
     }
 
     pub fn attach(&self, grants: Arc<dyn Grants>, signals: Arc<dyn Signals>) {
         let _ = self.grants.set(grants);
         let _ = self.signals.set(signals);
+    }
+
+    pub fn use_actions(&self, actions: Actions) {
+        let _ = self.actions.set(actions);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -389,7 +604,7 @@ impl Projects {
         owner: &str,
         app: &str,
         name: &str,
-        sandboxed: bool,
+        ident: Ident,
     ) -> Result<Approval, Refused> {
         let nix = self.nix.get(app).copied();
         let mut tries = 0;
@@ -450,7 +665,7 @@ impl Projects {
                 approval,
                 nix: nix.is_some(),
                 asks,
-                sandboxed,
+                ident,
                 card,
             },
         );
@@ -490,7 +705,7 @@ impl Projects {
             kind: access::KIND.into(),
             app_id: app.to_owned(),
             parent: String::new(),
-            body: card_body(&a.name, a.sandboxed),
+            body: card_body(&a.name, a.ident.flatpak.is_some()),
         };
         let me = self.clone();
         let id = app.to_owned();
@@ -567,6 +782,9 @@ impl Projects {
         } else {
             a.drop_card();
         }
+        if now != Approval::Approved {
+            self.release(inner, app);
+        }
         changed.then_some((owner, now))
     }
 
@@ -619,22 +837,313 @@ impl Projects {
                 a.drop_card();
                 tracing::info!("projects bus: {k} ({owner}) left");
             }
+            self.release(&mut inner, k);
         }
     }
 
+    /// What `app` set goes: its places, and the windows it waits for.
+    fn release(&self, inner: &mut Inner, app: &str) {
+        let before = inner.places.len();
+        inner.places.retain(|(a, _), _| a != app);
+        if inner.places.len() != before {
+            self.publish_places(inner);
+        }
+        if let Some(actions) = self.actions.get() {
+            let desk = actions.desk.clone();
+            let app = app.to_owned();
+            tokio::spawn(async move { desk.forget_expected(&app).await });
+        }
+    }
+
+    /// The `projectPlaces` part: `[{app, appName, project, path, label}]`.
+    fn publish_places(&self, inner: &Inner) {
+        let Some(actions) = self.actions.get() else {
+            return;
+        };
+        let list: Vec<Value> = inner
+            .places
+            .iter()
+            .flat_map(|((app, project), places)| {
+                let name = inner
+                    .apps
+                    .get(app)
+                    .map_or_else(|| app.clone(), |a| a.name.clone());
+                places.iter().map(move |p| {
+                    serde_json::json!({
+                        "app": app,
+                        "appName": name,
+                        "project": project,
+                        "path": p.path,
+                        "label": p.label,
+                    })
+                })
+            })
+            .collect();
+        actions.hub.set(PLACES_PART, Value::Array(list));
+    }
+
     /// `owner`'s app, if it is registered and approved.
-    fn approved(inner: &Inner, owner: &str) -> Result<(), Refused> {
-        match inner.apps.values().find(|a| a.owner == owner) {
+    /// `owner`'s app id and who it is, if it is registered and approved.
+    fn approved(inner: &Inner, owner: &str) -> Result<(String, Ident), Refused> {
+        match inner.apps.iter().find(|(_, a)| a.owner == owner) {
             None => Err(Refused::NotRegistered(
                 "call Register with the app id first".into(),
             )),
-            Some(a) if a.approval != Approval::Approved => Err(Refused::NotApproved(format!(
+            Some((_, a)) if a.approval != Approval::Approved => Err(Refused::NotApproved(format!(
                 "{} may not see the projects ({})",
                 a.name,
                 a.approval.as_str()
             ))),
-            Some(_) => Ok(()),
+            Some((app, a)) => Ok((app.clone(), a.ident.clone())),
         }
+    }
+
+    /// `owner`'s app and who it is, and `project` as a public record.
+    fn approved_in(&self, owner: &str, project: &str) -> Result<(String, Ident, Record), Refused> {
+        let inner = self.lock();
+        let (app, ident) = Self::approved(&inner, owner)?;
+        let record = inner
+            .records
+            .iter()
+            .find(|r| r.id == project)
+            .cloned()
+            .ok_or_else(|| Refused::NoSuchProject(format!("no project {project:?}")))?;
+        Ok((app, ident, record))
+    }
+
+    fn actions(&self) -> Result<&Actions, Refused> {
+        self.actions
+            .get()
+            .ok_or_else(|| Refused::Unavailable("the projects are not running yet".into()))
+    }
+
+    fn owns_fn(actions: &Actions, ident: &Ident) -> Owns {
+        let (ident, proc, caller_of) = (
+            ident.clone(),
+            actions.proc.clone(),
+            actions.caller_of.clone(),
+        );
+        Arc::new(move |pid| owns(&ident, &proc, &caller_of, pid))
+    }
+
+    /// Whether the user just asked for what `app` does: it shows a token
+    /// strata handed it for a click (spent here), or its own window has
+    /// focus.
+    async fn intended(
+        &self,
+        actions: &Actions,
+        app: &str,
+        ident: &Ident,
+        token: Option<&str>,
+    ) -> bool {
+        if token.is_some_and(|t| !t.is_empty() && actions.given.take(t, app)) {
+            return true;
+        }
+        let Some(pid) = actions.desk.focused_pid().await else {
+            return false;
+        };
+        let owns = Self::owns_fn(actions, ident);
+        tokio::task::spawn_blocking(move || owns(pid))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// `Show`: brings `project` to the front, or the scratch terminal its
+    /// `pid` option runs in.
+    pub async fn show(
+        &self,
+        owner: &str,
+        project: &str,
+        options: &BTreeMap<String, Val>,
+    ) -> Result<(), Refused> {
+        let (app, ident, record) = self.approved_in(owner, project)?;
+        let token = opt_str(options, "activation-token")?;
+        let pid = opt_pid(options, "pid")?;
+        let actions = self.actions()?;
+        if !self.intended(actions, &app, &ident, token).await {
+            return Err(Refused::NotNow(
+                "Show needs the user's click: an activation-token strata gave the app, or its window focused".into(),
+            ));
+        }
+        if let Some(pid) = pid {
+            if actions
+                .desk
+                .reveal_scratch(pid)
+                .await
+                .map_err(Refused::of)?
+            {
+                return Ok(());
+            }
+        }
+        let id = record
+            .id
+            .parse()
+            .map_err(|_| Refused::NoSuchProject(project.to_owned()))?;
+        actions.desk.show(id).await.map_err(Refused::of)?;
+        tracing::info!("projects bus: {app} showed {}", record.name);
+        Ok(())
+    }
+
+    /// `PlaceWindow`: puts the app's own window in `project`. Returns
+    /// whether it was placed or is waited for.
+    pub async fn place_window(
+        &self,
+        owner: &str,
+        project: &str,
+        window: &BTreeMap<String, Val>,
+    ) -> Result<Placed, Refused> {
+        let (app, ident, record) = self.approved_in(owner, project)?;
+        if record.home {
+            return Err(Refused::Invalid(
+                "Home has no workspace of its own: its windows stay where they open".into(),
+            ));
+        }
+        for key in window.keys() {
+            if !matches!(key.as_str(), "title" | "app-id" | "pid") {
+                return Err(Refused::Invalid(format!("unknown key {key:?}")));
+            }
+        }
+        let spec = WindowSpec {
+            title: opt_str(window, "title")?.map(str::to_owned),
+            class: opt_str(window, "app-id")?.map(str::to_owned),
+            pid: opt_pid(window, "pid")?,
+        };
+        if spec.title.is_none() && spec.class.is_none() {
+            return Err(Refused::Invalid(
+                "name the window by its title or app-id".into(),
+            ));
+        }
+        let actions = self.actions()?;
+        let owns = Self::owns_fn(actions, &ident);
+        if let Some(pid) = spec.pid {
+            let check = owns.clone();
+            let mine = tokio::task::spawn_blocking(move || check(pid))
+                .await
+                .unwrap_or(false);
+            if !mine {
+                return Err(Refused::NotYours(format!("process {pid} is not {app}'s")));
+            }
+        }
+        let id = record
+            .id
+            .parse()
+            .map_err(|_| Refused::NoSuchProject(project.to_owned()))?;
+        match actions.desk.place_window(&app, id, spec, owns).await {
+            Ok(Some(placed)) => Ok(placed),
+            Ok(None) => Err(Refused::TooMany(format!(
+                "at most {} windows are waited for at once",
+                super::EXPECT_MAX
+            ))),
+            Err(err) => Err(Refused::of(err)),
+        }
+    }
+
+    /// `OpenTerminal`: a terminal in `project`, in `cwd` (`""`: the
+    /// project's folder), running `argv` (`[]`: the shell). It switches to
+    /// the project only on the user's click; else it opens there quietly.
+    pub async fn open_terminal(
+        &self,
+        owner: &str,
+        project: &str,
+        cwd: &str,
+        argv: &[String],
+        options: &BTreeMap<String, Val>,
+    ) -> Result<(), Refused> {
+        let (app, ident, record) = self.approved_in(owner, project)?;
+        if ident.flatpak.is_some() {
+            return Err(Refused::Sandboxed(
+                "a sandboxed app may not run commands outside it".into(),
+            ));
+        }
+        let token = opt_str(options, "activation-token")?;
+        if argv.len() > ARGV_MAX || argv.iter().map(String::len).sum::<usize>() > ARGV_BYTES_MAX {
+            return Err(Refused::Invalid(format!(
+                "at most {ARGV_MAX} arguments and {ARGV_BYTES_MAX} bytes"
+            )));
+        }
+        let cwd = PathBuf::from(if cwd.is_empty() { &record.path } else { cwd });
+        let dir = cwd.clone();
+        let is_dir = tokio::task::spawn_blocking(move || dir.is_dir())
+            .await
+            .unwrap_or(false);
+        if !cwd.is_absolute() || !is_dir {
+            return Err(Refused::Invalid(format!(
+                "{} is not a folder",
+                cwd.display()
+            )));
+        }
+        let actions = self.actions()?;
+        let switch = self.intended(actions, &app, &ident, token).await;
+        let id = record
+            .id
+            .parse()
+            .map_err(|_| Refused::NoSuchProject(project.to_owned()))?;
+        actions
+            .desk
+            .open_terminal(id, &cwd, argv, switch)
+            .await
+            .map_err(Refused::of)?;
+        tracing::info!(
+            "projects bus: {app} opened a terminal in {}{}",
+            record.name,
+            if switch { "" } else { " (not switched to)" }
+        );
+        Ok(())
+    }
+
+    /// `SetPlaces`: the app's folders for `project`'s chooser places, the
+    /// whole set; `[]` clears them.
+    pub async fn set_places(
+        &self,
+        owner: &str,
+        project: &str,
+        raw: &[BTreeMap<String, Val>],
+    ) -> Result<(), Refused> {
+        let (app, _, record) = self.approved_in(owner, project)?;
+        self.actions()?;
+        if raw.len() > PLACES_MAX {
+            return Err(Refused::TooMany(format!(
+                "at most {PLACES_MAX} places a project"
+            )));
+        }
+        let mut places = Vec::new();
+        for p in raw {
+            for key in p.keys() {
+                if !matches!(key.as_str(), "path" | "label") {
+                    return Err(Refused::Invalid(format!("unknown key {key:?}")));
+                }
+            }
+            let path = opt_str(p, "path")?
+                .ok_or_else(|| Refused::Invalid("a place needs its path".into()))?
+                .to_owned();
+            let label = opt_str(p, "label")?.unwrap_or("").to_owned();
+            places.push((path, label));
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let checked = tokio::task::spawn_blocking(move || {
+            places
+                .into_iter()
+                .map(|(path, label)| place(&path, &label, home.as_deref()))
+                .collect::<Result<Vec<Place>, Refused>>()
+        })
+        .await
+        .map_err(|e| Refused::Unavailable(e.to_string()))??;
+        let id: i64 = record
+            .id
+            .parse()
+            .map_err(|_| Refused::NoSuchProject(project.to_owned()))?;
+        let mut inner = self.lock();
+        // Revoked or gone while the paths were checked: nothing is kept.
+        Self::approved(&inner, owner)?;
+        let changed = if checked.is_empty() {
+            inner.places.remove(&(app.clone(), id)).is_some()
+        } else {
+            inner.places.insert((app.clone(), id), checked.clone()) != Some(checked)
+        };
+        if changed {
+            self.publish_places(&inner);
+        }
+        Ok(())
     }
 
     pub fn list(&self, owner: &str) -> Result<Vec<Record>, Refused> {
