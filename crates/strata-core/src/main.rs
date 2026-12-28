@@ -1501,7 +1501,15 @@ async fn start_badges(badges: Arc<badges::Badges>) {
     let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
-    if let Some(connection) = badges::dbus::start(builder, badges, caller_of, app_name).await {
+    if let Some(connection) = badges::dbus::start(
+        builder,
+        badges,
+        caller_of,
+        app_name,
+        badges::webapp::WebApps::system(),
+    )
+    .await
+    {
         // The connection holds the name and the match rule: keep it.
         std::future::pending::<()>().await;
         drop(connection);

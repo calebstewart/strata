@@ -17,9 +17,15 @@
 //! ([`crate::extapp::check_claim`]): the sender must run in that Flatpak,
 //! own that well-known name, or run in that app's systemd unit. A claim that
 //! fails is dropped, and kept in a short list ([`REFUSED_MAX`]) for
-//! `strata badges --refused`. So an app cannot badge another one. One sender
-//! may badge several apps (Chromium's web apps): each claim is checked on
-//! its own.
+//! `strata badges --refused`. So an app cannot badge another one.
+//!
+//! For badges only, one more rule ([`webapp`], #564): a browser may badge
+//! its own web apps, whose desktop entry's `Exec` runs the sender's own
+//! program (`/proc/<pid>/exe`, a browser strata knows), or, for a Flatpak
+//! browser, `flatpak run <its id>`. Chromium sends a web app's badge from
+//! the browser's process, in the browser's unit. One sender may badge
+//! several apps: each claim is checked on its own, and the urgent approval
+//! is each web app's, not the browser's.
 //!
 //! **Lifetime.** A badge is owned by the connection that last updated it,
 //! and goes when that connection leaves the bus. Nothing is kept across a
@@ -40,6 +46,7 @@ pub mod dbus;
 pub mod rpc;
 #[cfg(test)]
 mod tests;
+pub mod webapp;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};

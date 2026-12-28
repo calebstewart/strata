@@ -11,6 +11,7 @@ use zbus::message::Type;
 use zbus::zvariant::OwnedValue;
 use zbus::{Connection, MatchRule, Message, MessageStream};
 
+use super::webapp::{self, WebApps};
 use super::{app_of_uri, Badges, ServerStatus, INTERFACE, MEMBER, MESSAGE_MAX, NAME, TABLE};
 use crate::extapp::{self, vals, AppName, CallerOf, ClaimError};
 use crate::portal::permissions::dbus::PermissionStoreProxy;
@@ -23,6 +24,7 @@ pub async fn start(
     badges: Arc<Badges>,
     caller_of: CallerOf,
     app_name: AppName,
+    web: WebApps,
 ) -> Option<Connection> {
     let connection = match builder.build().await {
         Ok(c) => c,
@@ -69,6 +71,7 @@ pub async fn start(
         badges.clone(),
         caller_of,
         app_name,
+        web,
     ));
     // libunity sends only while the name has an owner. Another dock holding
     // it leaves strata reading the broadcasts alone.
@@ -103,6 +106,7 @@ async fn read_updates(
     badges: Arc<Badges>,
     caller_of: CallerOf,
     app_name: AppName,
+    web: WebApps,
 ) {
     while let Some(msg) = stream.next().await {
         let Ok(msg) = msg else { continue };
@@ -136,7 +140,21 @@ async fn read_updates(
             if badges.recently_refused(&sender, &app) {
                 continue;
             }
-            match extapp::check_claim(&connection, &sender, &app, &caller_of).await {
+            let checked = match extapp::check_claim(&connection, &sender, &app, &caller_of).await {
+                // Not the sender's app: perhaps a web app of its browser.
+                Err(ClaimError::Unknown(reason)) => {
+                    web_app(&connection, &sender, &app, &caller_of, &web)
+                        .await
+                        .map_err(|e| match e {
+                            ClaimError::Unknown(why) => ClaimError::Unknown(format!(
+                                "{reason}; nor is it a web app of the sender's: {why}"
+                            )),
+                            e => e,
+                        })
+                }
+                other => other,
+            };
+            match checked {
                 Ok(()) => badges.mark_verified(&sender, &app),
                 Err(ClaimError::Unknown(reason)) => {
                     badges.refuse(&app, &sender, &reason);
@@ -155,6 +173,28 @@ async fn read_updates(
             .update(&sender, &app, move || name(&id), &props)
             .await;
     }
+}
+
+/// The web-app rule ([`webapp`]): `app`'s desktop entry runs the program
+/// `sender` runs.
+async fn web_app(
+    connection: &Connection,
+    sender: &str,
+    app: &str,
+    caller_of: &CallerOf,
+    web: &WebApps,
+) -> Result<(), ClaimError> {
+    let (caller, pid) = extapp::sender_caller(connection, sender, caller_of).await?;
+    let web = web.clone();
+    let app = app.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let entry = (web.entry_of)(&app);
+        let exe = (pid > 0).then(|| (web.exe_of)(pid)).flatten();
+        webapp::check(&app, entry.as_ref(), &caller, exe.as_deref())
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("the check did not finish ({e})")))
+    .map_err(ClaimError::Unknown)
 }
 
 /// Subscribes to connections leaving the bus; the future clears their

@@ -53,13 +53,17 @@ Anyone on the bus can send the signal, so `app_uri` is a claim. strata checks it
 - **It runs in that app's Flatpak.** The id comes from `.flatpak-info`.
 - **It owns the well-known bus name** that is the app's id.
 - **It runs in that app's systemd unit** (`app-…-<id>-….scope`). strata gives that unit to everything it starts.
+- **It is the browser that runs the app** (a Chromium web app). The app's desktop entry, `<id>.desktop` in the data directories or the Flatpak export directories, has an `Exec` that runs the sender's own program. strata compares program names only. It ignores `env` and its assignments and takes an absolute path by its last part. It then checks that name against the program the kernel says the sender runs (`/proc/<pid>/exe`), never the rest of the command line. The program must be Chromium (`chromium`, `chromium-browser`) or Google Chrome (`google-chrome`, `google-chrome-stable`, run as `chrome`). A Flatpak browser matches an `Exec` of `flatpak run <its id>`. No entry means no badge.
 
-Every process outside a sandbox runs as you. It could take a free bus name, or start itself in a unit named for another app with `systemd-run`. So, as with tiles, these checks keep honest apps from colliding with each other, not a hostile host process from posing as another app. Only Flatpaks are kept apart for real. A Flatpak can claim only its own id, so it can't badge another app or borrow another app's urgent approval.
+Only badges take the last rule. Tiles, commands and projects don't.
+
+Every process outside a sandbox runs as you. It could take a free bus name, or start itself in a unit named for another app with `systemd-run`. So, as with tiles, these checks keep honest apps from colliding with each other, not a hostile host process from posing as another app. A program named `chromium` could likewise badge Chromium's web apps. Only Flatpaks are kept apart for real. A Flatpak can claim only its own id, so it can't badge another app or borrow another app's urgent approval.
 
 If the claim doesn't hold, the update is dropped. `strata badges --refused` lists the last 16 refusals and why. So an app can't badge another app. Some cases fail on purpose:
 
 - **An app started from a terminal** runs in the terminal's unit, so its badge is refused. Start it from the palette.
-- **A Chromium web app's badge** comes from the browser's process, which runs in the browser's unit, not the web app's. It is refused.
+- **A web app whose entry doesn't run the browser that sends its badge** is refused, as is one with no entry. Chromium writes `chrome-<id>-Default.desktop` when you install a web app, and badges it as that id. The approval for `urgent` is the web app's own, not the browser's.
+- **The browser badging an app that isn't one of its web apps** is refused, because that app's `Exec` runs a different program.
 
 ## Lifetime
 

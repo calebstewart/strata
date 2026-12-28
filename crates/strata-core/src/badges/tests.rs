@@ -598,6 +598,268 @@ async fn no_answer_is_not_a_deny() {
     r.card().await;
 }
 
+// A browser's web apps (#564).
+
+mod web {
+    use std::path::{Path, PathBuf};
+
+    use super::super::webapp::{check, program, Program};
+    use crate::desktop::{find_in, Entry};
+    use crate::extapp::Caller;
+
+    const APP: &str = "chrome-abcdefghijklmnop-Default";
+
+    /// A data directory holding `id`'s entry with `exec`.
+    fn dir(entries: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let apps = d.path().join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        for (id, exec) in entries {
+            std::fs::write(
+                apps.join(format!("{id}.desktop")),
+                format!("[Desktop Entry]\nType=Application\nName=Mail\nExec={exec}\n"),
+            )
+            .unwrap();
+        }
+        d
+    }
+
+    fn entry(d: &tempfile::TempDir, id: &str) -> Option<Entry> {
+        find_in(&[d.path().to_path_buf()], id)
+    }
+
+    fn host(unit: &str) -> Caller {
+        Caller {
+            flatpak: None,
+            unit: Some(unit.into()),
+        }
+    }
+
+    fn exe(p: &str) -> PathBuf {
+        PathBuf::from(p)
+    }
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|&i| i.to_owned()).collect()
+    }
+
+    #[test]
+    fn the_browsers_web_app_is_taken() {
+        let d = dir(&[(
+            APP,
+            "/usr/bin/chromium --profile-directory=Default --app-id=abcdefghijklmnop",
+        )]);
+        let browser = host("chromium-browser");
+        assert_eq!(
+            check(
+                APP,
+                entry(&d, APP).as_ref(),
+                &browser,
+                Some(&exe("/usr/lib/chromium/chromium"))
+            ),
+            Ok(())
+        );
+        // The NixOS wrapper and its unwrapped binary; a binary upgraded
+        // since it started.
+        let d = dir(&[(
+            APP,
+            "/nix/store/xyz-chromium-1/bin/chromium --app-id=abcdefghijklmnop",
+        )]);
+        for running in [
+            "/nix/store/abc-chromium-unwrapped-1/libexec/chromium/chromium",
+            "/usr/lib/chromium/chromium (deleted)",
+        ] {
+            assert_eq!(
+                check(APP, entry(&d, APP).as_ref(), &browser, Some(&exe(running))),
+                Ok(()),
+                "{running}"
+            );
+        }
+    }
+
+    #[test]
+    fn google_chrome_runs_chrome() {
+        let d = dir(&[(
+            APP,
+            "/usr/bin/google-chrome-stable --profile-directory=Default --app-id=abcdefghijklmnop",
+        )]);
+        assert_eq!(
+            check(
+                APP,
+                entry(&d, APP).as_ref(),
+                &host("google-chrome"),
+                Some(&exe("/opt/google/chrome/chrome"))
+            ),
+            Ok(())
+        );
+        // Chrome's program is not Chromium's.
+        assert!(check(
+            APP,
+            entry(&d, APP).as_ref(),
+            &host("chromium"),
+            Some(&exe("/usr/lib/chromium/chromium"))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn another_apps_program_is_refused() {
+        let d = dir(&[(APP, "chromium --app-id=abcdefghijklmnop")]);
+        let err = check(
+            APP,
+            entry(&d, APP).as_ref(),
+            &host("org.example.Chat"),
+            Some(&exe("/usr/bin/chat")),
+        )
+        .unwrap_err();
+        assert!(err.contains("the sender runs chat"), "{err}");
+        // No program read: refused too.
+        assert!(check(APP, entry(&d, APP).as_ref(), &host("chromium"), None).is_err());
+    }
+
+    #[test]
+    fn an_exec_running_another_program_is_refused() {
+        // The browser cannot badge an app that is not one of its own.
+        let d = dir(&[("org.example.Chat", "/usr/bin/chat %U")]);
+        let err = check(
+            "org.example.Chat",
+            entry(&d, "org.example.Chat").as_ref(),
+            &host("chromium"),
+            Some(&exe("/usr/lib/chromium/chromium")),
+        )
+        .unwrap_err();
+        assert!(err.contains("runs chat, not a browser"), "{err}");
+        // Nor one whose Exec runs an interpreter the sender runs as well.
+        let d = dir(&[("org.example.Tool", "python3 /opt/tool.py")]);
+        assert!(check(
+            "org.example.Tool",
+            entry(&d, "org.example.Tool").as_ref(),
+            &host("org.example.Other"),
+            Some(&exe("/usr/bin/python3")),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn env_and_absolute_paths_are_unwrapped() {
+        for exec in [
+            "env CHROME_WRAPPER=1 /usr/bin/chromium --app-id=abcdefghijklmnop",
+            "/usr/bin/env -u DISPLAY A=b chromium-browser --app-id=abcdefghijklmnop",
+            "env -i env B=c /usr/local/bin/chromium",
+        ] {
+            let d = dir(&[(APP, exec)]);
+            assert_eq!(
+                check(
+                    APP,
+                    entry(&d, APP).as_ref(),
+                    &host("chromium"),
+                    Some(&exe("/usr/lib/chromium/chromium"))
+                ),
+                Ok(()),
+                "{exec}"
+            );
+        }
+        assert_eq!(
+            program(&s(&["env", "A=b", "/usr/bin/chromium"])),
+            Some(Program::Host("chromium".into()))
+        );
+        // env -S splits a string into more words: not followed.
+        assert_eq!(program(&s(&["env", "-S", "chromium --x"])), None);
+        assert_eq!(program(&s(&["env", "A=b"])), None);
+        assert_eq!(program(&[]), None);
+    }
+
+    #[test]
+    fn a_missing_desktop_entry_is_refused() {
+        let d = dir(&[]);
+        let err = check(
+            APP,
+            entry(&d, APP).as_ref(),
+            &host("chromium"),
+            Some(&exe("/usr/lib/chromium/chromium")),
+        )
+        .unwrap_err();
+        assert!(err.contains("no desktop entry"), "{err}");
+        let no_exec = Entry {
+            name: Some("Mail".into()),
+            ..Entry::default()
+        };
+        assert!(check(
+            APP,
+            Some(&no_exec),
+            &host("chromium"),
+            Some(&exe("/usr/lib/chromium/chromium"))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_flatpak_browser_matches_flatpak_run_of_its_id() {
+        let exec = "/usr/bin/flatpak run --branch=stable --arch=x86_64 \
+                    --command=/app/bin/chromium --file-forwarding org.chromium.Chromium \
+                    --profile-directory=Default --app-id=abcdefghijklmnop";
+        let d = dir(&[(APP, exec)]);
+        let flatpak = |id: &str| Caller {
+            flatpak: Some(id.into()),
+            unit: None,
+        };
+        let some = Some(Path::new("/app/chromium/chromium"));
+        assert_eq!(
+            check(
+                APP,
+                entry(&d, APP).as_ref(),
+                &flatpak("org.chromium.Chromium"),
+                some
+            ),
+            Ok(())
+        );
+        // Another Flatpak, or a host process, is not that Flatpak.
+        assert!(check(
+            APP,
+            entry(&d, APP).as_ref(),
+            &flatpak("org.example.Chat"),
+            some
+        )
+        .is_err());
+        assert!(check(
+            APP,
+            entry(&d, APP).as_ref(),
+            &host("chromium"),
+            Some(&exe("/usr/bin/flatpak"))
+        )
+        .is_err());
+        // A Flatpak never matches a host program, whatever it runs inside.
+        let d = dir(&[(APP, "chromium --app-id=abcdefghijklmnop")]);
+        assert!(check(
+            APP,
+            entry(&d, APP).as_ref(),
+            &flatpak("org.chromium.Chromium"),
+            Some(&exe("/app/chromium/chromium"))
+        )
+        .is_err());
+        assert_eq!(program(&s(&["flatpak", "info", "x"])), None);
+    }
+}
+
+/// A [`super::webapp::WebApps`] whose entries are `(id, Exec)`, and whose
+/// every pid runs `exe`.
+fn web_apps(entries: &[(&str, &str)], exe: Option<&str>) -> super::webapp::WebApps {
+    let entries: HashMap<String, String> = entries
+        .iter()
+        .map(|(id, exec)| ((*id).to_owned(), (*exec).to_owned()))
+        .collect();
+    let exe = exe.map(std::path::PathBuf::from);
+    super::webapp::WebApps {
+        entry_of: Arc::new(move |id: &str| {
+            entries.get(id).map(|exec| crate::desktop::Entry {
+                exec: Some(exec.clone()),
+                ..crate::desktop::Entry::default()
+            })
+        }),
+        exe_of: Arc::new(move |_| exe.clone()),
+    }
+}
+
 // Over a private bus (skipped without dbus-daemon).
 
 mod bus {
@@ -677,6 +939,7 @@ mod bus {
             badges.clone(),
             Arc::new(|_| Caller::default()),
             Arc::new(|id: &str| format!("App {id}")),
+            super::web_apps(&[], None),
         )
         .await
         .expect("a bus");
@@ -763,6 +1026,116 @@ mod bus {
     }
 
     #[tokio::test]
+    async fn a_browser_badges_its_web_apps_only() {
+        let Some((_dir, _bus, address)) = private_bus().await else {
+            eprintln!("no dbus-daemon, skipping");
+            return;
+        };
+        let hub = Arc::new(StateHub::new());
+        let badges = Badges::new(
+            hub.clone(),
+            Dialogs::new(hub.clone(), Arc::new(super::NoPlace)),
+            [],
+        );
+        tokio::spawn(badges.clone().run());
+        // Every connection here runs Chromium, in the browser's unit.
+        let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let _server = start(
+            builder,
+            badges.clone(),
+            Arc::new(|_| Caller {
+                flatpak: None,
+                unit: Some("chromium-browser".into()),
+            }),
+            Arc::new(|id: &str| id.to_owned()),
+            super::web_apps(
+                &[
+                    ("chrome-aaaa-Default", "/usr/bin/chromium --app-id=aaaa"),
+                    ("chrome-bbbb-Default", "chromium-browser --app-id=bbbb"),
+                    ("org.example.Chat", "/usr/bin/chat %U"),
+                ],
+                Some("/usr/lib/chromium/chromium"),
+            ),
+        )
+        .await
+        .expect("a bus");
+        part_until(&hub, |p| p["server"] == "owned").await;
+        let browser = connect(&address).await;
+        // Two web apps from the one browser, each its own badge.
+        send(
+            &browser,
+            None,
+            "application://chrome-aaaa-Default.desktop",
+            count(4),
+        )
+        .await;
+        send(
+            &browser,
+            None,
+            "application://chrome-bbbb-Default.desktop",
+            count(7),
+        )
+        .await;
+        let p = part_until(&hub, |p| {
+            p["badges"].as_array().is_some_and(|b| b.len() == 2)
+        })
+        .await;
+        let apps: Vec<_> = p["badges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["app"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(apps.contains(&"chrome-aaaa-Default".to_owned()), "{apps:?}");
+        assert!(apps.contains(&"chrome-bbbb-Default".to_owned()), "{apps:?}");
+        // An app whose Exec runs another program, and an app with no entry.
+        send(
+            &browser,
+            None,
+            "application://org.example.Chat.desktop",
+            count(1),
+        )
+        .await;
+        send(
+            &browser,
+            None,
+            "application://chrome-cccc-Default.desktop",
+            count(1),
+        )
+        .await;
+        for _ in 0..300 {
+            if badges.list()["refused"].as_array().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let list = badges.list();
+        let refused = list["refused"].as_array().unwrap();
+        assert_eq!(refused.len(), 2, "{list}");
+        let reason = |claim: &str| {
+            refused
+                .iter()
+                .find(|r| r["claim"] == claim)
+                .map(|r| r["reason"].as_str().unwrap().to_owned())
+                .unwrap()
+        };
+        let chat = reason("org.example.Chat");
+        assert!(
+            chat.contains("nor is it a web app of the sender's"),
+            "{chat}"
+        );
+        assert!(chat.contains("runs chat, not a browser"), "{chat}");
+        assert!(reason("chrome-cccc-Default").contains("no desktop entry"));
+        assert_eq!(
+            hub.snapshot().parts[PART]["badges"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
     async fn a_taken_unity_name_still_reads_broadcasts() {
         let Some((_dir, _bus, address)) = private_bus().await else {
             eprintln!("no dbus-daemon, skipping");
@@ -783,6 +1156,7 @@ mod bus {
             badges.clone(),
             Arc::new(|_| Caller::default()),
             Arc::new(|id: &str| id.to_owned()),
+            super::web_apps(&[], None),
         )
         .await
         .expect("a bus");

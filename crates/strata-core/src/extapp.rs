@@ -343,8 +343,39 @@ pub async fn claim_caller(
             .is_ok_and(|o| o.as_str() == sender),
         _ => false,
     };
+    let (caller, pid) = caller_with(&dbus, sender_name, caller_of).await;
+    verify(
+        app_id,
+        caller.flatpak.as_deref(),
+        owns_claim,
+        caller.unit.as_deref(),
+    )
+    .map_err(ClaimError::Unknown)?;
+    Ok((caller, pid))
+}
+
+/// What is known of `sender` from its pid, and the pid (0 when the bus did
+/// not say), whatever it claims.
+pub async fn sender_caller(
+    connection: &Connection,
+    sender: &str,
+    caller_of: &CallerOf,
+) -> Result<(Caller, u32), ClaimError> {
+    let dbus = zbus::fdo::DBusProxy::new(connection)
+        .await
+        .map_err(ClaimError::Bus)?;
+    let sender_name =
+        BusName::try_from(sender).map_err(|e| ClaimError::Bus(zbus::Error::Names(e)))?;
+    Ok(caller_with(&dbus, sender_name, caller_of).await)
+}
+
+async fn caller_with(
+    dbus: &zbus::fdo::DBusProxy<'_>,
+    sender: BusName<'_>,
+    caller_of: &CallerOf,
+) -> (Caller, u32) {
     let pid = dbus
-        .get_connection_unix_process_id(sender_name)
+        .get_connection_unix_process_id(sender)
         .await
         .unwrap_or(0);
     let caller_of = caller_of.clone();
@@ -357,14 +388,7 @@ pub async fn claim_caller(
     })
     .await
     .unwrap_or_default();
-    verify(
-        app_id,
-        caller.flatpak.as_deref(),
-        owns_claim,
-        caller.unit.as_deref(),
-    )
-    .map_err(ClaimError::Unknown)?;
-    Ok((caller, pid))
+    (caller, pid)
 }
 
 /// Whether `sender` has left the bus (an error means not).
