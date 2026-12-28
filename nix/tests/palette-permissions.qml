@@ -101,6 +101,19 @@ TestCase {
 
     // An app's palette commands (#524): named by the app, Tab denies,
     // Shift+Del forgets; one named in Nix is fixed.
+    // An app's urgent badge pulse (#561): one id, an entry per app.
+    function test_badge_attention() {
+        const app = "org.telegram.desktop";
+        const g = grant("strata-attention", "urgent", app, ["yes"], { label: "Telegram" });
+        const e = Permissions.entries([g], {}, {})[0];
+        compare(e.label, "Telegram · Asking for your attention");
+        compare(e.kind, "allowed");
+        compare(Permissions.next(g), "no");
+        compare(Permissions.next(grant("strata-attention", "urgent", app, ["no"], { label: "Telegram" })), null);
+        compare(Permissions.footer(g), "↑↓ choose  -  Tab deny  -  Shift+Del forget  -  Esc back");
+        compare(Permissions.note(g, "no", {}), "Denied. Telegram’s badge stops pulsing.");
+    }
+
     function test_palette_commands() {
         const app = "org.example.Backup";
         const c = grant("strata-commands", app, app, ["yes"], { label: "Backup" });

@@ -86,6 +86,12 @@ title = "External commands"
 group = "Reference"
 description = "Adding commands to the palette from an app or a script, over D-Bus."
 
+[[page]]
+source = "external-badges.md"
+title = "App badges"
+group = "Reference"
+description = "Showing a count, a progress or \"needs you\" for an app, with the LauncherEntry signal."
+
 # ---------------------------------------------------------------- features
 
 [[feature]]

@@ -8,6 +8,7 @@ pragma Singleton
 import Quickshell
 import QtQuick
 import "capture.js" as Capture
+import "badges.js" as Badges
 
 Singleton {
     // Open projects (and those shown on a monitor), in colour order: an open
@@ -34,7 +35,13 @@ Singleton {
     // Agents blocked on the user (needing permission or input), or holding
     // a message from another session for them to deliver.
     readonly property var waitingAgents: (StrataState.parts.agents ?? []).filter(a => a.state === "needs_permission" || a.state === "waiting_input" || (a.live?.held?.length ?? 0) > 0)
-    readonly property bool needsYou: waitingAgents.length > 0
+    // Apps whose badge is urgent, with the pulse approved (#561): the same
+    // segment as a waiting agent.
+    readonly property var urgentBadges: Badges.pulsing(StrataState.parts.badges)
+    readonly property bool needsYou: waitingAgents.length > 0 || urgentBadges.length > 0
+    // Who, in words, for the tab strip: {lead, tail}, the lead cut short
+    // first.
+    readonly property var needsParts: Badges.needsParts(urgentBadges, waitingAgents)
 
     // Capture in use (#288): apps reading a camera or a mic, or sharing the
     // screen (the `capture` part's uses). `captureQuiet`: only a muted mic,

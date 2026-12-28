@@ -47,6 +47,16 @@ let
         store.
       '';
     };
+    attention = {
+      what = "An app badge's urgent pulse (the `strata-attention` table, `urgent`)";
+      example."org.telegram.desktop" = true;
+      effect = ''
+        `true` lets the app's urgent badge pulse the status line and count on
+        the lock without asking (no card), and `false` denies it: the badge
+        still shows its count, unpulsed. Held in memory, never written to the
+        permission store.
+      '';
+    };
     camera = {
       what = "Camera access (the `devices` table, `camera`)";
       example."com.example.App" = false;

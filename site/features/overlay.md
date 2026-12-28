@@ -16,6 +16,7 @@ Hold `Super` and a shade pulls down from the status line on the focused monitor,
 - **Now playing**, while music or a video plays or is paused: the art, the track, and previous, play/pause and next. With several players, one card switches between them.
 - **Agents.** One chip per agent, and a click opens its project and session.
 - **Notifications.** How many there are, from which apps, and the newest. A click opens the [notification centre](notifications.md).
+- **Apps.** Apps' badges: Telegram's unread count, Firefox's download, one chip per app, from the badge signal apps already send for KDE and GNOME's docks. A click goes to the app. An urgent one pulses the status line once you allow it. See [App badges](../../docs/external-badges.md).
 - **In the background.** The tray's items (Discord, Steam, nm-applet…) and the sandboxed apps running with no window, one chip per app: a click brings it back, a right-click opens its menu. See [Apps fit in](apps.md).
 
 ## Choose what it shows

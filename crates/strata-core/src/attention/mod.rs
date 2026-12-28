@@ -42,8 +42,10 @@ use strata_ipc::RpcError;
 use crate::rpc::Registry;
 use crate::state::{Snapshot, StateHub};
 
-/// `{unread, agentsRunning, agentsWaiting}` from the `notifications` and
-/// `agents` parts. A missing part counts as zero.
+/// `{unread, agentsRunning, agentsWaiting, badgedApps, urgentApps}` from the
+/// `notifications`, `agents` and `badges` (#561) parts. A missing part
+/// counts as zero. `badgedApps` is every app with a badge shown,
+/// `urgentApps` those whose urgent pulse is approved.
 ///
 /// This is what the lock screen shows. It reads the parts rather than the
 /// features so that the lock's method can only ever see what is counted
@@ -67,10 +69,23 @@ pub fn counts(snapshot: &Snapshot) -> Value {
         })
         .unwrap_or_default();
     let count = |wanted: &[&str]| states.iter().filter(|s| wanted.contains(s)).count();
+    let badges: Vec<&Value> = snapshot
+        .parts
+        .get(crate::badges::PART)
+        .and_then(|b| b.get("badges"))
+        .and_then(Value::as_array)
+        .map(|b| b.iter().collect())
+        .unwrap_or_default();
+    let urgent = badges
+        .iter()
+        .filter(|b| b.get("pulse").and_then(Value::as_bool) == Some(true))
+        .count();
     json!({
         "unread": unread,
         "agentsRunning": count(&["running"]),
         "agentsWaiting": count(&["needs_permission", "waiting_input"]),
+        "badgedApps": badges.len(),
+        "urgentApps": urgent,
     })
 }
 
@@ -94,7 +109,7 @@ mod tests {
         let hub = StateHub::new();
         assert_eq!(
             counts(&hub.snapshot()),
-            json!({"unread": 0, "agentsRunning": 0, "agentsWaiting": 0})
+            json!({"unread": 0, "agentsRunning": 0, "agentsWaiting": 0, "badgedApps": 0, "urgentApps": 0})
         );
 
         hub.set(
@@ -111,10 +126,17 @@ mod tests {
                 {"state": "done"},
             ]),
         );
+        hub.set(
+            "badges",
+            json!({"server": "owned", "badges": [
+                {"app": "org.example.Chat", "name": "Chat", "count": 3, "pulse": true},
+                {"app": "org.example.Mail", "name": "Mail", "count": 12, "pulse": false},
+            ]}),
+        );
         let value = counts(&hub.snapshot());
         assert_eq!(
             value,
-            json!({"unread": 3, "agentsRunning": 2, "agentsWaiting": 2})
+            json!({"unread": 3, "agentsRunning": 2, "agentsWaiting": 2, "badgedApps": 2, "urgentApps": 1})
         );
         // Nothing but integers, whatever the parts hold.
         assert!(value.as_object().unwrap().values().all(Value::is_u64));

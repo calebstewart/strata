@@ -26,6 +26,10 @@ let
       table = "strata-commands";
       id = null; # the key is the id, and the app
     };
+    attention = {
+      table = "strata-attention";
+      id = "urgent";
+    };
     camera = {
       table = "devices";
       id = "camera";

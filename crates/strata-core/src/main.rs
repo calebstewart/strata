@@ -36,6 +36,8 @@
 //! - `power`: the power profile, the battery's charge limit and power saver
 //!   at low battery, through
 //!   power-profiles-daemon and UPower.
+//! - `badges`: app badges (#561), a count, progress and urgent per app, read
+//!   from the LauncherEntry signal and tied to the sender's verified app id.
 //! - `commands`: commands apps add to the palette over D-Bus (Commands1), shown
 //!   once the user allows the app on the Access card.
 //! - `extapp`: what the external-app services (tiles, commands) share: who the
@@ -72,6 +74,7 @@
 mod agents;
 mod attention;
 mod awake;
+mod badges;
 mod bluetooth;
 mod calendar;
 mod capture;
@@ -522,6 +525,7 @@ async fn run(config: Config) -> Result<(), String> {
     let night_config = config.night_light.clone();
     let nix_tiles = config.nix_tiles();
     let nix_commands = config.nix_commands();
+    let nix_attention = config.nix_attention();
     let nix_grants = portal::permissions::nix_grants(&config.permissions, &nix_tiles);
     let projects = project::ProjectService::new(
         config,
@@ -903,6 +907,9 @@ async fn run(config: Config) -> Result<(), String> {
     // Commands apps add to the palette (#523).
     let app_commands = commands::Commands::new(hub.clone(), portal_dialogs.clone(), nix_commands);
     commands::rpc::register(&mut registry, app_commands.clone());
+    // App badges (#561).
+    let app_badges = badges::Badges::new(hub.clone(), portal_dialogs.clone(), nix_attention);
+    badges::rpc::register(&mut registry, app_badges.clone());
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -987,6 +994,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(start_tray(tray));
     tokio::spawn(start_tiles(external_tiles));
     tokio::spawn(start_commands(app_commands));
+    tokio::spawn(start_badges(app_badges));
     tokio::spawn(start_portal(
         hub.clone(),
         portal_dialogs,
@@ -1398,6 +1406,28 @@ async fn start_tiles(tiles: Arc<tiles::Tiles>) {
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = tiles::dbus::start(builder, tiles, caller_of, app_name).await {
         // The connection holds the name: keep it.
+        std::future::pending::<()>().await;
+        drop(connection);
+    }
+}
+
+/// Reads app badges on a session bus connection of their own, for as long as
+/// strata-core runs (see badges).
+async fn start_badges(badges: Arc<badges::Badges>) {
+    tokio::spawn(badges.clone().run());
+    let builder = match zbus::connection::Builder::session() {
+        Ok(builder) => builder,
+        Err(err) => {
+            tracing::warn!("badges: no session bus ({err})");
+            badges.set_status(extapp::ServerStatus::Unavailable);
+            return;
+        }
+    };
+    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let app_name: extapp::AppName =
+        Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
+    if let Some(connection) = badges::dbus::start(builder, badges, caller_of, app_name).await {
+        // The connection holds the name and the match rule: keep it.
         std::future::pending::<()>().await;
         drop(connection);
     }

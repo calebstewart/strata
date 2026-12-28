@@ -402,6 +402,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # App badges' logic (#561): who needs you, the Apps box's chips,
+          # the palette's pills, offscreen.
+          badges = import ./nix/tests/badges.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # The tray's chips, palette entries and menu rows (#343), offscreen.
           tray = import ./nix/tests/tray.nix {
             inherit pkgs;
