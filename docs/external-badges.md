@@ -54,6 +54,8 @@ Anyone on the bus can send the signal, so `app_uri` is a claim. strata checks it
 - **It owns the well-known bus name** that is the app's id.
 - **It runs in that app's systemd unit** (`app-…-<id>-….scope`). strata gives that unit to everything it starts.
 
+Every process outside a sandbox runs as you. It could take a free bus name, or start itself in a unit named for another app with `systemd-run`. So, as with tiles, these checks keep honest apps from colliding with each other, not a hostile host process from posing as another app. Only Flatpaks are kept apart for real. A Flatpak can claim only its own id, so it can't badge another app or borrow another app's urgent approval.
+
 If the claim doesn't hold, the update is dropped. `strata badges --refused` lists the last 16 refusals and why. So an app can't badge another app. Some cases fail on purpose:
 
 - **An app started from a terminal** runs in the terminal's unit, so its badge is refused. Start it from the palette.

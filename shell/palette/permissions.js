@@ -16,7 +16,8 @@
 // strata-core wrote it. An app's palette commands (#523) are an id of their
 // own in `strata-commands`, the app id, with the app's name as `label`; one
 // set in Nix (#524) is `nix`. An app's urgent badge pulse (#561) is an
-// entry under `strata-attention/urgent`, with the app's name as `label`.
+// entry under `strata-attention/urgent`, named from its desktop entry: the
+// id is every app's, so its label is no app's name.
 
 // What a table/id is, as people say it.
 const names = {
@@ -149,7 +150,7 @@ function key(g) {
 function appName(g, appNames) {
     if (g.app === "")
         return token(g) ? "Unsandboxed app" : "Unsandboxed apps";
-    return (appNames && appNames[g.app]) || ((command(g) || attention(g)) && g.label) || g.app;
+    return (appNames && appNames[g.app]) || (command(g) && g.label) || g.app;
 }
 
 // Whether the grant is every unsandboxed app's.

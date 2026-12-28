@@ -18,8 +18,8 @@
 //! [`crate::commands::TABLE`]: one id per app, the app's name as the label.
 //! One answered in Nix (#524) is held in memory too. **App badges' urgent
 //! pulse** (#561) is the same in [`crate::badges::TABLE`]: one id,
-//! [`crate::badges::URGENT_ID`], an entry per app, the app's name as the
-//! label.
+//! [`crate::badges::URGENT_ID`], an entry per app, with no label (the id is
+//! shared, so the app is named from its desktop entry).
 //!
 //! **Set in Nix** (#521). `programs.strata.permissions` gives explicit
 //! answers, `["yes"]` or `["no"]`, for the tables in [`NIX_TABLES`]. A
@@ -224,8 +224,6 @@ pub fn detail(data: &Variant<'_>) -> Option<Detail> {
 pub fn label(table: &str, data: &Variant<'_>) -> Option<String> {
     let max = if table == crate::commands::TABLE {
         crate::commands::APP_NAME_MAX
-    } else if table == crate::badges::TABLE {
-        crate::badges::APP_NAME_MAX
     } else {
         crate::tiles::LABEL_MAX
     };

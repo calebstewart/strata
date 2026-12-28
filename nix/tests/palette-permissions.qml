@@ -104,14 +104,17 @@ TestCase {
     // An app's urgent badge pulse (#561): one id, an entry per app.
     function test_badge_attention() {
         const app = "org.telegram.desktop";
-        const g = grant("strata-attention", "urgent", app, ["yes"], { label: "Telegram" });
-        const e = Permissions.entries([g], {}, {})[0];
+        // The id's label is whichever app was answered last: never used.
+        const g = grant("strata-attention", "urgent", app, ["yes"], { label: "Signal" });
+        const names = { "org.telegram.desktop": "Telegram" };
+        const e = Permissions.entries([g], names, {})[0];
         compare(e.label, "Telegram · Asking for your attention");
+        compare(Permissions.entries([g], {}, {})[0].label, "org.telegram.desktop · Asking for your attention");
         compare(e.kind, "allowed");
         compare(Permissions.next(g), "no");
         compare(Permissions.next(grant("strata-attention", "urgent", app, ["no"], { label: "Telegram" })), null);
         compare(Permissions.footer(g), "↑↓ choose  -  Tab deny  -  Shift+Del forget  -  Esc back");
-        compare(Permissions.note(g, "no", {}), "Denied. Telegram’s badge stops pulsing.");
+        compare(Permissions.note(g, "no", names), "Denied. Telegram’s badge stops pulsing.");
     }
 
     function test_palette_commands() {

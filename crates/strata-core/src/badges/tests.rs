@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ struct FakeGrants {
     values: Mutex<HashMap<(String, String), Vec<String>>>,
     answers: Mutex<Vec<(String, String, bool, String)>>,
     lookups: Mutex<usize>,
-    broken: bool,
+    broken: AtomicBool,
 }
 
 impl Grants for FakeGrants {
@@ -26,7 +27,7 @@ impl Grants for FakeGrants {
     ) -> BoxFuture<'a, zbus::Result<Option<Vec<String>>>> {
         Box::pin(async move {
             *self.lookups.lock().unwrap() += 1;
-            if self.broken {
+            if self.broken.load(Ordering::SeqCst) {
                 return Err(zbus::Error::Failure("down".into()));
             }
             Ok(self
@@ -365,9 +366,30 @@ async fn at_most_apps_max() {
     assert_eq!(r.shown().len(), APPS_MAX);
     let list = r.badges.list();
     assert_eq!(list["refused"][0]["claim"], "org.example.Over");
+    // Said once, not at every update.
+    r.update(":1.1", "org.example.Over", &count(2.0)).await;
+    assert_eq!(r.badges.list()["refused"].as_array().unwrap().len(), 1);
     // An app already there still updates.
     r.update(":1.1", "org.example.A0", &count(9.0)).await;
     assert!(r.shown().iter().any(|b| b["count"] == 9));
+}
+
+#[tokio::test]
+async fn a_badge_that_shows_nothing_makes_room() {
+    let r = rig();
+    for i in 0..APPS_MAX {
+        r.update(":1.1", &format!("org.example.A{i}"), &count(1.0))
+            .await;
+    }
+    // One stops showing: a new app takes its place.
+    r.update(":1.1", "org.example.A3", &count(0.0)).await;
+    r.update(":1.1", "org.example.New", &count(1.0)).await;
+    assert!(r.shown().iter().any(|b| b["app"] == "org.example.New"));
+    assert!(r.badges.list()["refused"].as_array().unwrap().is_empty());
+    assert_eq!(
+        r.badges.list()["badges"].as_array().unwrap().len(),
+        APPS_MAX
+    );
 }
 
 #[tokio::test]
@@ -421,7 +443,8 @@ async fn urgent_asks_once_and_allow_pulses() {
             URGENT_ID.to_owned(),
             "org.example.Chat".to_owned(),
             true,
-            "Chat".to_owned()
+            // No label: the id is every app's.
+            String::new()
         )
     );
     until(|| r.shown()[0]["pulse"] == true).await;
@@ -432,6 +455,34 @@ async fn urgent_asks_once_and_allow_pulses() {
     let shown = r.shown();
     assert_eq!(shown[0]["pulse"], false);
     assert_eq!(shown[0]["urgentSince"], Value::Null);
+}
+
+#[tokio::test]
+async fn answering_one_app_leaves_the_others() {
+    let r = rig();
+    r.allow("org.example.Mail", "yes");
+    r.update(":1.2", "org.example.Mail", &urgent(true)).await;
+    assert_eq!(r.shown()[0]["pulse"], true);
+    r.update(":1.1", "org.example.Chat", &urgent(true)).await;
+    let card = r.card().await;
+    assert_eq!(card["appId"], "org.example.Chat");
+    r.answer(card["id"].as_u64().unwrap(), 1);
+    until(|| r.badges.lock().cards.is_empty()).await;
+    let shown = r.shown();
+    let mail = shown
+        .iter()
+        .find(|b| b["app"] == "org.example.Mail")
+        .unwrap();
+    let chat = shown
+        .iter()
+        .find(|b| b["app"] == "org.example.Chat")
+        .unwrap();
+    assert_eq!(mail["urgentApproval"], "approved");
+    assert_eq!(mail["pulse"], true);
+    assert_eq!(chat["urgentApproval"], "denied");
+    // And Mail is not asked.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
 }
 
 #[tokio::test]
@@ -506,7 +557,7 @@ async fn nix_denies_without_a_card() {
 async fn a_store_that_does_not_answer_shows_no_card() {
     let r = rig_nix(
         FakeGrants {
-            broken: true,
+            broken: AtomicBool::new(true),
             ..FakeGrants::default()
         },
         &[],
@@ -515,6 +566,12 @@ async fn a_store_that_does_not_answer_shows_no_card() {
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(r.cards().is_empty());
     assert_eq!(r.shown()[0]["pulse"], false);
+    // Not kept as an answer: once the store is back, the next urgent update
+    // looks again and asks.
+    r.grants.broken.store(false, Ordering::SeqCst);
+    r.update(":1.1", "org.example.Chat", &urgent(true)).await;
+    assert_eq!(r.card().await["appId"], "org.example.Chat");
+    assert_eq!(*r.grants.lookups.lock().unwrap(), 2);
 }
 
 #[tokio::test]

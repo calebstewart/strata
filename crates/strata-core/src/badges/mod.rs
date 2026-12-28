@@ -332,12 +332,39 @@ impl Badges {
             if inner.gone.iter().any(|g| g == owner) {
                 return;
             }
-            if !inner.badges.contains_key(app) {
-                if inner.badges.len() >= APPS_MAX {
-                    drop(inner);
-                    self.refuse(app, owner, &format!("at most {APPS_MAX} apps have badges"));
-                    return;
+            if !inner.badges.contains_key(app) && inner.badges.len() >= APPS_MAX {
+                // A badge that shows nothing makes room; the oldest first.
+                let idle = inner
+                    .badges
+                    .values()
+                    .filter(|b| !b.fields.active())
+                    .min_by_key(|b| b.since)
+                    .map(|b| b.app.clone());
+                match idle {
+                    Some(idle) => {
+                        inner.badges.remove(&idle);
+                        if let Some(card) = inner.cards.remove(&idle) {
+                            card.task.abort();
+                        }
+                    }
+                    None => {
+                        // Said once per REFUSED_FOR, not at every update.
+                        let key = (owner.to_owned(), app.to_owned());
+                        let now = Instant::now();
+                        if inner
+                            .denied
+                            .get(&key)
+                            .is_some_and(|at| now - *at < REFUSED_FOR)
+                        {
+                            return;
+                        }
+                        drop(inner);
+                        self.refuse(app, owner, &format!("at most {APPS_MAX} apps have badges"));
+                        return;
+                    }
                 }
+            }
+            if !inner.badges.contains_key(app) {
                 let name = match clip(&name(), APP_NAME_MAX) {
                     n if n.is_empty() => app.to_owned(),
                     n => n,
@@ -386,9 +413,15 @@ impl Badges {
             None => {
                 let u = self.lookup(app).await;
                 let mut inner = self.lock();
-                let u = *inner.urgent.entry(app.to_owned()).or_insert(u);
-                inner.dirty = true;
-                u
+                // A store that did not answer is asked again at the next
+                // urgent update, not taken as an answer for good.
+                if u.asks || self.nix.contains_key(app) {
+                    let u = *inner.urgent.entry(app.to_owned()).or_insert(u);
+                    inner.dirty = true;
+                    u
+                } else {
+                    u
+                }
             }
         };
         if urgent.approval == Approval::Pending && urgent.asks {
@@ -443,12 +476,11 @@ impl Badges {
             parent: String::new(),
             body: card_body(&b.name),
         };
-        let name = b.name.clone();
         let me = self.clone();
         let key = app.to_owned();
         let task = tokio::spawn(async move {
             let answer = me.dialogs.ask(ask).await;
-            me.answered(&key, &name, answer).await;
+            me.answered(&key, answer).await;
         });
         inner.cards.insert(
             app.to_owned(),
@@ -458,33 +490,48 @@ impl Badges {
         );
     }
 
-    async fn answered(self: &Arc<Self>, app: &str, name: &str, answer: Answer) {
-        self.lock().cards.remove(app);
+    async fn answered(self: &Arc<Self>, app: &str, answer: Answer) {
         // 0 is Allow; Deny and Esc are 1. Anything else is no answer: no
         // shell showed the card, and that must not deny the app for good.
         let allow = match answer.response {
             0 => true,
             1 => false,
-            _ => return,
+            _ => {
+                self.lock().cards.remove(app);
+                return;
+            }
         };
         let Some(grants) = self.grants.get() else {
+            self.lock().cards.remove(app);
             return;
         };
-        if let Err(err) = grants.answer(URGENT_ID, app, allow, name).await {
+        // No label: every app shares the one id, and its data is the id's,
+        // so a name there would be the last app's. Permissions mode names
+        // the app from its desktop entry.
+        if let Err(err) = grants.answer(URGENT_ID, app, allow, "").await {
             tracing::warn!("badges: the permission store did not keep {app}'s answer ({err})");
+            self.lock().cards.remove(app);
             return;
         }
-        let mut values = HashMap::new();
-        values.insert(
-            app.to_owned(),
-            vec![if allow { "yes" } else { "no" }.to_owned()],
-        );
-        // The store's own Changed says the same, later.
-        self.store_changed(URGENT_ID, Some(&values));
+        // The card's entry stays until the answer is in memory, so an
+        // urgent update meanwhile does not ask again. The store's own
+        // Changed says the same, later.
+        let mut inner = self.lock();
+        inner.cards.remove(app);
+        inner.urgent.entry(app.to_owned()).or_insert(Urgent {
+            approval: Approval::Pending,
+            asks: true,
+        });
+        let now = if allow {
+            Approval::Approved
+        } else {
+            Approval::Denied
+        };
+        self.set_urgent(&mut inner, app, now);
     }
 
-    /// The store changed `id` of [`TABLE`]: `apps` is its entries now,
-    /// `None` when the id was deleted.
+    /// The store changed `id` of [`TABLE`]: `apps` is its entries now
+    /// (every app's), `None` when the id was deleted.
     pub fn store_changed(self: &Arc<Self>, id: &str, apps: Option<&HashMap<String, Vec<String>>>) {
         if id != URGENT_ID {
             return;
@@ -492,27 +539,34 @@ impl Badges {
         let mut inner = self.lock();
         let known: Vec<String> = inner.urgent.keys().cloned().collect();
         for app in known {
-            if self.nix.contains_key(&app) {
-                continue;
-            }
             let now = Approval::from_values(apps.and_then(|a| a.get(&app)).map(Vec::as_slice));
-            let u = inner.urgent.get_mut(&app).expect("listed above");
-            if u.approval == now && u.asks {
-                continue;
+            self.set_urgent(&mut inner, &app, now);
+        }
+    }
+
+    /// `app`'s urgent approval is `now` (not for an app Nix answers).
+    fn set_urgent(self: &Arc<Self>, inner: &mut Inner, app: &str, now: Approval) {
+        if self.nix.contains_key(app) {
+            return;
+        }
+        let Some(u) = inner.urgent.get_mut(app) else {
+            return;
+        };
+        if u.approval == now && u.asks {
+            return;
+        }
+        tracing::info!("badges: {app}'s urgent pulse is now {}", now.as_str());
+        u.approval = now;
+        u.asks = true;
+        inner.dirty = true;
+        if now == Approval::Pending {
+            // Forgotten: asked again while it is urgent.
+            let urgent = inner.badges.get(app).is_some_and(|b| b.fields.urgent);
+            if urgent && !inner.cards.contains_key(app) {
+                self.ask(inner, app);
             }
-            tracing::info!("badges: {app}'s urgent pulse is now {}", now.as_str());
-            u.approval = now;
-            u.asks = true;
-            inner.dirty = true;
-            if now == Approval::Pending {
-                // Forgotten: asked again while it is urgent.
-                let urgent = inner.badges.get(&app).is_some_and(|b| b.fields.urgent);
-                if urgent && !inner.cards.contains_key(&app) {
-                    self.ask(&mut inner, &app);
-                }
-            } else if let Some(card) = inner.cards.remove(&app) {
-                card.task.abort();
-            }
+        } else if let Some(card) = inner.cards.remove(app) {
+            card.task.abort();
         }
     }
 
