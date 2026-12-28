@@ -133,6 +133,56 @@ TestCase {
         compare(keys(Entries.toggles(s)), [], "turning off");
     }
 
+    function vpnConn(uuid, name, state, extra) {
+        return Object.assign({ uuid: uuid, name: name, kind: "WireGuard", lastUsed: 0, state: state, pending: "", error: "" }, extra ?? {});
+    }
+
+    // VPN (#354): one entry per saved connection, saying what it will do,
+    // under one key per uuid whichever way it goes; up first, then the one
+    // used last, then by name.
+    function test_vpn_toggles_say_what_they_will_do() {
+        const vpn = {
+            networkManager: true,
+            connections: [
+                vpnConn("h", "home-wg", "off", { lastUsed: 10 }),
+                vpnConn("w", "work", "activated", { kind: "OpenVPN" }),
+                vpnConn("b", "backup", "off", { lastUsed: 10, error: "needs a password" }),
+                vpnConn("o", "old", "off")
+            ]
+        };
+        const list = Entries.toggles({ vpn: vpn });
+        compare(keys(list), ["toggle:vpn:w", "toggle:vpn:b", "toggle:vpn:h", "toggle:vpn:o"]);
+        compare(labels(list), ["Disconnect VPN work", "Connect VPN backup", "Connect VPN home-wg", "Connect VPN old"]);
+        compare(list[0].toggle, { what: "vpn", uuid: "w", on: false });
+        compare(list[2].toggle, { what: "vpn", uuid: "h", on: true });
+        compare(list[0].hint, "OpenVPN · connected");
+        compare(list[1].hint, "WireGuard · needs a password");
+        compare(list[2].hint, "WireGuard · off");
+        for (const word of ["vpn", "wireguard", "openvpn", "connect", "disconnect", "tunnel"])
+            verify(list[0].extra.includes(word), word);
+        vpn.connections = [vpnConn("w", "work", "off")];
+        compare(keys(Entries.toggles({ vpn: vpn })), ["toggle:vpn:w"], "same key once off");
+    }
+
+    // No strata-core, no NetworkManager, or a connection on its way up or
+    // down: no entry for it.
+    function test_vpn_toggles_absent_or_switching_are_left_out() {
+        compare(Entries.toggles({ vpn: null }), []);
+        compare(Entries.toggles({ vpn: { networkManager: false, connections: [vpnConn("h", "home-wg", "off")] } }), []);
+        compare(Entries.toggles({ vpn: { networkManager: true, connections: [] } }), []);
+        const vpn = {
+            networkManager: true,
+            connections: [
+                vpnConn("a", "a", "activating"),
+                vpnConn("b", "b", "deactivating"),
+                vpnConn("c", "c", "off", { pending: "up" }),
+                vpnConn("d", "d", "activated", { pending: "down" }),
+                vpnConn("e", "e", "off")
+            ]
+        };
+        compare(keys(Entries.toggles({ vpn: vpn })), ["toggle:vpn:e"]);
+    }
+
     // Power (#244): the other profiles, and the charge limit's actions.
     function test_power_offers_the_other_profiles_and_the_limit_actions() {
         compare(Entries.power(null), []);

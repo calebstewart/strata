@@ -52,6 +52,7 @@ function sessions(agents) {
 //              `bluetooth` part's: "registered" when strata can pair)
 //   output:    { present, muted }
 //   mic:       { present, muted }
+//   vpn:       strata-core's `vpn` part, or null without strata-core
 //
 // A toggle with nothing to toggle (no adapter, no device, not tracked yet),
 // already switching, or blocked (rfkill: BlueZ would refuse it) is left out. `toggle` is what Palette.qml runs.
@@ -59,6 +60,8 @@ function sessions(agents) {
 // is on and strata-core's pairing agent is registered.
 // "Join Wi-Fi network…" (#432) too: there while the radio is on and
 // strata-core is there to join one.
+// One "Connect VPN …" or "Disconnect VPN …" per saved VPN or WireGuard
+// connection (#354), from the `vpn` part (see vpnToggles).
 function toggles(s) {
     const out = [];
     const f = s.focus;
@@ -112,6 +115,8 @@ function toggles(s) {
             bluetoothPair: true
         });
     }
+    for (const e of vpnToggles(s.vpn))
+        out.push(e);
     const mute = (key, what, title, d, extra) => {
         if (!d?.present)
             return;
@@ -128,6 +133,35 @@ function toggles(s) {
     mute("toggle:output", "output", "output", s.output, "sound audio volume speaker silence mute unmute");
     mute("toggle:mic", "mic", "mic", s.mic, "microphone input audio mute unmute");
     return out;
+}
+
+// The `vpn` part's saved connections (#354), each as "Connect VPN <name>"
+// while it is off or "Disconnect VPN <name>" while it is up, the way the
+// shade's VPN list (SystemTiles.qml) reads them. None without the part (no
+// strata-core) or without NetworkManager; a connection on its way up or
+// down (`pending`, or activating / deactivating) is left out until it
+// settles. Up first, then the one used last, then by name; search ranks
+// the rest. Keyed by uuid, so a renamed connection keeps its frecency.
+function vpnToggles(part) {
+    if (!part || part.networkManager !== true)
+        return [];
+    const settled = (part.connections ?? []).filter(c => typeof c.uuid === "string" && (c.pending ?? "") === "" && (c.state === "activated" || c.state === "off"));
+    const up = c => c.state === "activated" ? 1 : 0;
+    settled.sort((a, b) => (up(b) - up(a)) || ((b.lastUsed ?? 0) - (a.lastUsed ?? 0)) || String(a.name).localeCompare(String(b.name)));
+    return settled.map(c => {
+        const on = c.state === "activated";
+        const kind = c.kind || "VPN";
+        const error = c.error ?? "";
+        return {
+            kind: "action",
+            key: "toggle:vpn:" + c.uuid,
+            glyph: on ? "○" : "●",
+            label: (on ? "Disconnect" : "Connect") + " VPN " + c.name,
+            extra: [kind, "vpn wireguard openvpn connect disconnect tunnel network"].join(" "),
+            hint: kind + " · " + (on ? "connected" : error !== "" ? error : "off"),
+            toggle: { what: "vpn", uuid: c.uuid, on: !on }
+        };
+    });
 }
 
 // Power (#244), from strata-core's `power` part (or null without it): one
