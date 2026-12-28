@@ -743,6 +743,13 @@ The idle chain (`strata-idled`) locks the session after 3 minutes, turns the scr
 - **Closing the lid** still suspends, whoever holds it off.
 - **It never sticks.** Keep awake ends when you log out or stop strata-core. An update or a crash restarts strata-core without turning it off: a timed one carries on with the time it had left.
 
+**Working agents hold off suspend** on their own (`agents.keepAwake`, on with Claude Code). While a session runs a turn, or a hosted session's background task or sub-agent runs, the machine does not suspend; it still locks and the screens still turn off. The keep-awake tile reads **Held** and names the sessions ("by fix-lid-switch: Bash: cargo test"), and `systemd-inhibit --list` shows strata's "Agent sessions working".
+
+- **Waiting on you does not count.** A session asking for a permission or a question lets go, so a forgotten question cannot keep the laptop up all night. The question is still there after the resume.
+- **It lets go on its own.** Once work ends, the machine suspends at once if the idle time has passed. A turn not heard from for 30 minutes no longer counts (a terminal session whose end strata missed), and one session holds for at most `agents.keepAwake.maxHours` (4) in a row, until you next prompt or answer it.
+- **Suspending by hand still works.** The palette's Suspend says the sessions are working and suspends on a second `Enter`, as a critical battery does. `systemctl suspend` from a terminal is refused while they work: `systemctl suspend -i` goes ahead.
+- **Closing the lid** still suspends.
+
 Never start the lock screen's config with `quickshell -p` in your own session: it locks it.
 
 ## CLI

@@ -362,6 +362,11 @@ async fn run(config: Config) -> Result<(), String> {
     ));
 
     let weekly_alert_usd = config.spend.weekly_alert_usd;
+    // For the agents' keep awake, started once keep awake has recovered.
+    let agents_keep_awake = config
+        .agents_keep_awake
+        .enable
+        .then(|| (agents.clone(), config.agents_keep_awake.max_hours));
     // Screenshots: captured to a private temporary directory, then sent to
     // an agent, saved or copied from their toast.
     let screenshots = match screenshot::Screenshots::default_temp() {
@@ -626,7 +631,7 @@ async fn run(config: Config) -> Result<(), String> {
         portal::inhibit::recover::path("awake"),
     );
     // Keep awake's inhibitor, `idle` or (locked) `sleep`, if systemd kept it.
-    let awake_fds: Vec<(awake::Kind, logind::Held)> = [awake::Kind::Idle, awake::Kind::Sleep]
+    let awake_fds: Vec<(awake::Kind, logind::Held)> = awake::Kind::ALL
         .into_iter()
         .filter_map(|kind| {
             passed
@@ -721,15 +726,18 @@ async fn run(config: Config) -> Result<(), String> {
             move |event| router.feedback(event),
         ));
         let sleeper_inhibits = inhibits.clone();
+        let sleeper_awake = awake.clone();
         tokio::spawn(attention::battery::run(
             battery,
             notifications.clone(),
             warn_rx,
             Arc::new(move |action| {
                 let inhibits = sleeper_inhibits.clone();
+                let awake = sleeper_awake.clone();
                 Box::pin(async move {
                     if action != config::CriticalAction::None {
                         inhibits.release_for_battery().await;
+                        awake.let_go_for_suspend("critical battery").await;
                     }
                     logind::sleep(action).await;
                 })
@@ -822,7 +830,7 @@ async fn run(config: Config) -> Result<(), String> {
     awake::rpc::register(&mut registry, awake.clone());
     display::rpc::register(&mut registry, display);
     timers::rpc::register(&mut registry, timers.clone());
-    portal::inhibit::rpc::register(&mut registry, inhibits.clone());
+    portal::inhibit::rpc::register(&mut registry, inhibits.clone(), awake.clone());
     power::rpc::register(&mut registry, power);
     // The polkit authentication agent (#359).
     let polkit_agent = polkit_agent(&polkit_config, hub.clone());
@@ -919,6 +927,16 @@ async fn run(config: Config) -> Result<(), String> {
     // Only once the socket is ours, so a second strata-core about to fail
     // takes no inhibitor.
     awake.recover(awake_fds).await;
+    // Working agent sessions hold suspend off (`agents.keepAwake`). Off, a
+    // hold kept across the restart goes after its grace.
+    if let Some((agents, max_hours)) = agents_keep_awake {
+        tokio::spawn(awake::agents::run(
+            agents,
+            hub.clone(),
+            awake.clone(),
+            max_hours,
+        ));
+    }
     // What else holds the machine up (logind's other block inhibitors:
     // ScreenSaver callers, systemd-inhibit), and what strata-idled counts.
     tokio::spawn(awake::bus::follow_logind(awake.clone()));

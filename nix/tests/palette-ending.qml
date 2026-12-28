@@ -55,6 +55,11 @@ TestCase {
         compare(Ending.label([holder("Chromium", "2 downloads", ["shutdown"], true)]), "Chromium asked to finish first: 2 downloads");
         compare(Ending.label([holder("Chromium", "", ["shutdown"], true)]), "Chromium asked to finish first");
         compare(Ending.label([holder("Chromium", "", [], true), holder("Files", "", [], true)]), "2 apps asked to finish first");
+        // Agent sessions working, which hold suspend off.
+        const session = (app) => Object.assign(holder(app, "", ["sleep"], true), { source: "agent" });
+        compare(Ending.label([session("fix-lid-switch")]), "fix-lid-switch is working");
+        compare(Ending.label([session("a"), session("b")]), "2 sessions are working");
+        compare(Ending.label([session("a"), holder("Files", "", ["sleep"], true)]), "2 holders asked to finish first");
     }
 
     function test_the_hint_says_what_enter_does() {

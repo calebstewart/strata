@@ -1080,6 +1080,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     and .terminal.appId == "Alacritty"
     and .terminal.restoreCommands == ["nvim"]
     and .comms.classes == ["signal", "vesktop", "equibop", "legcord", "discord"]
+    and .agentsKeepAwake == {"enable": true, "maxHours": 4}
     and (.notifications | del(.sound)) == {"mute": ["Spotify"], "noToasts": ["Slack"], "silent": ["Steam"]}
     and .notifications.sound.enable and .notifications.sound.whileLocked
     and .notifications.sound.whileSharing

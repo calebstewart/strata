@@ -40,6 +40,9 @@ pub struct Config {
     pub agent_host: AgentHostConfig,
     pub design: DesignConfig,
     pub spend: SpendConfig,
+    /// `programs.strata.agents.keepAwake`: working agent sessions hold the
+    /// machine up (crate::awake::agents).
+    pub agents_keep_awake: AgentsKeepAwakeConfig,
     pub battery: BatteryConfig,
     pub night_light: NightLightConfig,
     /// `programs.strata.location`: where night light reckons the sun and
@@ -95,6 +98,7 @@ impl Default for Config {
             agent_host: AgentHostConfig::default(),
             design: DesignConfig::default(),
             spend: SpendConfig::default(),
+            agents_keep_awake: AgentsKeepAwakeConfig::default(),
             battery: BatteryConfig::default(),
             night_light: NightLightConfig::default(),
             location: None,
@@ -193,6 +197,27 @@ pub struct SpendConfig {
     /// A notification when the week's estimated spend passes this many US
     /// dollars, once a week. `None` (the default): none.
     pub weekly_alert_usd: Option<f64>,
+}
+
+/// Working agent sessions hold a logind `sleep` block (crate::awake::agents).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentsKeepAwakeConfig {
+    /// Off without the home-manager module, which turns it on with Claude
+    /// Code.
+    pub enable: bool,
+    /// How long one session may hold the machine up in a row, in hours;
+    /// `None`: no cap.
+    pub max_hours: Option<u32>,
+}
+
+impl Default for AgentsKeepAwakeConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            max_hours: Some(4),
+        }
+    }
 }
 
 /// Per-app notification rules (#248), from

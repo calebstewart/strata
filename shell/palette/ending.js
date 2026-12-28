@@ -24,14 +24,27 @@ function sleepHolders(awake) {
     return (awake?.holders ?? []).filter(h => h.held && (h.what ?? []).includes("sleep"));
 }
 
+// How many hold: "2 apps", "1 session" (agent sessions working, `source`
+// "agent"), or "3 holders" for both. (SystemTiles.qml's holderCount is the
+// same.)
+function count(holders) {
+    const n = holders.length;
+    const agents = holders.filter(h => h.source === "agent").length;
+    const noun = agents === n ? "session" : agents === 0 ? "app" : "holder";
+    return n + " " + noun + (n === 1 ? "" : "s");
+}
+
 // "Files asked to finish first: copying 3 files", or "2 apps asked to
 // finish first" (they are listed under the row).
+// Agent sessions say they are working instead: "fix-lid-switch is working",
+// "2 sessions are working".
 function label(askers) {
+    const agents = askers.length > 0 && askers.every(a => a.source === "agent");
     if (askers.length === 1) {
         const a = askers[0];
-        return a.app + " asked to finish first" + (a.reason ? ": " + a.reason : "");
+        return a.app + (agents ? " is working" : " asked to finish first") + (a.reason ? ": " + a.reason : "");
     }
-    return askers.length + " apps asked to finish first";
+    return count(askers) + (agents ? " are working" : " asked to finish first");
 }
 
 // The verb for "Enter again: <verb> anyway".
