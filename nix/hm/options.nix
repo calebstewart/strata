@@ -61,9 +61,13 @@ let
       what = "Reading strata's projects over D-Bus (Projects1, the `strata-projects` table, `projects`)";
       example."dev.zed.Zed" = true;
       effect = ''
-        `true` lets the app list the projects and the one in front, and hear
-        when they change, without asking (no card), and `false` denies it.
-        Held in memory, never written to the permission store.
+        `true` gives the app the Projects1 grant without asking (no card), and
+        `false` denies it. The grant covers what the card lists: reading the
+        projects and the one in front, and, as later versions add them,
+        bringing a project to the front on your click, placing the app's own
+        windows, adding its folders to the file chooser, and (for an app
+        outside a sandbox) opening a terminal in a project. Held in memory,
+        never written to the permission store.
       '';
     };
     camera = {

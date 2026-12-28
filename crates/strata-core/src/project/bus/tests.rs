@@ -16,6 +16,9 @@ struct FakeGrants {
     values: Mutex<HashMap<(String, String), Vec<String>>>,
     answers: Mutex<Vec<(String, String, bool, String)>>,
     broken: bool,
+    /// Revokes the app in the store during the first lookup, as the
+    /// palette's Tab could.
+    revoke_during_lookup: Mutex<Option<std::sync::Weak<Projects>>>,
 }
 
 impl Grants for FakeGrants {
@@ -27,6 +30,23 @@ impl Grants for FakeGrants {
         Box::pin(async move {
             if self.broken {
                 return Err(zbus::Error::Failure("down".into()));
+            }
+            let revoke = self.revoke_during_lookup.lock().unwrap().take();
+            if let Some(projects) = revoke.and_then(|w| w.upgrade()) {
+                let found = self
+                    .values
+                    .lock()
+                    .unwrap()
+                    .get(&(key.to_owned(), app.to_owned()))
+                    .cloned();
+                self.values
+                    .lock()
+                    .unwrap()
+                    .insert((key.to_owned(), app.to_owned()), vec!["no".to_owned()]);
+                let now = HashMap::from([(app.to_owned(), vec!["no".to_owned()])]);
+                projects.store_changed(GRANT_ID, Some(&now)).await;
+                // What this lookup read, before the revoke.
+                return Ok(found);
             }
             Ok(self
                 .values
@@ -477,6 +497,38 @@ async fn at_most_eight_apps_wait() {
         r.register(":1.98", "org.example.Ok").await,
         Ok(Approval::Approved)
     );
+}
+
+#[tokio::test]
+async fn cards_no_shell_showed_hold_no_room() {
+    let r = rig();
+    for i in 0..PENDING_APPS_MAX {
+        let app = format!("org.example.A{i}");
+        r.register(&format!(":1.{i}"), &app).await.unwrap();
+    }
+    // No shell: every card is answered 2, and the apps stay pending.
+    for _ in 0..PENDING_APPS_MAX {
+        let card = r.card().await;
+        r.answer(card["id"].as_u64().unwrap(), 2);
+        until(|| r.cards().iter().all(|c| c["id"] != card["id"])).await;
+    }
+    until(|| r.projects.lock().apps.values().all(|a| a.card.is_none())).await;
+    assert_eq!(
+        r.register(":1.99", "org.example.Late").await,
+        Ok(Approval::Pending)
+    );
+}
+
+#[tokio::test]
+async fn a_revoke_while_registering_is_not_lost() {
+    let r = rig();
+    r.store(APP, "yes");
+    *r.grants.revoke_during_lookup.lock().unwrap() = Some(Arc::downgrade(&r.projects));
+    assert_eq!(r.register(OWNER, APP).await, Ok(Approval::Denied));
+    assert!(matches!(
+        r.projects.list(OWNER),
+        Err(Refused::NotApproved(_))
+    ));
 }
 
 #[tokio::test]

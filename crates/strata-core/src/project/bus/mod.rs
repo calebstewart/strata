@@ -252,6 +252,9 @@ struct Inner {
     /// What the last signals said.
     sent_records: Vec<Record>,
     sent_active: String,
+    /// Bumped by every store change of [`GRANT_ID`], so a `Register` that
+    /// read the store while one came in reads it again.
+    store_changes: u64,
 }
 
 pub struct Projects {
@@ -388,30 +391,45 @@ impl Projects {
         name: &str,
         sandboxed: bool,
     ) -> Result<Approval, Refused> {
-        let known = {
-            let inner = self.lock();
-            Self::check_owner(&inner, owner, app)?;
-            inner.apps.get(app).map(|a| (a.approval, a.asks))
-        };
         let nix = self.nix.get(app).copied();
-        let (approval, asks) = match known {
-            // Asked again only when the store did not answer before.
-            Some((approval, true)) => (approval, true),
-            _ => match nix {
-                Some(true) => (Approval::Approved, false),
-                Some(false) => (Approval::Denied, false),
-                None => self.lookup(app).await,
-            },
+        let mut tries = 0;
+        let (approval, asks, mut inner) = loop {
+            let (known, changes) = {
+                let inner = self.lock();
+                Self::check_owner(&inner, owner, app)?;
+                (
+                    inner.apps.get(app).map(|a| (a.approval, a.asks)),
+                    inner.store_changes,
+                )
+            };
+            let (approval, asks) = match known {
+                // Asked again only when the store did not answer before.
+                Some((approval, true)) => (approval, true),
+                _ => match nix {
+                    Some(true) => (Approval::Approved, false),
+                    Some(false) => (Approval::Denied, false),
+                    None => self.lookup(app).await,
+                },
+            };
+            let inner = self.lock();
+            // The store changed meanwhile (a revoke, say), and what was
+            // read may be stale: read it again.
+            if nix.is_none() && inner.store_changes != changes && tries < 3 {
+                tries += 1;
+                drop(inner);
+                continue;
+            }
+            break (approval, asks, inner);
         };
-
-        let mut inner = self.lock();
         // Checked again: another connection may have come in meanwhile.
         Self::check_owner(&inner, owner, app)?;
         if approval == Approval::Pending && !inner.apps.contains_key(app) {
+            // Only cards that are up count: an app whose card no shell
+            // showed waits for its next `Register`, and holds no room.
             let waiting = inner
                 .apps
                 .values()
-                .filter(|a| a.approval == Approval::Pending)
+                .filter(|a| a.approval == Approval::Pending && a.card.is_some())
                 .count();
             if waiting >= PENDING_APPS_MAX {
                 return Err(Refused::TooMany(format!(
@@ -570,6 +588,7 @@ impl Projects {
         }
         let notes: Vec<_> = {
             let mut inner = self.lock();
+            inner.store_changes = inner.store_changes.wrapping_add(1);
             let known: Vec<String> = inner.apps.keys().cloned().collect();
             known
                 .into_iter()
