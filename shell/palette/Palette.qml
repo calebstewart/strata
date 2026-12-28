@@ -197,6 +197,10 @@
 // (`commands.query`), which sends it on to the app, spaced. The rows are the
 // app's answer in its order, never ranked; the bar's spinner turns until the
 // answer comes, Enter waits, and a footer says who reads what is typed.
+//
+// Tab on an item with actions (#529) lists them under its row, 'Enter:
+// default' first; Up/Down choose, Enter sends `commands.choose` with the
+// action, and Esc or Tab again closes the list.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -378,6 +382,10 @@ PanelWindow {
     // An app's view (#527): the session (commands.js) while one is up, else
     // null.
     property var appView: null
+    // The item actions listed under a row of an app's view (#529):
+    // commands.js's { view, item, row, index }, else null.
+    property var appActions: null
+    readonly property int appActionLines: appActions ? Commands.actionLines(results[appActions.row]?.entry ?? null).length : 0
     // The palette's own commands.* calls in flight: the part is reconciled
     // once they answer.
     property int appViewCalls: 0
@@ -2053,6 +2061,7 @@ PanelWindow {
         query = "";
         input.text = "";
         confirming = -1;
+        appActions = null;
         appViewShown = "";
         appViewWait.restart();
         refresh(true);
@@ -2086,6 +2095,7 @@ PanelWindow {
             results = [];
             current = 0;
             confirming = -1;
+            appActions = null;
             appViewShown = JSON.stringify(view);
             return;
         }
@@ -2095,9 +2105,11 @@ PanelWindow {
         appViewShown = JSON.stringify(view);
         const place = (rows, reset) => {
             results = rows;
+            // The list stays on the same item of the same view, else goes.
+            appActions = reset ? null : Commands.keepActions(appActions, view, rows);
             const at = !reset && selected && !selected.header ? rows.findIndex(r => !r.entry.header && r.entry.key === selected.key) : -1;
-            current = at >= 0 ? at : Commands.firstRow(rows);
-            confirming = at >= 0 && wasConfirming && rows[at].entry.confirm && !rows[at].entry.disabled ? at : -1;
+            current = appActions ? appActions.row : at >= 0 ? at : Commands.firstRow(rows);
+            confirming = !appActions && at >= 0 && wasConfirming && rows[at].entry.confirm && !rows[at].entry.disabled ? at : -1;
         };
         if (query.trim() === "" || view.filter === "app") {
             rankSeq++;
@@ -2149,6 +2161,7 @@ PanelWindow {
             input.text = "";
             status = "";
             confirming = -1;
+            appActions = null;
             refresh(true);
         } else if (JSON.stringify(Commands.top(appView, commandsPart)) !== appViewShown) {
             refresh(false);
@@ -2169,6 +2182,7 @@ PanelWindow {
         const entry = results[index]?.entry;
         if (!entry || entry.header)
             return;
+        appActions = null;
         const why = Commands.canChoose(appView, commandsPart, entry, appViewTyping > 0);
         if (why === "waiting" || why === "gone" || why === "pending")
             return;
@@ -2209,6 +2223,79 @@ PanelWindow {
         });
     }
 
+    // Tab on the selected item: list its actions under the row, or close the
+    // list.
+    function toggleAppActions() {
+        if (appActions) {
+            appActions = null;
+            return;
+        }
+        const entry = results[current]?.entry;
+        if (!entry || entry.header)
+            return;
+        const why = Commands.canListActions(appView, commandsPart, entry, appViewTyping > 0);
+        if (why === "disabled") {
+            fail("Not available now");
+            return;
+        }
+        if (why !== "")
+            return;
+        confirming = -1;
+        appActions = Commands.openActions(appView, commandsPart, entry, current);
+    }
+
+    // Up or Down in the list of actions.
+    function moveAppAction(delta) {
+        const entry = results[appActions.row]?.entry;
+        if (!entry) {
+            appActions = null;
+            return;
+        }
+        appActions = Commands.moveAction(appActions, entry, delta);
+    }
+
+    // Enter (or a click) on line `index` of the list of actions. "Enter:
+    // default" is the row's own Enter; an action ends the session in
+    // strata-core, with no view to wait for.
+    function chooseAppAction(index) {
+        if (!appActions)
+            return;
+        const list = Object.assign({}, appActions, { index: index });
+        const entry = results[list.row]?.entry;
+        if (!entry) {
+            appActions = null;
+            return;
+        }
+        const call = Commands.actionCall(list, entry);
+        if (!call) {
+            appActions = null;
+            activateAppItem(list.row);
+            return;
+        }
+        const why = Commands.canChoose(appView, commandsPart, entry, appViewTyping > 0);
+        if (why === "waiting" || why === "gone" || why === "pending")
+            return;
+        if (why === "disabled") {
+            fail("Not available now");
+            return;
+        }
+        appViewCalls++;
+        StrataState.call(call.method, call.params, err => {
+            appViewCalls--;
+            if (!open || !appView)
+                return;
+            if (err) {
+                appActions = null;
+                fail("Cannot choose " + entry.appItem.label + ": " + err.message);
+                Qt.callLater(syncAppView);
+                return;
+            }
+            // strata-core ended the session; an action never opens a view.
+            appView = Object.assign({}, appView, { ended: true });
+            close();
+        });
+    }
+
     // Esc (or Backspace on an empty line): back a view, then to the search.
     function appViewBack() {
         if (!appView || appViewCalls > 0)
@@ -2232,6 +2319,7 @@ PanelWindow {
         query = "";
         input.text = "";
         confirming = -1;
+        appActions = null;
         if (!appView.waiting)
             appViewWait.stop();
         refresh(true);
@@ -2243,6 +2331,7 @@ PanelWindow {
         query = "";
         input.text = "";
         confirming = -1;
+        appActions = null;
         refresh(true);
         // After the input is cleared: its change clears the status.
         status = note;
@@ -2253,6 +2342,7 @@ PanelWindow {
     function endAppViewState(dismiss) {
         const v = appView;
         appView = null;
+        appActions = null;
         appViewWait.stop();
         appViewShown = "";
         if (v && !v.ended && dismiss !== false)
@@ -3021,6 +3111,7 @@ PanelWindow {
             return;
         current = Send.step(results, current, delta);
         confirming = -1;
+        appActions = null;
         permsNote = null;
     }
 
@@ -4486,6 +4577,7 @@ PanelWindow {
                         root.activateWhenRanked = false;
                         if (root.appView)
                             root.appViewQuery(text);
+                        root.appActions = null;
                         root.refresh(true);
                     }
 
@@ -4578,6 +4670,16 @@ PanelWindow {
                         } else if ((root.sharing || root.choosing) && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                             // Shift+Enter is "bring here" elsewhere: here, Enter.
                             root.activate(root.current);
+                        } else if (root.appView && root.appActions && (event.key === Qt.Key_Escape || event.key === Qt.Key_Tab || (event.key === Qt.Key_Backspace && input.text === ""))) {
+                            root.appActions = null;
+                        } else if (root.appView && root.appActions && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                            root.chooseAppAction(root.appActions.index);
+                        } else if (root.appView && root.appActions && (event.key === Qt.Key_Down || (ctrl && (event.key === Qt.Key_N || event.key === Qt.Key_J)))) {
+                            root.moveAppAction(1);
+                        } else if (root.appView && root.appActions && (event.key === Qt.Key_Up || (ctrl && (event.key === Qt.Key_P || event.key === Qt.Key_K)))) {
+                            root.moveAppAction(-1);
+                        } else if (root.appView && event.key === Qt.Key_Tab) {
+                            root.toggleAppActions();
                         } else if (root.appView && event.key === Qt.Key_Backspace && input.text === "") {
                             root.appViewBack();
                         } else if (root.trayMenu && event.key === Qt.Key_Backspace && input.text === "" && root.trayMenu.path.length > 0) {
@@ -4686,7 +4788,7 @@ PanelWindow {
 
                 visible: !root.typing
                 width: parent.width
-                height: root.typing ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + root.endLines * root.endLineHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
+                height: root.typing ? 0 : Math.min(count, root.maxRows) * Theme.rowHeight + root.endLines * root.endLineHeight + root.appActionLines * root.endLineHeight + (count > 0 ? 2 * Theme.spaceXs : 0)
                 topMargin: Theme.spaceXs
                 bottomMargin: Theme.spaceXs
                 clip: true
@@ -4715,7 +4817,52 @@ PanelWindow {
                     readonly property bool asked: confirming && modelData.entry.key === root.endKey && root.endAskers.length > 0
 
                     width: list.width
-                    height: Theme.rowHeight + askers.length * root.endLineHeight
+                    // The item actions listed under the selected row (#529).
+                    readonly property var actionLines: root.appActions && index === root.appActions.row ? Commands.actionLines(modelData.entry) : []
+
+                    height: Theme.rowHeight + askers.length * root.endLineHeight + actionLines.length * root.endLineHeight
+
+                    Column {
+                        y: Theme.rowHeight
+                        x: Theme.spaceL + Theme.spaceXs + Theme.spaceXl + Theme.spaceM
+                        width: parent.width - x - Theme.spaceL
+
+                        Repeater {
+                            model: row.actionLines
+
+                            Item {
+                                id: line
+
+                                required property var modelData
+                                required property int index
+
+                                readonly property bool on: !!root.appActions && line.index === root.appActions.index
+
+                                width: parent.width
+                                height: root.endLineHeight
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: Theme.radiusRow
+                                    color: line.on ? Theme.surfaceHigh : "transparent"
+                                }
+                                Text {
+                                    x: Theme.spaceS
+                                    width: parent.width - 2 * Theme.spaceS
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    text: line.modelData.label
+                                    color: line.on ? Theme.foreground : Theme.text2
+                                    font: Theme.hint
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: root.chooseAppAction(line.index)
+                                }
+                            }
+                        }
+                    }
 
                     Column {
                         y: Theme.rowHeight
@@ -4903,6 +5050,8 @@ PanelWindow {
                             onPositionChanged: mouse => {
                                 if (!root.pointer.moved(this, mouse.x, mouse.y))
                                     return;
+                                if (row.index !== root.current)
+                                    root.appActions = null;
                                 root.current = row.index;
                                 root.confirming = -1;
                             }

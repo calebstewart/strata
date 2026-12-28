@@ -411,6 +411,109 @@ TestCase {
         compare(Commands.typedTo(sessionOf(gone), vpart([gone])), "What you type goes to Ay");
     }
 
+    // --- item actions (#529) ---
+
+    function acts() {
+        return [{ id: "delete", label: "Delete" }, { id: "copy", label: "Copy path" }];
+    }
+
+    // The entries of a view whose item "a" has two actions, "b" has none.
+    function actionEntries(extra, viewExtra) {
+        return Commands.viewEntries(mkview("v1", [item("a", "A", Object.assign({ actions: acts() }, extra ?? {})), item("b", "B", { actions: [] })], viewExtra), null);
+    }
+
+    function test_action_lines() {
+        const es = actionEntries();
+        compare(Commands.actionLines(es[0]), [{ id: "", label: "Enter: default" }, { id: "delete", label: "Delete" }, { id: "copy", label: "Copy path" }]);
+        compare(Commands.actionLines(es[1]), []);
+        compare(Commands.actionLines(null), []);
+        compare(Commands.actionLines({ header: true }), []);
+        compare(Commands.actionLines({ appItem: { actions: "x" } }), []);
+        compare(Commands.actionLines({ appItem: {} }), []);
+    }
+
+    function test_action_lines_plain_text() {
+        const e = Commands.viewEntries(mkview("v1", [item("a", "A", { actions: [{ id: "x", label: "<b>x</b> & y" }] })]), null)[0];
+        compare(Commands.actionLines(e)[1].label, "<b>x</b> & y");
+    }
+
+    function test_can_list_actions() {
+        const v = mkview("v1", [item("a", "A", { actions: acts() }), item("b", "B"), item("c", "C", { actions: acts(), enabled: false })]);
+        const es = Commands.viewEntries(v, null);
+        const st = sessionOf(v);
+        const p = vpart([v]);
+        compare(Commands.canListActions(st, p, es[0], false), "");
+        compare(Commands.canListActions(st, p, es[1], false), "none");
+        compare(Commands.canListActions(st, p, es[2], false), "disabled");
+        compare(Commands.canListActions(Commands.picked(st, item("x", "X"), ["v1"]), p, es[0], false), "waiting");
+        const gone = mkview("v1", v.items, { gone: true });
+        compare(Commands.canListActions(sessionOf(gone), vpart([gone]), Commands.viewEntries(gone, null)[0], false), "gone");
+        const pend = mkview("v1", v.items, { filter: "app", pending: true, late: false });
+        compare(Commands.canListActions(sessionOf(pend), vpart([pend]), es[0], false), "pending");
+        const idle = mkview("v1", v.items, { filter: "app", pending: false, late: false });
+        compare(Commands.canListActions(sessionOf(idle), vpart([idle]), es[0], true), "pending");
+        compare(Commands.canListActions(sessionOf(idle), vpart([idle]), es[0], false), "");
+    }
+
+    function test_open_and_move_actions() {
+        const es = actionEntries();
+        const v = mkview("v1", []);
+        const l = Commands.openActions(sessionOf(v), vpart([v]), es[0], 2);
+        compare(l, { view: "v1", item: "a", row: 2, index: 0 });
+        compare(Commands.moveAction(l, es[0], 1).index, 1);
+        compare(Commands.moveAction(l, es[0], 5).index, 2);
+        compare(Commands.moveAction(Commands.moveAction(l, es[0], 2), es[0], -9).index, 0);
+        compare(l.index, 0);
+    }
+
+    function test_action_call() {
+        const es = actionEntries();
+        const l = { view: "v1", item: "a", row: 0, index: 0 };
+        compare(Commands.actionCall(l, es[0]), null);
+        compare(Commands.actionCall(Object.assign({}, l, { index: 2 }), es[0]), { method: "commands.choose", params: { view: "v1", item: "a", action: "copy" } });
+        compare(Commands.actionCall(Object.assign({}, l, { index: 3 }), es[0]), null);
+        compare(Commands.actionCall(Object.assign({}, l, { index: 1 }), es[1]), null);
+    }
+
+    function test_keep_actions() {
+        const mk = (n, order) => {
+            const a = item("a", "A", { actions: acts().slice(0, n) });
+            return order === "swap" ? [item("b", "B"), a] : [a, item("b", "B")];
+        };
+        const rowsOf = items => Commands.viewRows(Commands.viewEntries(mkview("v1", items), null), null, "", "strata");
+        const l = { view: "v1", item: "a", row: 0, index: 2 };
+        const v1 = mkview("v1", []);
+        // reordered: kept, the row follows the item
+        compare(Commands.keepActions(l, v1, rowsOf(mk(2, "swap"))), { view: "v1", item: "a", row: 1, index: 2 });
+        // actions cut from 2 to 1: three lines become two, the index is clamped
+        compare(Commands.keepActions(l, v1, rowsOf(mk(1))).index, 1);
+        // emptied, gone, another view on top
+        compare(Commands.keepActions(l, v1, rowsOf(mk(0))), null);
+        compare(Commands.keepActions(l, v1, rowsOf([item("b", "B")])), null);
+        compare(Commands.keepActions(l, mkview("v2", []), rowsOf(mk(2))), null);
+        compare(Commands.keepActions(l, null, rowsOf(mk(2))), null);
+        compare(Commands.keepActions(null, v1, rowsOf(mk(2))), null);
+        // headers are skipped when matching: the section's header has key "section:..."
+        const sec = [item("a", "A", { actions: acts(), section: "S" }), item("b", "B", { section: "S" })];
+        compare(Commands.keepActions(l, v1, rowsOf(sec)).row, 1);
+        const hdr = [item("a", "A", { section: "S" })];
+        const hrows = rowsOf(hdr);
+        hrows[0].entry.key = "a";
+        compare(Commands.keepActions(l, v1, hrows), null);
+    }
+
+    function test_view_entries_selected_hint() {
+        const hint = (extra, viewExtra) => Commands.viewEntries(mkview("v1", [item("a", "A", extra)], viewExtra), null)[0].selectedHint;
+        compare(hint({ actions: acts(), meta: "3 days" }), "3 days  -  Tab actions");
+        compare(hint({ actions: acts() }), "Tab actions");
+        compare(hint({ actions: [] }), "");
+        compare(hint({}), "");
+        compare(hint({ actions: acts(), enabled: false }), "");
+        compare(hint({ actions: acts() }, { gone: true }), "");
+        const es = actionEntries({ keywords: "kw" });
+        compare(Commands.rankItems(es)[0], { kind: "item", key: "a", label: "A", extra: "kw" });
+    }
+
     function test_pure() {
         const vs = [mkview("v1", []), mkview("v2", [])];
         const p = vpart(vs);
@@ -435,6 +538,16 @@ TestCase {
         const ebefore = JSON.stringify(es);
         Commands.viewRows(es, null, "x", "app");
         compare(JSON.stringify(es), ebefore);
+        const ae = actionEntries()[0];
+        const al = { view: "v1", item: "a", row: 0, index: 1 };
+        const albefore = JSON.stringify([ae, al]);
+        Commands.actionLines(ae);
+        Commands.canListActions(ast, ap, ae, false);
+        Commands.openActions(ast, ap, ae, 0);
+        Commands.moveAction(al, ae, 1);
+        Commands.keepActions(al, av, Commands.viewRows([ae], null, "", "strata"));
+        Commands.actionCall(al, ae);
+        compare(JSON.stringify([ae, al]), albefore);
         compare(JSON.stringify([ast, ap]), abefore);
         compare(JSON.stringify([st, p]), before);
     }

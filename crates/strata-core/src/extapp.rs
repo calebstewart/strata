@@ -240,8 +240,9 @@ pub fn proc_caller_of(sandbox: Arc<dyn crate::portal::background::Sandbox>) -> C
     })
 }
 
-/// A variant from the app, as [`Val`]. Arrays of dictionaries are menu
-/// rows; nested deeper than that is [`Val::Other`].
+/// A variant from the app, as [`Val`]. Arrays of dictionaries are rows (a
+/// view's items, a tile's menu rows) and, one level down, rows inside a row
+/// (an item's actions); nested deeper than that is [`Val::Other`].
 pub fn val(v: &Value<'_>, depth: u8) -> Val {
     match v {
         Value::Value(inner) => val(inner, depth),
@@ -257,7 +258,7 @@ pub fn val(v: &Value<'_>, depth: u8) -> Val {
         Value::I64(n) => Val::Num(*n as f64),
         #[allow(clippy::cast_precision_loss)]
         Value::U64(n) => Val::Num(*n as f64),
-        Value::Array(a) if depth == 0 => {
+        Value::Array(a) if depth < 2 => {
             let mut rows = Vec::new();
             for e in a.iter() {
                 match dict(e, depth + 1) {

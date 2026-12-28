@@ -1525,16 +1525,20 @@ async fn revoking_the_app_expires_its_views() {
 async fn the_view_part() {
     let r = rig();
     let v = r
-        .open_root_with(vec![dict(&[
-            ("id", s("gen-42")),
-            ("label", s("Generation 42")),
-            ("meta", s("3 days ago")),
-            ("tag", s("boot")),
-            ("section", s("This week")),
-            ("glyph-path", s("M0 0L1 1")),
-            ("current", Val::Bool(true)),
-            ("confirm", Val::Bool(true)),
-        ])])
+        .open_root_with(vec![
+            dict(&[
+                ("id", s("gen-42")),
+                ("label", s("Generation 42")),
+                ("meta", s("3 days ago")),
+                ("tag", s("boot")),
+                ("section", s("This week")),
+                ("glyph-path", s("M0 0L1 1")),
+                ("current", Val::Bool(true)),
+                ("confirm", Val::Bool(true)),
+                ("actions", Val::Dicts(vec![act("delete", "Delete")])),
+            ]),
+            it("plain", "Plain"),
+        ])
         .await;
     r.commands
         .update_view(
@@ -1574,8 +1578,195 @@ async fn the_view_part() {
                 "enabled": true,
                 "opens": false,
                 "confirm": true,
+                "actions": [{"id": "delete", "label": "Delete"}],
+            }, {
+                "id": "plain",
+                "label": "Plain",
+                "meta": "",
+                "tag": "",
+                "keywords": "",
+                "section": "",
+                "glyph": "",
+                "glyphPath": "",
+                "icon": "",
+                "current": false,
+                "enabled": true,
+                "opens": false,
+                "confirm": false,
+                "actions": [],
             }],
         })
+    );
+}
+
+// Item actions (#529).
+
+fn act(id: &str, label: &str) -> BTreeMap<String, Val> {
+    dict(&[("id", s(id)), ("label", s(label))])
+}
+
+fn with_actions(id: &str, acts: Vec<BTreeMap<String, Val>>) -> BTreeMap<String, Val> {
+    dict(&[
+        ("id", s(id)),
+        ("label", s(id)),
+        ("actions", Val::Dicts(acts)),
+    ])
+}
+
+#[test]
+fn item_actions_are_parsed_and_cut() {
+    let i = item(&with_actions(
+        "a",
+        vec![
+            act("delete", "Delete"),
+            dict(&[
+                ("id", s("copy-path")),
+                ("label", s(&"L".repeat(40))),
+                ("opens", Val::Bool(true)),
+                ("confirm", Val::Bool(true)),
+                ("surprise", s("x")),
+            ]),
+            act("x", "a\u{7}b\nc"),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(i.actions.len(), 3);
+    assert_eq!(
+        i.actions[0],
+        ItemAction {
+            id: "delete".into(),
+            label: "Delete".into()
+        }
+    );
+    assert_eq!(i.actions[1].id, "copy-path");
+    assert_eq!(i.actions[1].label.chars().count(), ACTION_LABEL_MAX);
+    assert!(i.actions[1].label.ends_with('…'));
+    assert_eq!(i.actions[2].label, "ab c");
+    assert!(item(&it("b", "B")).unwrap().actions.is_empty());
+    // Ids at the limit, and with a dash at either end.
+    for id in ["a".repeat(32), "-a".to_owned(), "a-".to_owned()] {
+        let i = item(&with_actions("a", vec![act(&id, "A")])).unwrap();
+        assert_eq!(i.actions[0].id, id);
+    }
+}
+
+#[tokio::test]
+async fn bad_item_actions_are_refused() {
+    let r = rig();
+    r.allow(APP);
+    r.set(":1.1", APP, &[opener("view", "Open view")])
+        .await
+        .unwrap();
+    let token = r.pick(&format!("{APP}/view")).await;
+    let before = r.part().await;
+
+    let one = |acts: Vec<BTreeMap<String, Val>>| {
+        dict(&[("items", Val::Dicts(vec![with_actions("a", acts)]))])
+    };
+    let raw = |actions: Val| {
+        dict(&[(
+            "items",
+            Val::Dicts(vec![dict(&[
+                ("id", s("a")),
+                ("label", s("A")),
+                ("actions", actions),
+            ])]),
+        )])
+    };
+    let mut cases = vec![
+        raw(s("delete")),
+        raw(Val::Bool(true)),
+        one(vec![
+            act("a", "A"),
+            act("b", "B"),
+            act("c", "C"),
+            act("d", "D"),
+        ]),
+        one(vec![dict(&[("label", s("L"))])]),
+        // `-` alone is Enter on `strata command`'s `chosen` line.
+        one(vec![act("-", "Dash")]),
+        one(vec![act("x", "A"), act("x", "B")]),
+        one(vec![dict(&[("id", s("x"))])]),
+        one(vec![act("x", "\u{7}")]),
+        one(vec![dict(&[("id", s("x")), ("label", Val::Bool(true))])]),
+        one(vec![dict(&[("id", Val::Bool(true)), ("label", s("L"))])]),
+    ];
+    for id in ["Delete", "a b", "a/b", "", &"a".repeat(33)] {
+        cases.push(one(vec![act(id, "L")]));
+    }
+    for case in cases {
+        let got = r.commands.open_view(":1.1", &token, &case).await;
+        assert!(
+            matches!(got, Err(Refused::InvalidView(_))),
+            "{case:?} gave {got:?}"
+        );
+    }
+    assert_eq!(r.part().await, before, "a refused view changed the part");
+    // The token was not spent by any of them.
+    assert!(r
+        .commands
+        .open_view(":1.1", &token, &view(vec![it("a", "A")]))
+        .await
+        .is_ok());
+
+    // An update with a bad action applies nothing of it.
+    let v = r.views().await.remove(0);
+    let mut bad = one(vec![act("-", "Dash")]);
+    bad.insert("title".into(), s("New"));
+    assert!(matches!(
+        r.commands.update_view(":1.1", &v, &bad),
+        Err(Refused::InvalidView(_))
+    ));
+    assert_eq!(r.part().await["views"][0]["title"], "Title");
+}
+
+#[tokio::test]
+async fn choose_sends_the_item_action() {
+    let r = rig();
+    let mut opener = opener_item("more", "More");
+    opener.insert("actions".into(), Val::Dicts(vec![act("delete", "Delete")]));
+    let mut off = with_actions("off", vec![act("delete", "Delete")]);
+    off.insert("enabled".into(), Val::Bool(false));
+    let v = r
+        .open_root_with(vec![
+            with_actions(
+                "run",
+                vec![act("delete", "Delete"), act("copy-path", "Copy path")],
+            ),
+            opener,
+            off,
+        ])
+        .await;
+    let code = |e: Result<bool, strata_ipc::RpcError>| e.unwrap_err().code;
+
+    for (item, action) in [("run", "nope"), ("run", "-"), ("off", "delete")] {
+        assert_eq!(
+            code(r.commands.choose(&v, item, action).await),
+            codes::INVALID_PARAMS,
+            "{item} {action}"
+        );
+    }
+    assert!(r.signals.take().is_empty());
+    assert_eq!(r.views().await.len(), 1);
+
+    // An item that opens: its action still ends the session, with no token.
+    assert_eq!(r.commands.choose(&v, "more", "delete").await, Ok(false));
+    assert_eq!(r.signals.take(), [format!(":1.1 chosen {v} more delete ")]);
+    assert_eq!(r.views().await.len(), 0);
+    assert_eq!(r.part().await["waiting"], Value::Null);
+
+    // The action is what is sent, not "".
+    let r = rig();
+    let v = r
+        .open_root_with(vec![with_actions(
+            "run",
+            vec![act("delete", "Delete"), act("copy-path", "Copy path")],
+        )])
+        .await;
+    assert_eq!(r.commands.choose(&v, "run", "copy-path").await, Ok(false));
+    assert_eq!(
+        r.signals.take(),
+        [format!(":1.1 chosen {v} run copy-path ")]
     );
 }
 
@@ -2350,6 +2541,83 @@ mod bus {
         let m = next_signal(&mut signals, "Dismissed").await;
         let got: (String, String) = m.body().deserialize().unwrap();
         assert_eq!(got, (second, "closed".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn item_actions_end_to_end() {
+        let Some((_dir, _bus, address)) = private_bus().await else {
+            eprintln!("no dbus-daemon, skipping");
+            return;
+        };
+        let hub = Arc::new(StateHub::new());
+        let dialogs = Dialogs::new(hub.clone(), Arc::new(NoPlace));
+        let commands = Commands::new(hub.clone(), dialogs, [("org.example.App".to_owned(), true)]);
+        tokio::spawn(commands.clone().run());
+        let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let _server = start(
+            builder,
+            commands.clone(),
+            Arc::new(|_| Caller::default()),
+            Arc::new(|id: &str| id.to_owned()),
+        )
+        .await
+        .expect("the name is free");
+
+        let app = connect(&address).await;
+        app.request_name("org.example.App").await.unwrap();
+        let mut signals = zbus::MessageStream::from(&app);
+
+        let mut opener = command("view", "Open view");
+        opener.insert("opens", Value::from(true));
+        set_commands(&app, "org.example.App", vec![opener])
+            .await
+            .unwrap();
+        part_until(&hub, |p| p["commands"][0]["key"] == "org.example.App/view").await;
+
+        let action = |id: &str, label: &str| {
+            HashMap::from([
+                ("id", Value::from(id.to_owned())),
+                ("label", Value::from(label.to_owned())),
+            ])
+        };
+        let view_with = |id: &str| {
+            let mut a = row("a", false);
+            a.insert("actions", Value::from(vec![action(id, "Delete")]));
+            HashMap::from([("items", Value::from(vec![a]))])
+        };
+
+        assert_eq!(commands.invoke("org.example.App/view").await, Ok(true));
+        let m = next_signal(&mut signals, "Invoked").await;
+        let (_, token): (String, String) = m.body().deserialize().unwrap();
+        let reply = call(&app, "OpenView", &(token.as_str(), view_with("delete")))
+            .await
+            .unwrap();
+        let view_id: String = reply.body().deserialize().unwrap();
+        // An item's actions are rows inside a row: they must get through.
+        part_until(&hub, |p| {
+            p["views"][0]["items"][0]["actions"][0]["id"] == "delete"
+        })
+        .await;
+
+        assert_eq!(commands.choose(&view_id, "a", "delete").await, Ok(false));
+        let m = next_signal(&mut signals, "Chosen").await;
+        let got: (String, String, String, String) = m.body().deserialize().unwrap();
+        assert_eq!(
+            got,
+            (view_id, "a".to_owned(), "delete".to_owned(), String::new())
+        );
+
+        // `-` alone is refused.
+        assert_eq!(commands.invoke("org.example.App/view").await, Ok(true));
+        let m = next_signal(&mut signals, "Invoked").await;
+        let (_, token): (String, String) = m.body().deserialize().unwrap();
+        let err = call(&app, "OpenView", &(token.as_str(), view_with("-")))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error_name(err),
+            "art.calebstew.Strata.Commands1.Error.InvalidView"
+        );
     }
 
     #[tokio::test]
