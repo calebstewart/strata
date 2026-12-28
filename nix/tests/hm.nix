@@ -909,6 +909,9 @@ let
         ''["active_border"] = "rgba(89b4faff)"''
         ''["allow_session_lock_restore"] = true''
         ''["focus_on_activate"] = true''
+        # The palette's background where nothing else draws (after the boot
+        # splash, before the lock screen maps).
+        ''["background_color"] = "rgb(1e1e2e)"''
         ''hl.bind("ALT + T", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+T>>test")) local d = (hl.dsp.exec_cmd("true")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
         ''hl.bind("ALT + C", (function() hl.dispatch(hl.dsp.event("strata-key>>ALT+C>>comms")) local d = (hl.dsp.workspace.toggle_special("comms")) if type(d) == "function" then return d() end return hl.dispatch(d) end), ({ description = "strata:''
         ''hl.dispatch(hl.dsp.exec_cmd("/nix/store/''
@@ -961,6 +964,7 @@ let
         "col.active_border=rgba(89b4faff)"
         "allow_session_lock_restore=true"
         "focus_on_activate=true"
+        "background_color=rgb(1e1e2e)"
         "bind=ALT, T, exec, true"
         "bind=ALT, C, togglespecialworkspace, comms"
         "bind=ALT, R, exec, /nix/store/"

@@ -48,6 +48,8 @@ services.greetd = {
 };
 ```
 
+For a splash in strata's colours from power-on to the lock screen, and the disk's passphrase asked for on it, add the [boot splash](configuration.md#boot-splash).
+
 Without `startLocked`, that autologin lands on the desktop with no password asked. Behind a display manager leave it off, or you type the password twice.
 
 If Hyprland crashes, `start-hyprland` restarts it in safe mode, with Hyprland's recovery config and not yours. If it was locked, it comes back locked: with `startLocked` strata's lock screen takes that lock over again, and without it nothing can, so unlock from a TTY (`loginctl unlock-session`) or restart the session. This is Hyprland's behaviour for every session started through `start-hyprland`.

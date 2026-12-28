@@ -927,4 +927,179 @@ rec {
     + lib.optionalString (iconTheme != null) ''
       icon_theme = ${iconTheme}
     '';
+
+  # strata's boot splash: a Plymouth script theme, for the NixOS
+  # module's programs.strata.plymouth. Returns the files nix/plymouth.nix
+  # builds the theme from: `images`, SVGs it renders to PNG (named
+  # <image>.svg, or <image>-<scale>.svg at each of `scales`), `constants`,
+  # the script's header (nix/plymouth/strata.script follows it), and
+  # `plymouth`, the theme file, with @themeDir@ for its directory.
+  #
+  # Everything is drawn as images, the hint lines too, so the initrd needs no
+  # font. The background is the lock screen's (shell/lock/Background.qml):
+  # its radial gradient, rendered once at 1920x1080 and scaled to the screen
+  # by the script, which keeps the gradient's proportions as the QML does.
+  # The passphrase field is the lock screen's field (LockSurface.qml), with
+  # its tokens; the line is the status line's track, with the busy tile's
+  # band (shell/overlay/Tile.qml) sweeping along it.
+  mkPlymouth =
+    {
+      palette,
+      # Nothing moves: the line is still and the cursor does not blink.
+      reducedMotion ? false,
+      # 1, 2 or 3; null lets the script pick one from the screen's height.
+      scale ? null,
+    }:
+    let
+      c = roles palette;
+      t = tokens;
+      n = toString;
+      hash = hex: "#${hex}";
+      scales = [
+        1
+        2
+        3
+      ];
+      # Plymouth refreshes at 50 Hz: a duration in frames.
+      frames = ms: ms / 20;
+      channel = hex: i: n (lib.fromHexString (builtins.substring (2 * i) 2 hex) / 255.0);
+
+      svg = w: h: body: ''
+        <svg xmlns="http://www.w3.org/2000/svg" width="${n w}" height="${n h}" viewBox="0 0 ${n w} ${n h}">
+        ${body}
+        </svg>
+      '';
+
+      # The lock screen's gradient: an ellipse with radii of 1.2 widths and
+      # 0.9 heights at 30%/20%, from the accent blended 14% into the
+      # background, through the background at 0.55, to a crust 42% of the
+      # way to black.
+      bgW = 1920;
+      bgH = 1080;
+      cx = bgW * 3 / 10;
+      cy = bgH / 5;
+      background = svg bgW bgH ''
+        <defs>
+          <radialGradient id="g" gradientUnits="userSpaceOnUse" cx="${n cx}" cy="${n cy}" r="${n (bgW * 6 / 5)}"
+            gradientTransform="translate(0 ${n cy}) scale(1 ${n (bgH * 9.0 / (bgW * 12.0))}) translate(0 -${n cy})">
+            <stop offset="0" stop-color="${hash (mix 7 50 c.accent c.background)}"/>
+            <stop offset="0.55" stop-color="${hash c.background}"/>
+            <stop offset="1" stop-color="${hash (mix 21 50 "000000" c.background)}"/>
+          </radialGradient>
+        </defs>
+        <rect width="${n bgW}" height="${n bgH}" fill="url(#g)"/>
+      '';
+
+      # The field: control height, card radius, surfaceHigh at the glass
+      # opacity, and a hairline (1px at every scale, as in the QML) of the
+      # glass border, the accent while unlocking, or the error colour.
+      fieldWidth = t.size.toast;
+      field =
+        stroke: strokeOpacity: s:
+        let
+          w = fieldWidth * s;
+          h = t.size.control * s;
+        in
+        svg w h ''
+          <rect x="0.5" y="0.5" width="${n (w - 1)}" height="${n (h - 1)}" rx="${n (t.radius.card * s - 0.5)}"
+            fill="${hash c.surfaceHigh}" fill-opacity="${n t.glass.opacity}"
+            stroke="${hash stroke}" stroke-opacity="${n strokeOpacity}" stroke-width="1"/>
+        '';
+
+      dot =
+        s:
+        let
+          d = t.size.dot * s;
+        in
+        svg d d
+          ''<circle cx="${n (d / 2.0)}" cy="${n (d / 2.0)}" r="${n (d / 2.0)}" fill="${hash c.foreground}"/>'';
+
+      # One line in the hint type, lower case as on the lock screen, as wide
+      # as the field and left-aligned under it.
+      hintHeight = 16;
+      hint =
+        colour: text: s:
+        let
+          spec = t.type.hint;
+        in
+        svg (fieldWidth * s) (hintHeight * s) ''
+          <text x="0" y="${n (12 * s)}" font-family="${defaultFonts.${spec.font}}" font-size="${n (spec.size * s)}"
+            font-weight="${n spec.weight}" fill="${hash colour}">${text}</text>
+        '';
+
+      # The busy band's profile (Tile.qml's alphaAt), at full strength.
+      band = svg 256 1 ''
+        <defs>
+          <linearGradient id="b">
+            <stop offset="0" stop-color="${hash c.accent}" stop-opacity="0"/>
+            <stop offset="0.25" stop-color="${hash c.accent}" stop-opacity="0.45"/>
+            <stop offset="0.5" stop-color="${hash c.accent}" stop-opacity="1"/>
+            <stop offset="0.75" stop-color="${hash c.accent}" stop-opacity="0.45"/>
+            <stop offset="1" stop-color="${hash c.accent}" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <rect width="256" height="1" fill="url(#b)"/>
+      '';
+
+      scaled =
+        name: f:
+        lib.listToAttrs (
+          map (s: {
+            name = "${name}-${n s}.svg";
+            value = f s;
+          }) scales
+        );
+    in
+    {
+      inherit scales;
+
+      images = {
+        "background.svg" = background;
+        "accent.svg" = svg 1 1 ''<rect width="1" height="1" fill="${hash c.accent}"/>'';
+        "band.svg" = band;
+      }
+      // scaled "field-normal" (field c.subtle t.glass.borderOpacity)
+      // scaled "field-checking" (field c.accent 1)
+      // scaled "field-error" (field c.error 1)
+      // scaled "dot" dot
+      // scaled "hint-prompt" (hint c.text3 "type the disk passphrase")
+      // scaled "hint-checking" (hint c.text3 "unlocking…")
+      // scaled "hint-error" (hint c.error "wrong passphrase · try again");
+
+      constants = ''
+        # Generated by strata's nix/theme.nix (mkPlymouth).
+        strata.scale = ${n (if scale == null then 0 else scale)};
+        strata.still = ${if reducedMotion then "1" else "0"};
+        strata.background.red = ${channel c.background 0};
+        strata.background.green = ${channel c.background 1};
+        strata.background.blue = ${channel c.background 2};
+        strata.frames.sweep = ${n (frames t.motion.sweep)};
+        strata.frames.rest = ${n (frames t.motion.sweepRest)};
+        strata.frames.fast = ${n (frames t.motion.fast)};
+        # The lock's cursor blink (cursorFlashTime / 2), and how long
+        # "unlocking…" waits for another prompt before it fades out.
+        strata.frames.blink = 25;
+        strata.frames.settle = 150;
+        strata.size.track = ${n t.size.track};
+        strata.size.dot = ${n t.size.dot};
+        strata.size.gap = ${n t.space.s};
+        strata.size.padding = ${n t.space.l};
+        strata.size.cursorWidth = 2;
+        strata.size.cursorHeight = ${n t.space.l};
+        strata.band.span = 0.45;
+        strata.line.track = 0.14;
+        strata.line.still = 0.38;
+      '';
+
+      plymouth = ''
+        [Plymouth Theme]
+        Name=strata
+        Description=strata's boot splash
+        ModuleName=script
+
+        [script]
+        ImageDir=@themeDir@
+        ScriptFile=@themeDir@/strata.script
+      '';
+    };
 }

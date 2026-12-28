@@ -1,6 +1,6 @@
 # Configuration
 
-Every option lives under `programs.strata` in home-manager, but for the [session entry](#session) and the [charge limit](#power), which are set system-wide. The defaults below come from the module (`nix/hm/`), and its option descriptions have the details.
+Every option lives under `programs.strata` in home-manager, but for the [session entry](#session), the [boot splash](#boot-splash) and the [charge limit](#power), which are set system-wide. The defaults below come from the module (`nix/hm/`), and its option descriptions have the details.
 
 ```nix
 programs.strata = {
@@ -442,6 +442,34 @@ programs.strata.session.enable = true;
 |---|---|---|
 | `session.enable` | `false` | Add a `strata` session to the display manager's list, and turn `programs.hyprland.enable` on. The session runs the user's `~/.config/strata/session`; a user without one cannot log in to it |
 | `session.command` | (read-only) | What the `strata` session runs, for a greetd `initial_session` |
+
+## Boot splash
+
+A boot splash in strata's colours, from the NixOS module: the lock screen's background, a 3px accent line along the top with a band sweeping along it while the machine boots, and, for an encrypted disk, the lock screen's password field, one dot per character. A wrong passphrase turns the field's border and its hint red. The splash is a Plymouth theme. It runs in the initrd, so it is up from the first frame Plymouth can draw.
+
+```nix
+# configuration.nix
+imports = [ strata.nixosModules.default ];
+programs.strata.plymouth = {
+  enable = true;
+  # The system does not see your home's palette. With home-manager as a
+  # NixOS module, pass yours:
+  colors = config.home-manager.users.you.programs.strata.colors;
+};
+```
+
+| Option (NixOS) | Default | |
+|---|---|---|
+| `plymouth.enable` | `false` | The splash: `boot.plymouth` with strata's theme. Off, the module sets nothing for it |
+| `plymouth.colors` | Catppuccin Mocha | The base16 palette, as home-manager's `colors` |
+| `plymouth.reducedMotion` | `false` | A still line and a steady cursor, as home-manager's `ui.reducedMotion` |
+| `plymouth.scale` | `null` | `1`, `2` or `3`. `null` picks one from the screen's height: 2 from 1600 pixels, 3 from 2400 |
+| `plymouth.quiet` | `true` | Keeps kernel, udev and systemd messages off the screen (`quiet` and log levels). Esc on the splash shows them |
+| `plymouth.hideConsole` | `false` | `fbcon=vc:2-63`: no text console on tty1, so none flashes between the splash and the session. An emergency shell on tty1 can then not be seen: boot the previous generation, or use `Ctrl+Alt+F2` |
+
+**With greetd** (as in [autologin, started locked](usage.md#logging-in)), the splash is handed straight to the session, as GDM does it. greetd deactivates Plymouth instead of waiting for it to exit, and `strata-plymouth-handoff.service` quits it once Hyprland has the display, so the splash's last frame stays up until Hyprland's first frame. Hyprland's background is the palette's (`misc:background_color`) for the moment before the lock screen shows. There is still one black frame from Hyprland's first modeset, and a text console can flash on tty1 unless `hideConsole` is on. greetd also waits for every encrypted disk in `/etc/crypttab`, so no passphrase is asked for behind it. A text greeter never takes the display: the splash then stays 10 s before the console comes back, and with `hideConsole` the greeter can't be seen at all. Other display managers keep nixpkgs' own ordering.
+
+**Limits.** The splash is laid out for the first monitor; another shows it at the same place. With several encrypted disks and no shared passphrase, a second prompt is shown as a wrong passphrase.
 
 ## Notifications
 

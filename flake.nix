@@ -103,6 +103,17 @@
         // {
           default = packages.strata;
           docs-site = docsSite pkgs;
+          # The boot splash, booted, with a screenshot of each stage
+          # (nix/tests/plymouth-frames.nix). Not a check: it boots a VM and
+          # takes minutes; the frames are for the eye. -hidpi at 2560x1600.
+          plymouth-frames = import ./nix/tests/plymouth-frames.nix {
+            inherit pkgs nixosModule;
+          };
+          plymouth-frames-hidpi = import ./nix/tests/plymouth-frames.nix {
+            inherit pkgs nixosModule;
+            width = 2560;
+            height = 1600;
+          };
         }
       );
 
@@ -171,6 +182,10 @@
           # Media ducking (#536): the role sinks notifications.sound.duckMedia
           # writes, in a PipeWire and WirePlumber of the build's own.
           media-ducking = import ./nix/tests/media-ducking.nix { inherit pkgs; };
+
+          # strata's Plymouth theme builds whole: its files, and each image
+          # at each scale at the tokens' size.
+          plymouth-theme = import ./nix/tests/plymouth-theme.nix { inherit pkgs; };
 
           # A NixOS configuration with a charge limit: the hwdb entry.
           nixos-module = import ./nix/tests/nixos-module.nix {

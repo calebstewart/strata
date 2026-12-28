@@ -84,6 +84,11 @@ let
     # workspace, only with this on. It also lets any app that asks for
     # activation take focus.
     misc.focus_on_activate = lib.mkDefault true;
+    # What Hyprland draws where nothing else is: before the lock screen
+    # maps at a locked start, after the boot splash (the NixOS module's
+    # programs.strata.plymouth), the palette's background, not Hyprland's
+    # near-black.
+    misc.background_color = lib.mkDefault "rgb(${colours.background})";
   };
 
   # Blur behind the glass layer surfaces: the overlay, the palette, the
