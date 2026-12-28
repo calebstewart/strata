@@ -606,6 +606,13 @@ impl Projects {
         name: &str,
         ident: Ident,
     ) -> Result<Approval, Refused> {
+        // The unit counts only when it is the app's own: a host app that
+        // owns its bus name may run in another's unit (a terminal's), whose
+        // other windows are not its.
+        let ident = Ident {
+            unit: ident.unit.filter(|u| u == app),
+            ..ident
+        };
         let nix = self.nix.get(app).copied();
         let mut tries = 0;
         let (approval, asks, mut inner) = loop {
@@ -1056,6 +1063,14 @@ impl Projects {
             ));
         }
         let token = opt_str(options, "activation-token")?;
+        if std::iter::once(cwd)
+            .chain(argv.iter().map(String::as_str))
+            .any(|a| a.chars().any(char::is_control))
+        {
+            return Err(Refused::Invalid(
+                "the folder and arguments may not hold control characters".into(),
+            ));
+        }
         if argv.len() > ARGV_MAX || argv.iter().map(String::len).sum::<usize>() > ARGV_BYTES_MAX {
             return Err(Refused::Invalid(format!(
                 "at most {ARGV_MAX} arguments and {ARGV_BYTES_MAX} bytes"

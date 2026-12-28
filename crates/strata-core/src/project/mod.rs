@@ -1078,6 +1078,8 @@ impl ProjectService {
     /// As [`Self::open_terminal`] in a project, without switching to it: the
     /// terminal maps on the project's workspace, or where its windows wait
     /// while it is closed (for Home, the numbered workspace in front).
+    /// Hyprland starts it, with a rule that maps it there silently, so it
+    /// never shows over what the user is doing or takes their keys first.
     pub async fn open_terminal_quietly(
         &self,
         project_id: i64,
@@ -1087,11 +1089,8 @@ impl ProjectService {
         let project = store::get(&self.store.conn(), project_id)
             .map_err(db_err)?
             .ok_or_else(|| RpcError::invalid_params(format!("no project {project_id}")))?;
-        let launch = Launch {
-            argv: terminal::command_argv(&self.config.terminal, cwd, command),
-            cwd: cwd.to_owned(),
-        };
-        let mut inner = self.inner.lock().await;
+        let argv = terminal::command_argv(&self.config.terminal, cwd, command);
+        let inner = self.inner.lock().await;
         let target = if project.is_home() {
             monitors::focused_home_target(&inner)
         } else if project.is_open {
@@ -1099,7 +1098,14 @@ impl ProjectService {
         } else {
             project.park_workspace()
         };
-        self.launch(&mut inner, &project, &target, None, &launch)
+        drop(inner);
+        self.hypr
+            .dispatch(&Dispatch::ExecSilent {
+                argv,
+                workspace: target,
+            })
+            .await?;
+        Ok(())
     }
 
     /// Reads cwd, foreground program and column order of every live

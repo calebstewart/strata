@@ -216,14 +216,15 @@ impl Given {
     }
 
     /// Whether `token` was handed to `app` within [`GIVEN_FOR`]. A token is
-    /// good once: it is spent here, whoever shows it.
+    /// good once: its own app spends it here. Another app's try leaves it,
+    /// so it cannot spend the click of the app it was made for.
     pub fn take(&self, token: &str, app: &str) -> bool {
         let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(at) = list.iter().position(|(t, _, _)| t == token) else {
+        let Some(at) = list.iter().position(|(t, a, _)| t == token && a == app) else {
             return false;
         };
-        let (_, owner, when) = list.remove(at).expect("the position is in the list");
-        owner == app && when.elapsed() < GIVEN_FOR
+        let (_, _, when) = list.remove(at).expect("the position is in the list");
+        when.elapsed() < GIVEN_FOR
     }
 }
 
@@ -252,7 +253,8 @@ mod tests {
         given.record("t1", "org.example.A");
         given.record("t2", "org.example.A");
         assert!(!given.take("t1", "org.example.B"));
-        // Spent by the wrong app's try, too.
+        // Another app's try does not spend it.
+        assert!(given.take("t1", "org.example.A"));
         assert!(!given.take("t1", "org.example.A"));
         assert!(given.take("t2", "org.example.A"));
         assert!(!given.take("t2", "org.example.A"));

@@ -136,7 +136,7 @@ Without either, `Show` fails with `NotNow`, and `OpenTerminal` still opens the t
 
 ## PlaceWindow
 
-`PlaceWindow(project, window)` moves the app's own window to the project's workspace, or to where its windows wait while it is closed. `window` names it by `title` (the title it mapped with) or `app-id` (its Wayland app id, Hyprland's class), or both, and perhaps by `pid`. A window is the app's when its process is the one that called, or a descendant of it, or runs in the same Flatpak, or (for an app outside a sandbox) in the same systemd app unit. strata never moves a window it cannot prove is the app's, and a `pid` that is not the app's fails with `NotYours`.
+`PlaceWindow(project, window)` moves the app's own window to the project's workspace, or to where its windows wait while it is closed. `window` names it by `title` (the title it mapped with) or `app-id` (its Wayland app id, Hyprland's class), or both, and perhaps by `pid`. A window is the app's when its process is the one that called, or a descendant of it, or runs in the same Flatpak, or (for an app outside a sandbox) in the app's own systemd app unit, one named for its app id. An app that registered because it owns its bus name, but runs in another program's unit (a script started from a terminal), counts only its own process tree. strata never moves a window it cannot prove is the app's, and a `pid` that is not the app's fails with `NotYours`.
 
 - **Mapped already:** every matching window of the app's moves now, and the answer is `placed`.
 - **Not yet:** strata waits up to 10 seconds for the first matching window of the app's to map, moves it then, and the answer is `waiting`. Call it before you show the window, and it never appears elsewhere first. An app waits for at most eight windows at once.
@@ -145,15 +145,15 @@ A window is moved once, without following it: you can move it elsewhere afterwar
 
 ## OpenTerminal
 
-`OpenTerminal(project, cwd, argv, options)` opens your terminal in the project, as one of its own: it is saved and restored with the project's other terminals. `cwd` is an absolute folder (`""`: the project's folder), and `argv` the command it runs (`[]`: your shell). Once the command exits, the terminal stays open in a shell. At most 64 arguments and 16 KiB. No environment is passed. A Flatpak gets `Sandboxed`: running commands outside its sandbox is what the sandbox is for.
+`OpenTerminal(project, cwd, argv, options)` opens your terminal in the project, as one of its own: it is saved and restored with the project's other terminals. `cwd` is an absolute folder (`""`: the project's folder), and `argv` the command it runs (`[]`: your shell). Once the command exits, the terminal stays open in a shell. At most 64 arguments and 16 KiB, with no control characters in them or in `cwd`. No environment is passed. A Flatpak gets `Sandboxed`: running commands outside its sandbox is what the sandbox is for.
 
-With [your click](#your-click), strata switches to the project (opening it if it is closed). Without it, the terminal maps on the project's workspace, or with its windows that wait while it is closed, and you stay where you are.
+With [your click](#your-click), strata switches to the project (opening it if it is closed). Without it, Hyprland starts the terminal with a rule that maps it on the project's workspace, or with its windows that wait while it is closed, without showing it: you stay where you are, and your typing stays where it was.
 
 ## SetPlaces
 
 `SetPlaces(project, places)` adds folders to the project's places in the file chooser: a build folder, a worktree, a checkout of the docs. Each place is a dictionary with `path` (an absolute, existing folder, not `/` and not your home folder itself) and `label` (plain text, at most 32 characters; by default the folder's name). An app has at most 16 a project, and each call sends the whole set; `[]` clears it.
 
-In the chooser's Places, an app's place follows the project's own entries as "<project> · <label>", with the app's name beside it, and files under it count as the project's for its recent files. A place gives the app nothing: what you choose goes to the app that opened the chooser. The places last as long as the app's connection, so an app sets them again when it starts.
+In the chooser's Places, an app's place follows the project's own entries as "<project> · <label>", with the app's name beside it. A place gives the app nothing: what you choose goes to the app that opened the chooser. The places last as long as the app's connection, so an app sets them again when it starts.
 
 ## From Python
 

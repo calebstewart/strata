@@ -849,6 +849,37 @@ fn a_window_is_the_apps_by_its_pid_tree_flatpak_or_unit() {
 }
 
 #[tokio::test]
+async fn a_unit_counts_only_when_it_is_the_apps_own() {
+    let r = rig_with(
+        FakeGrants::default(),
+        &[(APP, true), ("org.example.Tool", true)],
+    );
+    // A host app that owns its bus name, run from a terminal: its scope is
+    // the terminal's.
+    let ident = |unit: &str| Ident {
+        pid: 500,
+        flatpak: None,
+        unit: Some(unit.to_owned()),
+    };
+    r.projects
+        .register(
+            ":1.1",
+            "org.example.Tool",
+            "Tool",
+            ident("org.alacritty.Alacritty"),
+        )
+        .await
+        .unwrap();
+    r.projects
+        .register(OWNER, APP, "Editor", ident(APP))
+        .await
+        .unwrap();
+    let inner = r.projects.lock();
+    assert_eq!(inner.apps["org.example.Tool"].ident.unit, None);
+    assert_eq!(inner.apps[APP].ident.unit.as_deref(), Some(APP));
+}
+
+#[tokio::test]
 async fn the_actions_need_the_grant() {
     let a = action_rig().await;
     let none = BTreeMap::new();
@@ -1045,6 +1076,13 @@ async fn open_terminal_switches_only_on_a_click() {
             Err(Refused::Invalid(_))
         ));
     }
+    let line = vec!["echo".to_owned(), "a\nb".to_owned()];
+    assert!(matches!(
+        a.r.projects
+            .open_terminal(OWNER, "7", "", &line, &none)
+            .await,
+        Err(Refused::Invalid(_))
+    ));
     let many: Vec<String> = (0..=ARGV_MAX).map(|i| i.to_string()).collect();
     assert!(matches!(
         a.r.projects

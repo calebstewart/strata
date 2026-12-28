@@ -2951,26 +2951,17 @@ async fn a_quiet_terminal_opens_in_its_project_without_switching() {
         .open_terminal_quietly(project.id, &f.repo_path(), &["make".to_owned()])
         .await
         .unwrap();
+    // Hyprland starts it, silently, where the closed project's windows
+    // wait: nothing is spawned here and nothing is focused.
     let launched = f.spawner.take();
-    assert_eq!(launched.len(), 1);
-    assert!(
-        launched[0].0.iter().any(|a| a.contains("make")),
-        "{launched:?}"
+    assert!(launched.is_empty(), "{launched:?}");
+    let sent = &f.hypr.dispatches()[dispatches..];
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("exec_cmd"), "{sent:?}");
+    assert!(sent[0].contains("'make'"), "{sent:?}");
+    let rule = format!(
+        "workspace = \"special:strata-hidden-{} silent\"",
+        project.workspace
     );
-    // Nothing focused, nothing moved yet.
-    assert_eq!(f.hypr.dispatches().len(), dispatches);
-    // Its window goes where the closed project's windows wait.
-    let pending = service
-        .inner
-        .lock()
-        .await
-        .launches
-        .last()
-        .unwrap()
-        .workspace
-        .clone();
-    assert_eq!(
-        pending,
-        format!("special:strata-hidden-{}", project.workspace)
-    );
+    assert!(sent[0].contains(&rule), "{sent:?}");
 }

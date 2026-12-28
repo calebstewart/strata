@@ -347,8 +347,8 @@ impl Files {
 
     // --- portal.files.recent ---------------------------------------------
 
-    /// Every project's and hosted agent's folder, and the places apps set:
-    /// a file is recent in the closest one that holds it.
+    /// Every project's and hosted agent's folder: a file is recent in the
+    /// closest one that holds it.
     fn roots(&self) -> Vec<PathBuf> {
         let snapshot = self.hub.snapshot();
         let mut roots = Vec::new();
@@ -368,19 +368,9 @@ impl Files {
                     .map(PathBuf::from),
             );
         }
-        // The folders apps added to projects' places (Projects1, #554).
-        if let Some(places) = snapshot
-            .parts
-            .get(crate::project::bus::PLACES_PART)
-            .and_then(Json::as_array)
-        {
-            roots.extend(
-                places
-                    .iter()
-                    .filter_map(|p| p["path"].as_str())
-                    .map(PathBuf::from),
-            );
-        }
+        // Not the folders apps add to a project's places (Projects1, #554):
+        // one inside the project would take its files from the project's
+        // recent files, which any app could then hide.
         roots
     }
 
