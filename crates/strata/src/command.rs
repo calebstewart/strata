@@ -8,7 +8,7 @@
 //! - stdout gets one line per event: `approval approved`, `invoked run`,
 //!   `invoked run <token>` (a command that opens a view has a token),
 //!   `view <id>` (a view was opened), `chosen <view> <item> <action|-> [<token>]`
-//!   (`-` is Enter; the token is for the view the item opens) and
+//!   (the action is an action id, or `-` for Enter; the token is for the view the item opens) and
 //!   `dismissed <view> <reason>` (`back`, `closed` or `expired`) and
 //!   `query <view> <serial> <text>` (what was typed in a view with filter
 //!   `app`; the text comes last and may be empty).
@@ -19,7 +19,8 @@
 //!   nothing.
 //! - Views: `open <token> <json>` opens a view from the pick of a token (a
 //!   JSON object of strings and booleans, and `items`, an array of such
-//!   objects), `update <view> <json>` sets keys of it, `close <view>` closes
+//!   objects, each of which may have `actions`, an array of objects too),
+//!   `update <view> <json>` sets keys of it, `close <view>` closes
 //!   it and those above it. `update` may carry `serial`, a whole number: the
 //!   `query` its `items` answer.
 //! - Only signals from the service's own connection are believed.
@@ -107,9 +108,31 @@ pub fn from_json(raw: &str) -> Result<Commands, String> {
     Ok(out)
 }
 
+/// An item's `actions`: an array of objects of strings and booleans. The
+/// rules (at most 3, no `-`) are strata-core's.
+fn item_actions(acts: Vec<Json>) -> Result<Value<'static>, String> {
+    let mut out: Commands = Vec::with_capacity(acts.len());
+    for a in acts {
+        let Json::Object(a) = a else {
+            return Err("items.actions must be an array of objects".to_owned());
+        };
+        let mut d = HashMap::new();
+        for (ak, av) in a {
+            let av = match av {
+                Json::String(s) => Value::from(s),
+                Json::Bool(b) => Value::from(b),
+                _ => return Err(format!("items.actions.{ak} must be a string or boolean")),
+            };
+            d.insert(ak, owned(av)?);
+        }
+        out.push(d);
+    }
+    Ok(Value::from(out))
+}
+
 /// A JSON object as a view or its changes: strings and booleans, `serial`
 /// (a whole number, sent as `u`), and `items`, an array of objects of the
-/// same.
+/// same, each of which may have `actions`, an array of such objects too.
 pub fn view_from_json(raw: &str) -> Result<HashMap<String, OwnedValue>, String> {
     let row: serde_json::Map<String, Json> =
         serde_json::from_str(raw).map_err(|e| format!("the view must be a JSON object ({e})"))?;
@@ -138,6 +161,7 @@ pub fn view_from_json(raw: &str) -> Result<HashMap<String, OwnedValue>, String> 
                         let iv = match iv {
                             Json::String(s) => Value::from(s),
                             Json::Bool(b) => Value::from(b),
+                            Json::Array(acts) if ik == "actions" => item_actions(acts)?,
                             _ => return Err(format!("items.{ik} must be a string or boolean")),
                         };
                         d.insert(ik, owned(iv)?);
@@ -529,6 +553,19 @@ mod tests {
             view.get("items").unwrap().value_signature().to_string(),
             "aa{sv}"
         );
+        let Ok(Input::Open { view, .. }) = input(
+            r#"open t0k {"items":[{"id":"a","label":"A","actions":[{"id":"delete","label":"Delete"}]}]}"#,
+        ) else {
+            panic!("not an open");
+        };
+        assert_eq!(
+            view.get("items").unwrap().value_signature().to_string(),
+            "aa{sv}"
+        );
+        let items =
+            Vec::<HashMap<String, OwnedValue>>::try_from(view["items"].try_clone().unwrap())
+                .unwrap();
+        assert_eq!(items[0]["actions"].value_signature().to_string(), "aa{sv}");
         assert!(matches!(
             input(r#"update v1 {"busy":true}"#),
             Ok(Input::Update { view, .. }) if view == "v1"
@@ -556,6 +593,9 @@ mod tests {
             "open t0k []",
             r#"open t0k {"items":[1]}"#,
             r#"open t0k {"items":[{"n":1}]}"#,
+            r#"open t0k {"items":[{"actions":[1]}]}"#,
+            r#"open t0k {"items":[{"actions":[{"n":1}]}]}"#,
+            r#"open t0k {"actions":[]}"#,
             "update v1",
             "close",
             "close v1 v2",

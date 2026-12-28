@@ -1,6 +1,6 @@
 # External commands
 
-An app or a user service can add commands to strata's palette over D-Bus (#523). The app sends the commands it offers, and hears back which one the user picked. A command can open a view of the app's own rows in the palette (#526, [Views](#views)), which strata filters as the user types or the app does (#528, [Filtered by the app](#filtered-by-the-app)). Commands only count once the user allows the app, on a card strata shows. The palette lists an approved app's commands (#524); this page is the contract the app writes against.
+An app or a user service can add commands to strata's palette over D-Bus (#523). The app sends the commands it offers, and hears back which one the user picked. A command can open a view of the app's own rows in the palette (#526, [Views](#views)), which strata filters as the user types or the app does (#528, [Filtered by the app](#filtered-by-the-app)), and an item can have actions the user reaches with Tab (#529, [Item actions](#item-actions)). Commands only count once the user allows the app, on a card strata shows. The palette lists an approved app's commands (#524); this page is the contract the app writes against.
 
 ## The service
 
@@ -114,7 +114,7 @@ A command (or an item of a view) that `opens` shows the app's own rows in the pa
 
 1. The user picks a command that `opens`. strata sends `Invoked(command_id, token)` and the palette waits, with the app's name and the command's label.
 2. The app calls `OpenView(token, view)` and gets a view id. The token is single use, good for 3 seconds, and only for the connection it was sent to. Another connection's attempt is refused with `Expired` and does not spend it, and neither does a view strata refuses as invalid: the app can send a fixed one within the 3 seconds. A new pick replaces the token that was out.
-3. The user picks an item. strata sends `Chosen(view_id, item_id, action, token)`. For an item that `opens`, the token is for the next view, pushed on the stack (at most 4 deep; a fifth `OpenView` is refused with `TooMany`). For any other item the token is `""` and the pick ends the session: the palette closes and the views are gone. `action` is `""` for Enter; item actions come later.
+3. The user picks an item. strata sends `Chosen(view_id, item_id, action, token)`. For an item that `opens`, the token is for the next view, pushed on the stack (at most 4 deep; a fifth `OpenView` is refused with `TooMany`). For any other item the token is `""` and the pick ends the session: the palette closes and the views are gone. `action` is `""` for Enter, else the id of the [item action](#item-actions) the user chose. An action's pick always ends the session: its token is `""`, even on an item that `opens`.
 4. `UpdateView(view_id, changes)` replaces the keys it names and keeps the others; `items` is replaced whole. Nothing is applied if any key is wrong. `CloseView(view_id)` removes the view and those above it, without a `Dismissed`.
 5. `Dismissed(view_id, reason)` says strata ended a view: `back` (Esc, the top view only), `closed` (the palette closed: every view, top first; or the pick of a command replaced them) or `expired` (the user revoked the app).
 
@@ -130,6 +130,7 @@ The view takes the palette's place until it ends.
 - In a view strata filters, typing ranks the items as the search ranks its rows, without headings. The picks are not remembered.
 - In a view the app filters, the rows are the app's answer, in its order with its headings and no highlights. See [Filtered by the app](#filtered-by-the-app).
 - An item with `confirm` takes a second Enter. Its row is outlined in amber and says "Enter again".
+- Tab on an item with `actions` lists them under its row: "Enter: default" first, then each action's label. Up and Down choose one, Enter sends it, and Esc or Tab again closes the list. The selected row's end says "Tab actions". An action takes no second Enter.
 - Esc, or Backspace on an empty line, goes back a view (`Dismissed` with "back"), and from the first view back to the search. Closing the palette any other way sends `Dismissed` with "closed".
 - A view whose app left is dimmed and says "<App> closed".
 - After strata-core restarts, the palette leaves the view and says "strata restarted".
@@ -165,6 +166,22 @@ The message is at most 32 KiB. Unknown keys are ignored; a known key of the wron
 | `enabled` | b | `false`: dimmed, and no input; default `true` | |
 | `opens` | b | choosing it gives a token for another view | |
 | `confirm` | b | the palette asks for a second Enter | |
+| `actions` | aa{sv} | what Tab lists under the row ([Item actions](#item-actions)) | at most 3 |
+
+### Item actions
+
+Each action is a dictionary:
+
+| Key | Type | Shown as | Limit |
+|---|---|---|---|
+| `id` | s | the action's name for `Chosen`; required, unique in the item | `[a-z0-9-]`, 1 to 32, not `-` alone |
+| `label` | s | the line's text; required | 24 characters |
+
+`-` alone is refused because `strata command` prints Enter as `-`. Unknown keys are ignored, and a known key of the wrong type fails the call with `InvalidView`, as do a fourth action, a missing or empty label, a bad or repeated id, and `actions` that is not an array of dictionaries. An action cannot open a view or ask for a second Enter: `opens` and `confirm` mean nothing on it. A disabled item's actions take no input.
+
+The user's pick sends `Chosen(view_id, item_id, action_id, "")` and ends the session, as an item that does not `opens` does.
+
+**Finding out.** `Version` stays 1. A strata without item actions ignores the `actions` key: the items show without them, and `Chosen` never carries an action.
 
 ### Filtered by the app
 
@@ -183,7 +200,7 @@ A long or remote list (packages, search results) is better filtered by the app. 
 
 ### The trust rules
 
-strata draws the app bar from the verified app id, not from anything in the view. An app can open a view only for the user's own pick. All text is plain. There is no `power` glyph, no red confirm and no text prompts. A view has no masked field: what is typed is shown, and in a view the app filters it goes to the app, as the footer says.
+strata draws the app bar from the verified app id, not from anything in the view. An app can open a view only for the user's own pick. All text is plain. Action labels are plain text too. There is no `power` glyph, no red confirm and no text prompts. A view has no masked field: what is typed is shown, and in a view the app filters it goes to the app, as the footer says.
 
 ## Lifecycle
 
@@ -201,7 +218,7 @@ while read -r kind id token; do
 done
 ```
 
-Events: `approval approved|pending|denied`, `invoked <id>`, and `invoked <id> <token>` when there is a token, `view <id>` (a view was opened), `chosen <view> <item> <action|-> [<token>]` (`-` is Enter; the token is for the view the item opens) `dismissed <view> <reason>` and `query <view> <serial> <text>` (what was typed in a view with filter `app`; the text comes last and may be empty). `--opens <id>` marks a command as opening a view. A line on stdin replaces the whole set: `commands [{"id":"run","label":"Back up now"}]`, a JSON array of objects with string and boolean values. A set strata refuses is reported on stderr, and the old one stays. Three more stdin lines serve views: `open <token> <json>`, `update <view> <json>` and `close <view>`, the JSON an object of strings and booleans (and `items`, an array of such objects, and for `update` a `serial`, a whole number). Errors go to stderr.
+Events: `approval approved|pending|denied`, `invoked <id>`, and `invoked <id> <token>` when there is a token, `view <id>` (a view was opened), `chosen <view> <item> <action|-> [<token>]` (the action is an action id, or `-` for Enter; the token is for the view the item opens) `dismissed <view> <reason>` and `query <view> <serial> <text>` (what was typed in a view with filter `app`; the text comes last and may be empty). `--opens <id>` marks a command as opening a view. A line on stdin replaces the whole set: `commands [{"id":"run","label":"Back up now"}]`, a JSON array of objects with string and boolean values. A set strata refuses is reported on stderr, and the old one stays. Three more stdin lines serve views: `open <token> <json>`, `update <view> <json>` and `close <view>`, the JSON an object of strings and booleans (and `items`, an array of such objects, each of which may have `actions`, an array of such objects, and for `update` a `serial`, a whole number). Errors go to stderr.
 
 A script answers `invoked pick <token>` on stdout with `open <token> <json>` on stdin, and gets `chosen` lines back:
 
@@ -210,6 +227,15 @@ invoked pick 5b0c0f6e2a7d41c3a8d1e9f04b6a7c21
 open 5b0c0f6e2a7d41c3a8d1e9f04b6a7c21 {"title":"Roll back to…","items":[{"id":"gen-42","label":"Generation 42"}]}
 view v0123456789abcdef
 chosen v0123456789abcdef gen-42 -
+```
+
+An item with `actions` also lists them on Tab, and the user's pick of one comes back as its id:
+
+```
+invoked pick 5b0c0f6e2a7d41c3a8d1e9f04b6a7c21
+open 5b0c0f6e2a7d41c3a8d1e9f04b6a7c21 {"items":[{"id":"gen-42","label":"Generation 42","actions":[{"id":"delete","label":"Delete"}]}]}
+view v0123456789abcdef
+chosen v0123456789abcdef gen-42 delete
 ```
 
 A view with `"filter":"app"` gets `query` lines, and answers each with an `update` carrying the `serial`:

@@ -19,6 +19,12 @@
 // the rows stay the app's answer, in its order and never ranked. While
 // `pending` the bar's spinner turns and Enter waits; `late` says the app did
 // not answer; typedTo() is the footer that says who reads what is typed.
+//
+// Item actions (#529): Tab on an item that has `actions` lists them under its
+// row, 'Enter: default' first. The list is a plain object
+// `{ view, item, row, index }` (the view's id, the item's id, the row in
+// `results`, the selected line) that these functions take and return as
+// copies. A line's text is the app's and stays plain.
 
 // One row for each command of the part, in its order. `themeIcon(name)` and
 // `appIcon(appId)` give an image source, or "" when there is none.
@@ -319,6 +325,7 @@ function viewEntries(view, themeIcon) {
         glyphName: i.glyph === "power" ? "" : (i.glyph || ""),
         glyphPath: i.glyphPath || "",
         icon: i.icon ? (byTheme(i.icon) || "") : "",
+        selectedHint: (i.actions && i.actions.length > 0 && i.enabled !== false && view.gone !== true) ? [i.meta || "", "Tab actions"].filter(s => s !== "").join("  -  ") : "",
         appItem: i
     }));
 }
@@ -358,4 +365,63 @@ function viewRows(entries, ranked, query, filter) {
 function firstRow(rows) {
     const i = rows.findIndex(r => !r.entry.header);
     return i < 0 ? 0 : i;
+}
+
+// An entry's actions ([{id, label}]), [] for none or for a non-item entry.
+function actionsOf(entry) {
+    const a = entry && entry.appItem && entry.appItem.actions;
+    return Array.isArray(a) ? a : [];
+}
+
+// The lines Tab lists under `entry`: "Enter: default" (id "") first, then each
+// action. [] when the item has none.
+function actionLines(entry) {
+    const acts = actionsOf(entry);
+    if (acts.length === 0)
+        return [];
+    return [{ id: "", label: "Enter: default" }].concat(acts.map(a => ({ id: a.id, label: a.label })));
+}
+
+// What Tab on `entry` does: "" lists its actions; else why not: canChoose's
+// "waiting", "gone", "pending" or "disabled", or "none" (no actions).
+function canListActions(state, part, entry, typing) {
+    const why = canChoose(state, part, entry, typing);
+    if (why !== "")
+        return why;
+    return actionsOf(entry).length > 0 ? "" : "none";
+}
+
+// The list opened on row `row` of the top view.
+function openActions(state, part, entry, row) {
+    return { view: top(state, part).id, item: entry.key, row: row, index: 0 };
+}
+
+// The list with its selection moved by `delta`, clamped to its lines.
+function moveAction(list, entry, delta) {
+    const n = actionLines(entry).length;
+    return Object.assign({}, list, { index: Math.max(0, Math.min(n - 1, list.index + delta)) });
+}
+
+// The list after the rows changed: kept on the same item's new row, its
+// index clamped, while that item is still shown in the same top view with
+// actions; else null.
+function keepActions(list, view, rows) {
+    if (!list || !view || view.id !== list.view)
+        return null;
+    const row = rows.findIndex(r => !r.entry.header && r.entry.key === list.item);
+    if (row < 0)
+        return null;
+    const n = actionLines(rows[row].entry).length;
+    if (n === 0)
+        return null;
+    return Object.assign({}, list, { row: row, index: Math.min(list.index, n - 1) });
+}
+
+// The commands.choose call for the selected line, or null for "Enter:
+// default" (the row's own Enter does that).
+function actionCall(list, entry) {
+    const line = actionLines(entry)[list.index];
+    if (!line || line.id === "")
+        return null;
+    return { method: "commands.choose", params: { view: list.view, item: list.item, action: line.id } };
 }

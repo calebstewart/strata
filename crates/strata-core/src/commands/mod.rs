@@ -63,6 +63,12 @@
 //! items dropped (its other keys still apply), one above it was never sent
 //! and is refused. A query unanswered for [`QUERY_TIMEOUT`] makes the view
 //! `late`. Only the top view of a live app is asked.
+//!
+//! **Item actions** (#529). An item may have up to [`ITEM_ACTIONS_MAX`]
+//! `actions`, each an id (`[a-z0-9-]`, not `-` alone, which `strata command`
+//! prints for Enter) and a plain label. The palette lists them on Tab, and
+//! `commands.choose` with `action` sends `Chosen(view, item, action, "")`.
+//! An action's pick ends the session, even on an item that `opens`.
 
 pub mod dbus;
 pub mod rpc;
@@ -132,6 +138,10 @@ pub const ITEM_META_MAX: usize = 32;
 pub const ITEM_TAG_MAX: usize = 10;
 pub const ITEM_KEYWORDS_MAX: usize = 128;
 pub const ITEM_SECTION_MAX: usize = 32;
+/// An item's actions (#529): at most this many, each an id and a label.
+pub const ITEM_ACTIONS_MAX: usize = 3;
+pub const ACTION_ID_MAX: usize = 32;
+pub const ACTION_LABEL_MAX: usize = 24;
 /// strata ranks the view's items by what is typed.
 pub const FILTER_STRATA: &str = "strata";
 /// The app filters: it hears `Query` for what is typed (#528).
@@ -182,6 +192,16 @@ pub struct Item {
     pub enabled: bool,
     pub opens: bool,
     pub confirm: bool,
+    /// Its actions, at most [`ITEM_ACTIONS_MAX`]; an action's pick never
+    /// opens a view or asks again.
+    pub actions: Vec<ItemAction>,
+}
+
+/// One of an item's actions (#529), cleaned: what Tab lists under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemAction {
+    pub id: String,
+    pub label: String,
 }
 
 /// What an app sets on a view.
@@ -390,6 +410,50 @@ pub fn parse(raw: &BTreeMap<String, Val>) -> Result<Command, Invalid> {
     Ok(c)
 }
 
+/// An item's actions (#529): at most [`ITEM_ACTIONS_MAX`], ids unique.
+fn actions(v: &Val) -> Result<Vec<ItemAction>, Invalid> {
+    let Val::Dicts(rows) = v else {
+        return Err(Invalid("actions must be an array of dictionaries".into()));
+    };
+    if rows.len() > ITEM_ACTIONS_MAX {
+        return Err(Invalid(format!("at most {ITEM_ACTIONS_MAX} actions")));
+    }
+    let mut out: Vec<ItemAction> = Vec::with_capacity(rows.len());
+    for r in rows {
+        let a = action(r)?;
+        if out.iter().any(|o| o.id == a.id) {
+            return Err(Invalid(format!("action id {} is there twice", a.id)));
+        }
+        out.push(a);
+    }
+    Ok(out)
+}
+
+/// One action of an item. Unknown keys are ignored: an action never opens a
+/// view or asks again (v1), so `opens` and `confirm` mean nothing on it.
+fn action(raw: &BTreeMap<String, Val>) -> Result<ItemAction, Invalid> {
+    let id = match raw.get("id") {
+        // `-` alone is Enter on `strata command`'s `chosen` line.
+        Some(Val::Str(s)) if plain_id(s, ACTION_ID_MAX) && s != "-" => s.clone(),
+        _ => {
+            return Err(Invalid(format!(
+            "each action needs an id of a-z, 0-9 and -, at most {ACTION_ID_MAX}, and not - alone"
+        )))
+        }
+    };
+    let at = |Invalid(m): Invalid| Invalid(format!("action {id}: {m}"));
+    let mut label = String::new();
+    for (k, v) in raw {
+        if k == "label" {
+            label = clip(want_str(k, v).map_err(at)?, ACTION_LABEL_MAX);
+        }
+    }
+    if label.is_empty() {
+        return Err(at(Invalid("label is missing".into())));
+    }
+    Ok(ItemAction { id, label })
+}
+
 /// One item of a view. Unknown keys are ignored.
 fn item(raw: &BTreeMap<String, Val>) -> Result<Item, Invalid> {
     let id = match raw.get("id") {
@@ -415,6 +479,7 @@ fn item(raw: &BTreeMap<String, Val>) -> Result<Item, Invalid> {
         enabled: true,
         opens: false,
         confirm: false,
+        actions: Vec::new(),
     };
     for (k, v) in raw {
         match k.as_str() {
@@ -445,6 +510,7 @@ fn item(raw: &BTreeMap<String, Val>) -> Result<Item, Invalid> {
             "enabled" => i.enabled = want_bool(k, v).map_err(at)?,
             "opens" => i.opens = want_bool(k, v).map_err(at)?,
             "confirm" => i.confirm = want_bool(k, v).map_err(at)?,
+            "actions" => i.actions = actions(v).map_err(at)?,
             _ => {}
         }
     }
@@ -1162,7 +1228,8 @@ impl Commands {
     }
 
     /// The user chose `item` of the open view `view`; returns whether it
-    /// opens a view.
+    /// opens a view. `action` is "" for Enter, else one of the item's
+    /// actions, whose pick never opens a view.
     pub async fn choose(&self, view: &str, item: &str, action: &str) -> Result<bool, RpcError> {
         let value = random_hex(16)
             .map_err(|e| RpcError::internal(format!("no randomness for a token: {e}")))?;
@@ -1197,14 +1264,16 @@ impl Commands {
                         format!("{item} takes no input now"),
                     ));
                 }
-                // Item actions come with #529: until then, Enter only.
-                if !action.is_empty() {
+                // An item action (#529): one the item has; its pick ends the
+                // session.
+                let acting = !action.is_empty();
+                if acting && !i.actions.iter().any(|a| a.id == action) {
                     return Err(RpcError::new(
                         codes::INVALID_PARAMS,
                         format!("{item} has no action {action}"),
                     ));
                 }
-                let (owner, opens) = (v.owner.clone(), i.opens);
+                let (owner, opens) = (v.owner.clone(), i.opens && !acting);
                 // The pick moved on: what was typed is not asked any more.
                 v.query.held = None;
                 let token = if opens {
@@ -1229,7 +1298,7 @@ impl Commands {
                 (owner, opens, token)
             };
         if let Some(s) = self.signals.get() {
-            s.chosen(&owner, view, item, "", &token).await;
+            s.chosen(&owner, view, item, action, &token).await;
         }
         Ok(opens)
     }
@@ -1497,6 +1566,7 @@ fn view_json(v: &View) -> Value {
                 "enabled": i.enabled,
                 "opens": i.opens,
                 "confirm": i.confirm,
+                "actions": i.actions.iter().map(|a| json!({"id": a.id, "label": a.label})).collect::<Vec<_>>(),
             })
         })
         .collect();
