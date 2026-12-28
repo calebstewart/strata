@@ -125,6 +125,131 @@ async fn a_shown_dialog_waits_past_the_timeout() {
     assert_eq!(asked.await.unwrap().response, 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_shell_that_goes_away_leaves_the_dialog_to_the_timeout() {
+    let (hub, dialogs) = dialogs();
+    let d = dialogs.clone();
+    let asked = tokio::spawn(async move { d.ask(access("")).await });
+    let id = listed(&hub).await;
+    let shell = dialog::open_peer();
+    dialogs.take(id, shell.clone()).unwrap();
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT * 3).await;
+    assert!(!asked.is_finished());
+    // `systemctl --user stop strata-shell`: nobody shows it any more.
+    shell.close();
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT / 2).await;
+    assert!(!asked.is_finished());
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT).await;
+    assert!(asked.is_finished());
+    assert_eq!(asked.await.unwrap(), Answer::other());
+    assert_eq!(part(&hub, "portalDialogs"), json!([]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shell_that_comes_back_in_time_takes_the_dialog_again() {
+    let (hub, dialogs) = dialogs();
+    let d = dialogs.clone();
+    let asked = tokio::spawn(async move { d.ask(access("")).await });
+    let id = listed(&hub).await;
+    let crashed = dialog::open_peer();
+    dialogs.take(id, crashed.clone()).unwrap();
+    tokio::task::yield_now().await;
+    crashed.close();
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT / 2).await;
+    dialogs.take(id, dialog::open_peer()).unwrap();
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT * 3).await;
+    assert!(!asked.is_finished());
+    assert!(dialogs.answer(id, 1, Map::new()).unwrap());
+    assert_eq!(asked.await.unwrap().response, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dialog_stays_taken_while_any_taker_is_connected() {
+    let (hub, dialogs) = dialogs();
+    let d = dialogs.clone();
+    let asked = tokio::spawn(async move { d.ask(access("")).await });
+    let id = listed(&hub).await;
+    let (first, second) = (dialog::open_peer(), dialog::open_peer());
+    dialogs.take(id, first.clone()).unwrap();
+    dialogs.take(id, second.clone()).unwrap();
+    // Taking it twice changes nothing.
+    dialogs.take(id, first.clone()).unwrap();
+    tokio::task::yield_now().await;
+    first.close();
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT * 3).await;
+    assert!(!asked.is_finished());
+    second.close();
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT * 2).await;
+    assert_eq!(asked.await.unwrap(), Answer::other());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_closed_client_does_not_take_a_dialog() {
+    let (hub, dialogs) = dialogs();
+    let d = dialogs.clone();
+    let asked = tokio::spawn(async move { d.ask(access("")).await });
+    let id = listed(&hub).await;
+    let gone = dialog::open_peer();
+    gone.close();
+    dialogs.take(id, gone).unwrap();
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT * 2).await;
+    assert_eq!(asked.await.unwrap(), Answer::other());
+}
+
+#[tokio::test(start_paused = true)]
+async fn visible_before_shown_takes_the_dialog() {
+    let (hub, dialogs) = dialogs();
+    let d = dialogs.clone();
+    let asked = tokio::spawn(async move { d.ask(access("")).await });
+    let id = listed(&hub).await;
+    let shell = dialog::open_peer();
+    assert!(!dialogs.is_visible(id));
+    dialogs.visible(id, true, shell.clone()).unwrap();
+    assert!(dialogs.is_visible(id));
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT * 3).await;
+    assert!(!asked.is_finished());
+    // Out of sight (behind a newer card) is still taken.
+    dialogs.visible(id, false, shell.clone()).unwrap();
+    assert!(!dialogs.is_visible(id));
+    tokio::time::sleep(dialog::SHOWN_TIMEOUT * 3).await;
+    assert!(!asked.is_finished());
+    assert!(dialogs.visible(id + 1, true, shell).is_err());
+    assert!(dialogs.answer(id, 1, Map::new()).unwrap());
+    assert_eq!(asked.await.unwrap().response, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_shown_runs_once_a_shell_takes_the_dialog() {
+    let (hub, dialogs) = dialogs();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let d = dialogs.clone();
+    let asked = tokio::spawn(async move {
+        d.ask_watched(
+            access(""),
+            |_| {},
+            move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .await
+    });
+    let id = listed(&hub).await;
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let crashed = dialog::open_peer();
+    dialogs.take(id, crashed.clone()).unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    crashed.close();
+    tokio::task::yield_now().await;
+    dialogs.take(id, dialog::open_peer()).unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(dialogs.answer(id, 1, Map::new()).unwrap());
+    assert_eq!(asked.await.unwrap().response, 1);
+}
+
 #[tokio::test]
 async fn dropping_the_call_takes_the_dialog_down() {
     let (hub, dialogs) = dialogs();

@@ -1,7 +1,8 @@
 # The shell's handling of portal dialogs (shell/portal/dialogs.js, which
 # PortalDialogs.qml runs, access.js, the Access card's, and shortcuts.js, app
 # shortcuts' card rows, key capture and Keys list) under qmltestrunner, offscreen: which dialogs are
-# taken, which are answered 2, and that each is acted on once, and
+# answered 2 and that each is answered once, what the card and the palette
+# tell strata-core of the dialogs they have (taken, on screen; #463), and
 # background.js, the Background card's keys and the overlay's list (#297), and
 # hyprdialog.js, Hyprland's dialogs on the card (#456), for synthetic dialogs (never a real portal call).
 {

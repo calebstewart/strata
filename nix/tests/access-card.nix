@@ -36,7 +36,7 @@ pkgs.runCommand "strata-access-card-test"
       ${shell}/share/strata/shell/Theme.qml > t/Theme.qml
     cp ${shell}/share/strata/shell/GlassPanel.qml t/
     cp ${shell}/share/strata/shell/agents/ChatButton.qml t/agents/
-    cp ${shell}/share/strata/shell/portal/access.js ${shell}/share/strata/shell/portal/shortcuts.js ${shell}/share/strata/shell/portal/background.js ${shell}/share/strata/shell/portal/hyprdialog.js ${shell}/share/strata/shell/portal/FocusRing.qml t/portal/
+    cp ${shell}/share/strata/shell/portal/access.js ${shell}/share/strata/shell/portal/dialogs.js ${shell}/share/strata/shell/portal/shortcuts.js ${shell}/share/strata/shell/portal/background.js ${shell}/share/strata/shell/portal/hyprdialog.js ${shell}/share/strata/shell/portal/FocusRing.qml t/portal/
     # The card takes turns with the polkit card (#359).
     mkdir -p t/polkit
     cp ${shell}/share/strata/shell/polkit/polkit.js t/polkit/

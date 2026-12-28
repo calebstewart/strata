@@ -232,6 +232,59 @@ Item {
             return StrataState.calls.filter(c => c.method === method).map(c => c.params);
         }
 
+        // #463: what the card says to strata-core.
+        function acks() {
+            wait(0);
+            return StrataState.calls.filter(c => c.method === "portal.dialog.shown" || c.method === "portal.dialog.visible");
+        }
+
+        function test_the_queue_is_taken_and_the_one_on_screen_said() {
+            show([camera(50), camera(51)]);
+            compare(acks(), [
+                { method: "portal.dialog.shown", params: { id: 50 } },
+                { method: "portal.dialog.visible", params: { id: 50, visible: true } },
+                { method: "portal.dialog.shown", params: { id: 51 } }
+            ]);
+            // Answered: the next is on screen, and nothing is taken twice.
+            StrataState.calls = [];
+            card.dialogs = [camera(51)];
+            compare(acks(), [{ method: "portal.dialog.visible", params: { id: 51, visible: true } }]);
+            StrataState.calls = [];
+            card.dialogs = [camera(51)];
+            compare(acks(), []);
+        }
+
+        function test_a_card_waiting_behind_polkit_is_taken_not_visible() {
+            StrataState.parts = { polkit: { requests: [{ id: 1, since: -1 }] } };
+            show([camera(52)]);
+            compare(acks(), [{ method: "portal.dialog.shown", params: { id: 52 } }]);
+            StrataState.calls = [];
+            StrataState.parts = {};
+            compare(acks(), [{ method: "portal.dialog.visible", params: { id: 52, visible: true } }]);
+        }
+
+        function test_a_card_under_the_lock_is_taken_not_visible() {
+            StrataState.parts = { notifications: { locked: true } };
+            show([camera(53)]);
+            compare(acks(), [{ method: "portal.dialog.shown", params: { id: 53 } }]);
+            StrataState.calls = [];
+            StrataState.parts = {};
+            compare(acks(), [{ method: "portal.dialog.visible", params: { id: 53, visible: true } }]);
+            StrataState.calls = [];
+            StrataState.parts = { notifications: { locked: true } };
+            compare(acks(), [{ method: "portal.dialog.visible", params: { id: 53, visible: false } }]);
+        }
+
+        function test_a_resync_takes_the_queue_again() {
+            show([camera(54)]);
+            StrataState.calls = [];
+            StrataState.resynced();
+            compare(acks(), [
+                { method: "portal.dialog.shown", params: { id: 54 } },
+                { method: "portal.dialog.visible", params: { id: 54, visible: true } }
+            ]);
+        }
+
         function test_shortcuts_are_listed_with_what_is_taken() {
             show([shortcuts(20)]);
             compare(card.isShortcuts, true);

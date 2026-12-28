@@ -9,8 +9,10 @@
 //!
 //! The dialog goes into the `portalDialogs` part as kind `hyprland`, so it
 //! takes its turn on the portal card (shell/portal/AccessCard.qml) with the
-//! others. The caller hears `dialog.shown` once a shell shows it; a dialog
-//! no shell shows within [`crate::portal::dialog::SHOWN_TIMEOUT`] fails with
+//! others. The caller hears `dialog.shown` once a shell takes it (on its
+//! card, or waiting its turn behind another card or the lock); a dialog no
+//! shell takes within [`crate::portal::dialog::SHOWN_TIMEOUT`], or whose
+//! shell goes away and is not back within it, fails with
 //! `SHELL_UNAVAILABLE`, and `strata dialog` then runs the real
 //! hyprland-dialog. Hyprland kills the dialog with SIGKILL when the window
 //! recovers or closes: the caller's connection ends, and the dialog goes
@@ -338,6 +340,27 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, codes::SHELL_UNAVAILABLE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_shell_going_away_after_showing_is_shell_unavailable() {
+        // strata dialog then runs the real hyprland-dialog.
+        let (hub, dialogs) = dialogs();
+        let asking = {
+            let dialogs = dialogs.clone();
+            tokio::spawn(async move {
+                ask(&dialogs, anr("a", "b"), &[], || {}, std::future::pending()).await
+            })
+        };
+        let id = first_listed(&hub).await["id"].as_u64().unwrap();
+        let shell = crate::portal::dialog::open_peer();
+        dialogs.take(id, shell.clone()).unwrap();
+        tokio::time::sleep(crate::portal::dialog::SHOWN_TIMEOUT * 3).await;
+        assert!(!asking.is_finished());
+        shell.close();
+        let err = asking.await.unwrap().unwrap_err();
+        assert_eq!(err.code, codes::SHELL_UNAVAILABLE);
+        assert!(listed(&hub).is_empty());
     }
 
     #[tokio::test]
