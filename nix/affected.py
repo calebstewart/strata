@@ -224,6 +224,10 @@ def plan_for(root, changed, deleted):
             # Media ducking's role sinks: the module writes them, the check runs them.
             plan.checks.update(["hm-lua", "media-ducking"])
             covered = True
+        elif path in ("nix/unplug-guard.nix", "nix/unplug-guard.lua"):
+            # The unplug guard: the module writes it, the check runs it.
+            plan.checks.update(["hm-lua", "unplug-guard"])
+            covered = True
         elif path == "nix/nixos-module.nix":
             plan.checks.add("nixos-module")
             covered = True
