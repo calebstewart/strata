@@ -1,10 +1,11 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
 use super::*;
+use crate::extapp::{CallerOf, Val};
 use crate::portal::dialog::{BoxFuture as DialogFuture, Placer};
 
 const APP: &str = "org.example.Editor";
@@ -180,7 +181,9 @@ fn part() -> Value {
 impl Rig {
     async fn register(&self, owner: &str, app: &str) -> Result<Approval, Refused> {
         let name = app.rsplit('.').next().unwrap_or(app);
-        self.projects.register(owner, app, name, false).await
+        self.projects
+            .register(owner, app, name, Ident::default())
+            .await
     }
 
     fn cards(&self) -> Vec<Value> {
@@ -407,7 +410,16 @@ async fn the_first_register_asks_and_allow_is_stored() {
 async fn a_sandboxed_app_is_not_offered_terminals() {
     let r = rig();
     r.projects
-        .register(OWNER, APP, "Editor", true)
+        .register(
+            OWNER,
+            APP,
+            "Editor",
+            Ident {
+                pid: 40,
+                flatpak: Some(APP.into()),
+                unit: None,
+            },
+        )
         .await
         .unwrap();
     let card = r.card().await;
@@ -631,6 +643,606 @@ async fn the_parts_are_followed() {
     until(|| r.projects.active(OWNER).unwrap() == "3").await;
 }
 
+// The actions: Show, PlaceWindow, OpenTerminal, SetPlaces.
+
+/// The desktop, in memory: what was asked of it.
+#[derive(Default)]
+struct FakeDesk {
+    calls: Mutex<Vec<String>>,
+    focused: Mutex<Option<i64>>,
+    /// The scratch a pid runs in is found.
+    revealed: bool,
+    /// The app already waits for as many windows as it may.
+    full: bool,
+    /// The `owns` of the last PlaceWindow, tried on 500 and 600.
+    owned: Mutex<Option<(bool, bool)>>,
+}
+
+impl FakeDesk {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.calls.lock().unwrap())
+    }
+}
+
+impl Desk for FakeDesk {
+    fn show(&self, project: i64) -> BoxFuture<'_, Result<(), RpcError>> {
+        self.calls.lock().unwrap().push(format!("show {project}"));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn reveal_scratch(&self, pid: i64) -> BoxFuture<'_, Result<bool, RpcError>> {
+        self.calls.lock().unwrap().push(format!("reveal {pid}"));
+        let found = self.revealed;
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn focused_pid(&self) -> BoxFuture<'_, Option<i64>> {
+        let pid = *self.focused.lock().unwrap();
+        Box::pin(async move { pid })
+    }
+
+    fn place_window<'a>(
+        &'a self,
+        app: &'a str,
+        project: i64,
+        spec: WindowSpec,
+        owns: Owns,
+    ) -> BoxFuture<'a, Result<Option<Placed>, RpcError>> {
+        self.calls.lock().unwrap().push(format!(
+            "place {app} {project} {:?} {:?}",
+            spec.title, spec.class
+        ));
+        *self.owned.lock().unwrap() = Some((owns(500), owns(600)));
+        let full = self.full;
+        Box::pin(async move { Ok((!full).then_some(Placed::Waiting)) })
+    }
+
+    fn forget_expected<'a>(&'a self, app: &'a str) -> BoxFuture<'a, ()> {
+        self.calls.lock().unwrap().push(format!("forget {app}"));
+        Box::pin(async {})
+    }
+
+    fn open_terminal<'a>(
+        &'a self,
+        project: i64,
+        cwd: &'a Path,
+        argv: &'a [String],
+        switch: bool,
+    ) -> BoxFuture<'a, Result<(), RpcError>> {
+        self.calls.lock().unwrap().push(format!(
+            "terminal {project} {} {} {switch}",
+            cwd.display(),
+            argv.join(" ")
+        ));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A `/proc` with these (pid, parent) pairs.
+fn fake_proc(pairs: &[(i64, i64)]) -> (tempfile::TempDir, ProcFs) {
+    let dir = tempfile::tempdir().unwrap();
+    for (pid, ppid) in pairs {
+        let d = dir.path().join(pid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("stat"),
+            format!("{pid} (x) S {ppid} {pid} {pid} 0 -1 0"),
+        )
+        .unwrap();
+    }
+    let proc = ProcFs::new(dir.path());
+    (dir, proc)
+}
+
+struct ActionRig {
+    r: Rig,
+    desk: Arc<FakeDesk>,
+    given: Arc<Given>,
+    project_dir: tempfile::TempDir,
+    _proc: tempfile::TempDir,
+}
+
+/// The app is pid 500 (a host process in no unit), registered and
+/// approved; 510 is its child; 600 someone else's. One project, id 7, at
+/// `project_dir`.
+async fn action_rig_with(desk: FakeDesk, ident: Ident) -> ActionRig {
+    let r = rig_with(FakeGrants::default(), &[(APP, true)]);
+    let (proc_dir, proc) = fake_proc(&[(500, 1), (510, 500), (600, 1)]);
+    let desk = Arc::new(desk);
+    let given = Arc::new(Given::default());
+    let caller_of: CallerOf = Arc::new(|pid| match pid {
+        // A Flatpak's other process, and another in its unit.
+        700 => crate::extapp::Caller {
+            flatpak: Some(APP.into()),
+            unit: Some(APP.into()),
+        },
+        800 => crate::extapp::Caller {
+            flatpak: None,
+            unit: Some(APP.into()),
+        },
+        _ => crate::extapp::Caller::default(),
+    });
+    r.projects.use_actions(Actions {
+        desk: desk.clone(),
+        given: given.clone(),
+        proc,
+        caller_of,
+        hub: r.hub.clone(),
+    });
+    let project_dir = tempfile::tempdir().unwrap();
+    let path = project_dir.path().to_str().unwrap().to_owned();
+    r.projects.set_projects(&json!([
+        {"id": 7, "name": "strata", "path": path, "open": true, "active": true, "color": 0},
+        {"id": 1, "name": "Home", "path": "/home/me", "open": true, "home": true}
+    ]));
+    r.projects
+        .register(OWNER, APP, "Editor", ident)
+        .await
+        .unwrap();
+    ActionRig {
+        r,
+        desk,
+        given,
+        project_dir,
+        _proc: proc_dir,
+    }
+}
+
+async fn action_rig() -> ActionRig {
+    action_rig_with(
+        FakeDesk::default(),
+        Ident {
+            pid: 500,
+            flatpak: None,
+            unit: None,
+        },
+    )
+    .await
+}
+
+fn opts(pairs: &[(&str, Val)]) -> BTreeMap<String, Val> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect()
+}
+
+#[test]
+fn a_window_is_the_apps_by_its_pid_tree_flatpak_or_unit() {
+    let (_dir, proc) = fake_proc(&[(500, 1), (510, 500), (520, 510), (600, 1)]);
+    let caller_of: CallerOf = Arc::new(|pid| match pid {
+        700 => crate::extapp::Caller {
+            flatpak: Some("a.b".into()),
+            unit: Some("a.b".into()),
+        },
+        800 => crate::extapp::Caller {
+            flatpak: None,
+            unit: Some("a.b".into()),
+        },
+        _ => crate::extapp::Caller::default(),
+    });
+    let host = Ident {
+        pid: 500,
+        flatpak: None,
+        unit: None,
+    };
+    assert!(owns(&host, &proc, &caller_of, 500));
+    assert!(owns(&host, &proc, &caller_of, 520));
+    assert!(!owns(&host, &proc, &caller_of, 600));
+    assert!(!owns(&host, &proc, &caller_of, 800));
+    assert!(!owns(&host, &proc, &caller_of, 1));
+    assert!(!owns(&host, &proc, &caller_of, 0));
+    let in_unit = Ident {
+        unit: Some("a.b".into()),
+        ..host.clone()
+    };
+    assert!(owns(&in_unit, &proc, &caller_of, 800));
+    assert!(!owns(&in_unit, &proc, &caller_of, 600));
+    let flatpak = Ident {
+        pid: 900,
+        flatpak: Some("a.b".into()),
+        unit: Some("a.b".into()),
+    };
+    assert!(owns(&flatpak, &proc, &caller_of, 700));
+    // A host process in a unit of the same name is not the Flatpak's.
+    assert!(!owns(&flatpak, &proc, &caller_of, 800));
+}
+
+#[tokio::test]
+async fn a_unit_counts_only_when_it_is_the_apps_own() {
+    let r = rig_with(
+        FakeGrants::default(),
+        &[(APP, true), ("org.example.Tool", true)],
+    );
+    // A host app that owns its bus name, run from a terminal: its scope is
+    // the terminal's.
+    let ident = |unit: &str| Ident {
+        pid: 500,
+        flatpak: None,
+        unit: Some(unit.to_owned()),
+    };
+    r.projects
+        .register(
+            ":1.1",
+            "org.example.Tool",
+            "Tool",
+            ident("org.alacritty.Alacritty"),
+        )
+        .await
+        .unwrap();
+    r.projects
+        .register(OWNER, APP, "Editor", ident(APP))
+        .await
+        .unwrap();
+    let inner = r.projects.lock();
+    assert_eq!(inner.apps["org.example.Tool"].ident.unit, None);
+    assert_eq!(inner.apps[APP].ident.unit.as_deref(), Some(APP));
+}
+
+#[tokio::test]
+async fn the_actions_need_the_grant() {
+    let a = action_rig().await;
+    let none = BTreeMap::new();
+    for owner in [":1.77"] {
+        assert!(matches!(
+            a.r.projects.show(owner, "7", &none).await,
+            Err(Refused::NotRegistered(_))
+        ));
+        assert!(matches!(
+            a.r.projects.set_places(owner, "7", &[]).await,
+            Err(Refused::NotRegistered(_))
+        ));
+    }
+    a.r.projects
+        .register(":1.78", "org.example.Waiting", "Waiting", Ident::default())
+        .await
+        .unwrap();
+    assert!(matches!(
+        a.r.projects.place_window(":1.78", "7", &none).await,
+        Err(Refused::NotApproved(_))
+    ));
+    assert!(matches!(
+        a.r.projects.show(OWNER, "99", &none).await,
+        Err(Refused::NoSuchProject(_))
+    ));
+    assert!(a.desk.take().is_empty());
+}
+
+#[tokio::test]
+async fn show_needs_the_users_click() {
+    let a = action_rig().await;
+    let none = BTreeMap::new();
+    // Nothing focused, no token.
+    assert!(matches!(
+        a.r.projects.show(OWNER, "7", &none).await,
+        Err(Refused::NotNow(_))
+    ));
+    // Another app's window focused.
+    *a.desk.focused.lock().unwrap() = Some(600);
+    assert!(matches!(
+        a.r.projects.show(OWNER, "7", &none).await,
+        Err(Refused::NotNow(_))
+    ));
+    // A token made for another app.
+    a.given.record("tok-other", "org.example.Other");
+    let other = opts(&[("activation-token", Val::Str("tok-other".into()))]);
+    assert!(matches!(
+        a.r.projects.show(OWNER, "7", &other).await,
+        Err(Refused::NotNow(_))
+    ));
+    assert!(a.desk.take().is_empty());
+
+    // Its own token: once.
+    a.given.record("tok", APP);
+    let token = opts(&[("activation-token", Val::Str("tok".into()))]);
+    a.r.projects.show(OWNER, "7", &token).await.unwrap();
+    assert_eq!(a.desk.take(), ["show 7"]);
+    assert!(matches!(
+        a.r.projects.show(OWNER, "7", &token).await,
+        Err(Refused::NotNow(_))
+    ));
+    // Its own window (a child process's) focused.
+    *a.desk.focused.lock().unwrap() = Some(510);
+    a.r.projects.show(OWNER, "7", &none).await.unwrap();
+    assert_eq!(a.desk.take(), ["show 7"]);
+    // A pid whose scratch is not found: the project instead.
+    let pid = opts(&[("pid", Val::Num(4242.0))]);
+    a.r.projects.show(OWNER, "7", &pid).await.unwrap();
+    assert_eq!(a.desk.take(), ["reveal 4242", "show 7"]);
+    // A bad option.
+    let bad = opts(&[("pid", Val::Str("x".into()))]);
+    assert!(matches!(
+        a.r.projects.show(OWNER, "7", &bad).await,
+        Err(Refused::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn show_reveals_the_scratch_a_pid_runs_in() {
+    let a = action_rig_with(
+        FakeDesk {
+            revealed: true,
+            ..FakeDesk::default()
+        },
+        Ident {
+            pid: 500,
+            flatpak: None,
+            unit: None,
+        },
+    )
+    .await;
+    *a.desk.focused.lock().unwrap() = Some(500);
+    let pid = opts(&[("pid", Val::Num(4242.0))]);
+    a.r.projects.show(OWNER, "7", &pid).await.unwrap();
+    assert_eq!(a.desk.take(), ["reveal 4242"]);
+}
+
+#[tokio::test]
+async fn place_window_is_checked_against_the_caller() {
+    let a = action_rig().await;
+    let title = opts(&[("title", Val::Str("notes".into()))]);
+    assert_eq!(
+        a.r.projects.place_window(OWNER, "7", &title).await,
+        Ok(Placed::Waiting)
+    );
+    assert_eq!(
+        a.desk.take(),
+        [format!("place {APP} 7 Some(\"notes\") None")]
+    );
+    // The check it hands the desk: its own pid tree only.
+    assert_eq!(*a.desk.owned.lock().unwrap(), Some((true, false)));
+
+    // A pid that is not its own; no name; an unknown key; Home.
+    let theirs = opts(&[
+        ("title", Val::Str("notes".into())),
+        ("pid", Val::Num(600.0)),
+    ]);
+    assert!(matches!(
+        a.r.projects.place_window(OWNER, "7", &theirs).await,
+        Err(Refused::NotYours(_))
+    ));
+    let mine = opts(&[
+        ("app-id", Val::Str("dev.zed.Zed".into())),
+        ("pid", Val::Num(510.0)),
+    ]);
+    assert!(a.r.projects.place_window(OWNER, "7", &mine).await.is_ok());
+    let nameless = opts(&[("pid", Val::Num(510.0))]);
+    assert!(matches!(
+        a.r.projects.place_window(OWNER, "7", &nameless).await,
+        Err(Refused::Invalid(_))
+    ));
+    let odd = opts(&[
+        ("title", Val::Str("x".into())),
+        ("workspace", Val::Str("1".into())),
+    ]);
+    assert!(matches!(
+        a.r.projects.place_window(OWNER, "7", &odd).await,
+        Err(Refused::Invalid(_))
+    ));
+    assert!(matches!(
+        a.r.projects.place_window(OWNER, "1", &title).await,
+        Err(Refused::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn place_window_says_when_too_many_wait() {
+    let a = action_rig_with(
+        FakeDesk {
+            full: true,
+            ..FakeDesk::default()
+        },
+        Ident {
+            pid: 500,
+            flatpak: None,
+            unit: None,
+        },
+    )
+    .await;
+    let title = opts(&[("title", Val::Str("notes".into()))]);
+    assert!(matches!(
+        a.r.projects.place_window(OWNER, "7", &title).await,
+        Err(Refused::TooMany(_))
+    ));
+}
+
+#[tokio::test]
+async fn open_terminal_switches_only_on_a_click() {
+    let a = action_rig().await;
+    let dir = a.project_dir.path().display().to_string();
+    let none = BTreeMap::new();
+    let argv = vec!["cargo".to_owned(), "test".to_owned()];
+    a.r.projects
+        .open_terminal(OWNER, "7", "", &argv, &none)
+        .await
+        .unwrap();
+    assert_eq!(
+        a.desk.take(),
+        [format!("terminal 7 {dir} cargo test false")]
+    );
+    *a.desk.focused.lock().unwrap() = Some(500);
+    a.r.projects
+        .open_terminal(OWNER, "7", &dir, &[], &none)
+        .await
+        .unwrap();
+    assert_eq!(a.desk.take(), [format!("terminal 7 {dir}  true")]);
+
+    // A folder that is not one; a relative path; too many arguments.
+    for cwd in ["/nonexistent/strata-test", "relative"] {
+        assert!(matches!(
+            a.r.projects
+                .open_terminal(OWNER, "7", cwd, &[], &none)
+                .await,
+            Err(Refused::Invalid(_))
+        ));
+    }
+    let line = vec!["echo".to_owned(), "a\nb".to_owned()];
+    assert!(matches!(
+        a.r.projects
+            .open_terminal(OWNER, "7", "", &line, &none)
+            .await,
+        Err(Refused::Invalid(_))
+    ));
+    let many: Vec<String> = (0..=ARGV_MAX).map(|i| i.to_string()).collect();
+    assert!(matches!(
+        a.r.projects
+            .open_terminal(OWNER, "7", "", &many, &none)
+            .await,
+        Err(Refused::Invalid(_))
+    ));
+    assert!(a.desk.take().is_empty());
+}
+
+#[tokio::test]
+async fn open_terminal_is_refused_to_a_flatpak() {
+    let a = action_rig_with(
+        FakeDesk::default(),
+        Ident {
+            pid: 500,
+            flatpak: Some(APP.into()),
+            unit: None,
+        },
+    )
+    .await;
+    *a.desk.focused.lock().unwrap() = Some(500);
+    assert!(matches!(
+        a.r.projects
+            .open_terminal(OWNER, "7", "", &[], &BTreeMap::new())
+            .await,
+        Err(Refused::Sandboxed(_))
+    ));
+    assert!(a.desk.take().is_empty());
+}
+
+#[test]
+fn a_place_is_a_real_folder_and_not_too_wide() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("build");
+    std::fs::create_dir(&sub).unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let p = place(
+        sub.to_str().unwrap(),
+        "",
+        Some(Path::new("/nonexistent-home")),
+    )
+    .unwrap();
+    assert_eq!(p.label, "build");
+    assert_eq!(Path::new(&p.path), sub.canonicalize().unwrap().as_path());
+    let p = place(sub.to_str().unwrap(), "Build\noutput", None).unwrap();
+    assert_eq!(p.label, "Build output");
+    assert!(place("relative/dir", "", None).is_err());
+    assert!(place(file.to_str().unwrap(), "", None).is_err());
+    assert!(place("/", "", None).is_err());
+    // The home folder itself, even by another spelling.
+    let home = dir.path();
+    let spelled = format!("{}/build/..", home.display());
+    assert!(place(&spelled, "", Some(home)).is_err());
+}
+
+#[tokio::test]
+async fn places_are_published_and_go_with_the_app() {
+    let a = action_rig().await;
+    let build = a.project_dir.path().join("build");
+    std::fs::create_dir(&build).unwrap();
+    let raw = vec![opts(&[
+        ("path", Val::Str(build.display().to_string())),
+        ("label", Val::Str("build".into())),
+    ])];
+    a.r.projects.set_places(OWNER, "7", &raw).await.unwrap();
+    let part = a.r.hub.snapshot().parts[PLACES_PART].clone();
+    assert_eq!(
+        part,
+        json!([{"app": APP, "appName": "Editor", "project": 7,
+                "path": build.canonicalize().unwrap().display().to_string(), "label": "build"}])
+    );
+    // Too many, a bad key, a missing path: nothing changes.
+    let many: Vec<_> = (0..=PLACES_MAX).map(|_| raw[0].clone()).collect();
+    assert!(matches!(
+        a.r.projects.set_places(OWNER, "7", &many).await,
+        Err(Refused::TooMany(_))
+    ));
+    let odd = vec![opts(&[
+        ("path", Val::Str("/tmp".into())),
+        ("icon", Val::Str("x".into())),
+    ])];
+    assert!(matches!(
+        a.r.projects.set_places(OWNER, "7", &odd).await,
+        Err(Refused::Invalid(_))
+    ));
+    let pathless = vec![opts(&[("label", Val::Str("x".into()))])];
+    assert!(matches!(
+        a.r.projects.set_places(OWNER, "7", &pathless).await,
+        Err(Refused::Invalid(_))
+    ));
+    assert_eq!(
+        a.r.hub.snapshot().parts[PLACES_PART]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // [] clears them.
+    a.r.projects.set_places(OWNER, "7", &[]).await.unwrap();
+    assert_eq!(a.r.hub.snapshot().parts[PLACES_PART], json!([]));
+
+    // The app leaves: its places go, and so do the windows it waits for.
+    a.r.projects.set_places(OWNER, "7", &raw).await.unwrap();
+    a.r.projects.owner_gone(OWNER);
+    assert_eq!(a.r.hub.snapshot().parts[PLACES_PART], json!([]));
+    until(|| {
+        a.desk
+            .calls
+            .lock()
+            .unwrap()
+            .contains(&format!("forget {APP}"))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_revoke_takes_the_places() {
+    // Approved by the store, so the store can revoke it.
+    let r = rig();
+    r.store(APP, "yes");
+    let (_proc_dir, proc) = fake_proc(&[]);
+    let desk = Arc::new(FakeDesk::default());
+    r.projects.use_actions(Actions {
+        desk: desk.clone(),
+        given: Arc::new(Given::default()),
+        proc,
+        caller_of: Arc::new(|_| crate::extapp::Caller::default()),
+        hub: r.hub.clone(),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let build = dir.path().join("build");
+    std::fs::create_dir(&build).unwrap();
+    r.projects.set_projects(&json!([
+        {"id": 7, "name": "strata", "path": dir.path().display().to_string(), "open": true}
+    ]));
+    r.register(OWNER, APP).await.unwrap();
+    let raw = vec![opts(&[("path", Val::Str(build.display().to_string()))])];
+    r.projects.set_places(OWNER, "7", &raw).await.unwrap();
+    assert_eq!(
+        r.hub.snapshot().parts[PLACES_PART]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let no = HashMap::from([(APP.to_owned(), vec!["no".to_owned()])]);
+    r.projects.store_changed(GRANT_ID, Some(&no)).await;
+    assert_eq!(r.hub.snapshot().parts[PLACES_PART], json!([]));
+    until(|| {
+        desk.calls
+            .lock()
+            .unwrap()
+            .contains(&format!("forget {APP}"))
+    })
+    .await;
+}
+
 // Over a private bus (skipped without dbus-daemon).
 
 mod bus {
@@ -760,6 +1372,36 @@ mod bus {
         assert_eq!(list.len(), 3);
         let active: String = call(&app, "Active", &()).await.unwrap();
         assert_eq!(active, "7");
+
+        // The actions answer with their own errors (no desktop here).
+        let err = call::<()>(
+            &app,
+            "Show",
+            &(
+                "7",
+                std::collections::HashMap::<String, zbus::zvariant::Value>::new(),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error_name(err),
+            "art.calebstew.Strata.Projects1.Error.Unavailable"
+        );
+        let err = call::<()>(
+            &app,
+            "SetPlaces",
+            &(
+                "99",
+                Vec::<std::collections::HashMap<String, zbus::zvariant::Value>>::new(),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error_name(err),
+            "art.calebstew.Strata.Projects1.Error.NoSuchProject"
+        );
 
         // A connection that never registered hears nothing.
         assert!(

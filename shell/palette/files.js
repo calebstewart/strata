@@ -146,11 +146,12 @@ function fileUrl(path) {
 // --- places ----------------------------------------------------------------
 
 // Every place, in order: the projects (open first, as the palette lists
-// them) each followed by its hosted agents' worktrees, then Home,
-// Downloads, the app's folder when it is none of those, and `/`. `projects`
-// is the projects part, `agents` the agents part, `colors` maps a
-// project's colour index to a colour (or null).
-function places(projects, agents, body, colors) {
+// them) each followed by its hosted agents' worktrees and the folders apps
+// added to it (Projects1's SetPlaces, #554), then Home, Downloads, the
+// app's folder when it is none of those, and `/`. `projects` is the
+// projects part, `agents` the agents part, `appPlaces` the projectPlaces
+// part, `colors` maps a project's colour index to a colour (or null).
+function places(projects, agents, body, colors, appPlaces) {
     const home = normalize(body?.home || "/");
     const out = [];
     const seen = {};
@@ -179,6 +180,17 @@ function places(projects, agents, body, colors) {
                     name: (p.name || baseName(p.path)) + " · " + (a.branch || baseName(a.worktree)),
                     hint: "agent",
                     glyph: "⑂",
+                    project: p.id
+                });
+        // The app's verified name is the hint: the label is the app's.
+        for (const a of appPlaces ?? [])
+            if (a.path && a.project === p.id)
+                add({
+                    kind: "app",
+                    path: normalize(a.path),
+                    name: (p.name || baseName(p.path)) + " · " + (a.label || baseName(a.path)),
+                    hint: a.appName || a.app,
+                    glyph: "◆",
                     project: p.id
                 });
     }

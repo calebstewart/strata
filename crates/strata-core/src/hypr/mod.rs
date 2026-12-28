@@ -311,6 +311,21 @@ pub enum Dispatch {
         workspace: String,
         monitor: String,
     },
+    /// Starts `argv` (through Hyprland's shell, each argument quoted) with
+    /// a rule that maps its windows on `workspace` without showing it or
+    /// taking focus.
+    ExecSilent {
+        argv: Vec<String>,
+        workspace: String,
+    },
+}
+
+/// `argv` as one `sh` command line: each argument single-quoted.
+pub fn shell_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|a| format!("'{}'", a.replace('\'', r"'\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl Dispatch {
@@ -362,6 +377,16 @@ impl Dispatch {
                     workspace_selector(workspace)
                 )
             }
+            (DispatchSyntax::Lua, Self::ExecSilent { argv, workspace }) => format!(
+                "hl.dsp.exec_cmd({}, {{ workspace = {} }})",
+                lua_str(&shell_line(argv)),
+                lua_str(&format!("{} silent", workspace_selector(workspace)))
+            ),
+            (DispatchSyntax::Hyprlang, Self::ExecSilent { argv, workspace }) => format!(
+                "exec [workspace {} silent] {}",
+                workspace_selector(workspace),
+                shell_line(argv)
+            ),
         }
     }
 }
@@ -505,6 +530,23 @@ impl Hypr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_silent_quotes_every_argument() {
+        let exec = Dispatch::ExecSilent {
+            argv: vec!["alacritty".into(), "it's; rm -rf ~".into(), "a\nb".into()],
+            workspace: "strata".into(),
+        };
+        assert_eq!(
+            exec.render(DispatchSyntax::Hyprlang),
+            r#"exec [workspace name:strata silent] 'alacritty' 'it'\''s; rm -rf ~' 'a
+b'"#
+        );
+        assert_eq!(
+            exec.render(DispatchSyntax::Lua),
+            r#"hl.dsp.exec_cmd("'alacritty' 'it'\\''s; rm -rf ~' 'a\nb'", { workspace = "name:strata silent" })"#
+        );
+    }
 
     #[test]
     fn lua_dispatchers() {

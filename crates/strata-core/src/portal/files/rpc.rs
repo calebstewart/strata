@@ -368,6 +368,9 @@ impl Files {
                     .map(PathBuf::from),
             );
         }
+        // Not the folders apps add to a project's places (Projects1, #554):
+        // one inside the project would take its files from the project's
+        // recent files, which any app could then hide.
         roots
     }
 
