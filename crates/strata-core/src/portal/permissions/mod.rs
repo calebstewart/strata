@@ -19,7 +19,9 @@
 //! One answered in Nix (#524) is held in memory too. **App badges' urgent
 //! pulse** (#561) is the same in [`crate::badges::TABLE`]: one id,
 //! [`crate::badges::URGENT_ID`], an entry per app, with no label (the id is
-//! shared, so the app is named from its desktop entry).
+//! shared, so the app is named from its desktop entry). **Projects1's
+//! grant** (#554) is the same in [`crate::project::bus::TABLE`], under the
+//! one id [`crate::project::bus::GRANT_ID`].
 //!
 //! **Set in Nix** (#521). `programs.strata.permissions` gives explicit
 //! answers, `["yes"]` or `["no"]`, for the tables in [`NIX_TABLES`]. A
@@ -107,7 +109,7 @@ const RESAVED: [&str; 1] = ["screencast"];
 /// The tables the frontend keeps answers in. `location` holds an accuracy
 /// and a time, `inhibit` the kinds allowed (written by GNOME Settings):
 /// they can be revoked but not set, as can the restore tokens.
-pub const TABLES: [Table; 16] = [
+pub const TABLES: [Table; 17] = [
     table("devices", true, true),
     table("screenshot", true, true),
     table("background", true, true),
@@ -124,12 +126,13 @@ pub const TABLES: [Table; 16] = [
     table(crate::tiles::TABLE, true, false),
     table(crate::commands::TABLE, true, false),
     table(crate::badges::TABLE, true, false),
+    table(crate::project::bus::TABLE, true, false),
 ];
 
 /// The tables `programs.strata.permissions` sets. Not `location`, `inhibit`,
 /// `usb` or the restore tokens, whose values are not yes or no. The tiles
 /// and commands ones are held in memory ([`NixGrant::portal`]).
-pub const NIX_TABLES: [&str; 10] = [
+pub const NIX_TABLES: [&str; 11] = [
     "devices",
     "screenshot",
     "background",
@@ -140,6 +143,7 @@ pub const NIX_TABLES: [&str; 10] = [
     crate::tiles::TABLE,
     crate::commands::TABLE,
     crate::badges::TABLE,
+    crate::project::bus::TABLE,
 ];
 
 pub fn known(name: &str) -> Option<Table> {
@@ -290,6 +294,7 @@ impl NixGrant {
         self.table != crate::tiles::TABLE
             && self.table != crate::commands::TABLE
             && self.table != crate::badges::TABLE
+            && self.table != crate::project::bus::TABLE
     }
 }
 
@@ -327,6 +332,7 @@ pub fn nix_grants(
             || !yes_or_no(&p.values)
             || (p.table == crate::commands::TABLE && p.id != p.app)
             || (p.table == crate::badges::TABLE && p.id != crate::badges::URGENT_ID)
+            || (p.table == crate::project::bus::TABLE && p.id != crate::project::bus::GRANT_ID)
         {
             tracing::warn!(
                 "permissions: ignoring {}/{} for {:?} ({:?}) set in Nix",

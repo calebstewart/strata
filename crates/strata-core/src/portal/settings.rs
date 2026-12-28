@@ -168,6 +168,9 @@ pub struct Settings {
     /// one at a time: a slower one that read an older file can't finish
     /// last and leave apps on stale values.
     reloading: tokio::sync::Mutex<()>,
+    /// Counts the reloads that read the file, for what else reads theme.json
+    /// (the project hues of Projects1, [`crate::project::bus`]).
+    reloads: tokio::sync::watch::Sender<u64>,
 }
 
 impl Settings {
@@ -186,11 +189,17 @@ impl Settings {
             current: Mutex::new(current),
             connection: OnceLock::new(),
             reloading: tokio::sync::Mutex::new(()),
+            reloads: tokio::sync::watch::Sender::new(0),
         })
     }
 
     pub fn current(&self) -> Option<Appearance> {
         *self.current.lock().unwrap()
+    }
+
+    /// Changes after each reload that read theme.json.
+    pub fn reloads(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.reloads.subscribe()
     }
 
     /// The connection `SettingChanged` goes out on.
@@ -208,6 +217,7 @@ impl Settings {
             .await
             .map_err(|e| e.to_string())??;
         let previous = self.current.lock().unwrap().replace(next);
+        self.reloads.send_modify(|n| *n = n.wrapping_add(1));
         let before: HashMap<_, _> = previous
             .map(|a| a.values())
             .unwrap_or_default()

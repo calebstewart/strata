@@ -28,6 +28,7 @@
 //! `snapshotIntervalSecs`. Diffing the list is simpler and more robust than
 //! interpreting each event.
 
+pub mod bus;
 pub mod first_open;
 pub mod idle;
 mod monitors;

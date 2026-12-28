@@ -518,6 +518,7 @@ let
             background."com.example.App" = false;
             wallpaper."com.example.App" = true;
             notifications."org.signal.Signal" = true;
+            projects."dev.zed.Zed" = true;
             gamemode."com.example.Game" = true;
             realtime."com.example.Game" = false;
           };
@@ -1444,6 +1445,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     {"table":"gamemode","id":"gamemode","app":"com.example.Game","values":["yes"]},
     {"table":"devices","id":"microphone","app":"com.example.App","values":["yes"]},
     {"table":"notifications","id":"notification","app":"org.signal.Signal","values":["yes"]},
+    {"table":"strata-projects","id":"projects","app":"dev.zed.Zed","values":["yes"]},
     {"table":"realtime","id":"realtime","app":"com.example.Game","values":["no"]},
     {"table":"screenshot","id":"screenshot","app":"com.example.App","values":["yes"]},
     {"table":"devices","id":"speakers","app":"com.example.App","values":["yes"]},
