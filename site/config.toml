@@ -8,7 +8,7 @@
 # with @/, so nothing is root-absolute.
 base_url = "https://calebstew.art/strata"
 title = "strata"
-description = "A tiling desktop environment for Hyprland, built around terminals, browser views and agents."
+description = "A tiling desktop environment for Hyprland, built around terminals, a browser and agents."
 default_language = "en"
 
 compile_sass = false
