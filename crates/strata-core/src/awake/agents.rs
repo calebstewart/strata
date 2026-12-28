@@ -9,8 +9,9 @@
 //! the cap are changes of time alone.
 //!
 //! **The cap**: one session holds for at most `max_hours` in a row. Past
-//! it, the session stops holding until its state next changes (a new
-//! prompt, an answer to a dialog), which says the user has been by. That
+//! it, the session stops holding until a turn starts after it (a new
+//! prompt, an answer to a dialog), which says the user has been by. Its
+//! own turn ending, with a background task still running, does not. That
 //! bounds a background task that never ends, such as a dev server.
 
 use std::collections::HashMap;
@@ -39,7 +40,9 @@ pub struct Holder {
 }
 
 impl Holder {
-    pub fn to_json(&self) -> Value {
+    /// `held`: an inhibitor holding suspend off is held for it now (not
+    /// while logind refuses it, nor while let go for a suspend).
+    pub fn to_json(&self, held: bool) -> Value {
         json!({
             "id": format!("a:{}", self.id),
             "source": "agent",
@@ -48,7 +51,7 @@ impl Holder {
             "reason": self.reason,
             "what": ["sleep"],
             "since": self.since,
-            "held": true,
+            "held": held,
         })
     }
 }
@@ -90,7 +93,7 @@ impl Tracker {
                 since: now,
                 capped_at: None,
             });
-            if track.capped_at.is_some_and(|at| w.state_since > at) {
+            if w.running && track.capped_at.is_some_and(|at| w.state_since > at) {
                 *track = Track {
                     since: now,
                     capped_at: None,
@@ -157,6 +160,15 @@ mod tests {
             title: format!("title {id}"),
             reason: None,
             state_since,
+            running: true,
+        }
+    }
+
+    /// Done, its background task still running.
+    fn task_only(id: &str, state_since: i64) -> Working {
+        Working {
+            running: false,
+            ..w(id, state_since)
         }
     }
 
@@ -169,9 +181,9 @@ mod tests {
         let mut t = Tracker::new(Some(4));
         let first = t.holders(vec![w("a", 0)], 10);
         assert_eq!(first[0].since, 10);
-        assert_eq!(first[0].to_json()["id"], "a:a");
-        assert_eq!(first[0].to_json()["source"], "agent");
-        assert_eq!(first[0].to_json()["what"], json!(["sleep"]));
+        assert_eq!(first[0].to_json(true)["id"], "a:a");
+        assert_eq!(first[0].to_json(true)["source"], "agent");
+        assert_eq!(first[0].to_json(true)["what"], json!(["sleep"]));
         // Still working: the same since.
         assert_eq!(t.holders(vec![w("a", 0), w("b", 5)], 20)[0].since, 10);
         // It stopped, and starts again: afresh.
@@ -191,6 +203,18 @@ mod tests {
         let again = t.holders(vec![w("a", 6 * H + 5)], 6 * H + 10);
         assert_eq!(ids(&again), ["a"]);
         assert_eq!(again[0].since, 6 * H + 10);
+    }
+
+    #[test]
+    fn its_own_turn_ending_keeps_the_cap() {
+        let mut t = Tracker::new(Some(4));
+        t.holders(vec![w("a", 0)], 0);
+        assert!(t.holders(vec![w("a", 0)], 4 * H + 1).is_empty());
+        // The turn ends by itself; the dev server runs on: still capped.
+        assert!(t.holders(vec![task_only("a", 5 * H)], 5 * H).is_empty());
+        assert!(t.holders(vec![task_only("a", 5 * H)], 9 * H + 2).is_empty());
+        // You prompt it: it holds again.
+        assert_eq!(ids(&t.holders(vec![w("a", 10 * H)], 10 * H)), ["a"]);
     }
 
     #[test]

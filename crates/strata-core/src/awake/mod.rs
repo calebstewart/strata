@@ -185,6 +185,9 @@ struct Holders {
     idle: Value,
     /// The agent sessions working now, oldest first ([`agents`]).
     agents: Vec<agents::Holder>,
+    /// An inhibitor that holds suspend off is held now (the agents', or
+    /// keep awake's, which stands for it): the sessions' `held`.
+    agents_held: bool,
 }
 
 struct WindowHolder {
@@ -224,7 +227,7 @@ impl Holders {
             }
         }
         // A session's title is no app's name: never left out.
-        shown.extend(self.agents.iter().map(agents::Holder::to_json));
+        shown.extend(self.agents.iter().map(|h| h.to_json(self.agents_held)));
         Value::Array(shown)
     }
 }
@@ -283,6 +286,8 @@ struct Inner {
     agents_paused: Option<u64>,
     /// Suspends let go for so far.
     pauses: u64,
+    /// The agent host was attached when the sessions last said.
+    host_attached: bool,
 }
 
 impl Inner {
@@ -479,13 +484,8 @@ impl Awake {
         let any_kept = !kept.is_empty();
         if kept.iter().any(|(kind, _)| *kind == Kind::Agents) {
             inner.agents = true;
-            inner.agents_kept_until = Some(now + AGENTS_GRACE_MS);
             tracing::info!("keep awake: kept the agents' hold across a restart");
-            let this = self.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(AGENTS_GRACE_MS as u64)).await;
-                this.end_agents_grace().await;
-            });
+            self.start_agents_grace(&mut inner, now);
         }
         match saved {
             Some(saved) if saved.on && saved.until.is_none_or(|u| u > now) => {
@@ -552,6 +552,15 @@ impl Awake {
         }
         let now = (self.clock)();
         let mut inner = self.inner.lock().await;
+        // The host went away (a dropped connection, a restart of the
+        // sidecar): its sessions' background tasks may run on, unknown
+        // until it is back. Held on as after a restart of strata-core.
+        let detached = inner.host_attached && !host_attached;
+        inner.host_attached = host_attached;
+        if detached && inner.agents && !want && inner.agents_kept_until.is_none() {
+            tracing::info!("keep awake: the agent host left; the agents' hold waits for it");
+            self.start_agents_grace(&mut inner, now);
+        }
         let grace =
             !want && !host_attached && inner.agents_kept_until.is_some_and(|until| now < until);
         if !grace {
@@ -610,7 +619,19 @@ impl Awake {
         });
     }
 
-    /// A hold kept across a restart, once its grace is over, goes unless a
+    /// The agents' hold stays for [`AGENTS_GRACE_MS`] with no session
+    /// working, unless the host attaches first: after a restart, or while
+    /// the host is away.
+    fn start_agents_grace(self: &Arc<Self>, inner: &mut Inner, now: i64) {
+        inner.agents_kept_until = Some(now + AGENTS_GRACE_MS);
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(AGENTS_GRACE_MS as u64)).await;
+            this.end_agents_grace().await;
+        });
+    }
+
+    /// A hold kept for the host, once its grace is over, goes unless a
     /// session is working by then.
     async fn end_agents_grace(self: &Arc<Self>) {
         let working = !self
@@ -619,11 +640,17 @@ impl Awake {
             .unwrap_or_else(|e| e.into_inner())
             .agents
             .is_empty();
+        let now = (self.clock)();
         let mut inner = self.inner.lock().await;
-        if inner.agents_kept_until.take().is_none() || working || !inner.agents {
+        // A later grace has its own timer.
+        if inner.agents_kept_until.is_none_or(|until| now < until) {
             return;
         }
-        tracing::info!("keep awake: no agent session is working since the restart");
+        inner.agents_kept_until = None;
+        if working || !inner.agents {
+            return;
+        }
+        tracing::info!("keep awake: no agent session is working, and the host is not back");
         inner.agents = false;
         self.reconcile(&mut inner).await;
         self.publish(&inner);
@@ -675,7 +702,9 @@ impl Awake {
         inner.until = minutes.map(|m| (self.clock)() + i64::from(m) * 60_000);
         inner.minutes = minutes;
         self.reconcile(&mut inner).await;
-        if let Some(err) = inner.error.clone().filter(|_| !was_on) {
+        // Only keep awake's own refusal: one of the agents' hold (being
+        // retried) is not this call's.
+        if let Some(err) = inner.error.clone().filter(|_| on && !was_on) {
             let refused = inner.wanted().unwrap_or(Kind::Idle);
             inner.on = false;
             inner.until = None;
@@ -814,7 +843,8 @@ impl Awake {
     /// The part: the switch and the holders.
     fn value(&self, inner: &Inner) -> Value {
         let mut value = inner.to_json();
-        let holders = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        let mut holders = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        holders.agents_held = inner.held.is_some();
         value["holders"] = holders.to_json();
         value["idle"] = holders.idle.clone();
         value

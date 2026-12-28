@@ -6,8 +6,9 @@
 //! compaction, the model answering), or while a background task or
 //! sub-agent of a hosted session that is open in the host still runs, even
 //! after its turn ended. It does not work while it waits on the user (a
-//! permission, a question, a held message), nor once done, idle or failed:
-//! a forgotten question must not keep a laptop up all night.
+//! permission, a question), nor once done, idle or failed: a forgotten
+//! question must not keep a laptop up all night. A held message from
+//! another session does not stop a running turn, so it changes nothing.
 //!
 //! A `running` session not heard from for [`STALL_MS`] is stale, not
 //! working: a missed `Stop` or `Interrupt` hook (a terminal session) leaves
@@ -35,6 +36,8 @@ pub struct Working {
     /// When its current state began (`Agent.since`): a new prompt or an
     /// answer moves it.
     pub state_since: i64,
+    /// It is running a turn (not only a background task).
+    pub running: bool,
 }
 
 /// Why `agent` is working at `now`, if it is: `Some(reason)`, the reason
@@ -60,10 +63,6 @@ pub fn working(agent: &Agent, live: Option<&Live>, now: i64) -> Option<Option<St
         }
     }
     if agent.state != AgentState::Running || now - agent.seen_at > STALL_MS {
-        return None;
-    }
-    // A held message waits on the user, as a dialog does.
-    if live.is_some_and(|l| !l.held.is_empty()) {
         return None;
     }
     Some(live.and_then(|l| l.tool.clone()))
@@ -140,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_message_waits_on_the_user() {
+    fn a_held_message_leaves_a_running_turn_working() {
         let mut live = Live::default();
         live.held = vec![crate::agents::live::Held {
             key: "k".into(),
@@ -153,8 +152,9 @@ mod tests {
         }];
         assert_eq!(
             working(&hosted(AgentState::Running), Some(&live), NOW),
-            None
+            Some(None)
         );
+        assert_eq!(working(&hosted(AgentState::Done), Some(&live), NOW), None);
     }
 
     #[test]

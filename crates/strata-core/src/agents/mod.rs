@@ -1009,6 +1009,7 @@ impl AgentService {
                 id: agent.id,
                 reason,
                 state_since: agent.since,
+                running: agent.state == AgentState::Running,
             })
             .collect();
         (list, inner.upgrade.attached)

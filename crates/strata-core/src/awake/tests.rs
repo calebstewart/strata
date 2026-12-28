@@ -965,3 +965,57 @@ async fn a_suspend_by_hand_leaves_keep_awake_and_its_timer_alone() {
     s.pass(121).await;
     assert_eq!(part(&s.hub)["on"], false);
 }
+
+#[tokio::test]
+async fn turning_keep_awake_off_ignores_the_agents_refusal() {
+    let (awake, fake, hub) = setup();
+    fake.refuse.store(true, Ordering::SeqCst);
+    awake.set_agents(vec![working("a")], true).await;
+    assert!(awake.set(false, None).await.is_ok());
+    // Listed, but not held: the tile shows the refusal, not "Held".
+    let p = part(&hub);
+    assert_eq!(p["holders"][0]["held"], false);
+    assert_eq!(p["error"], "access denied");
+    fake.refuse.store(false, Ordering::SeqCst);
+    awake.set(true, None).await.unwrap();
+    awake.set(false, None).await.unwrap();
+    assert_eq!(part(&hub)["holders"][0]["held"], true);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_suspend_by_hand_shows_the_sessions_not_held() {
+    let (awake, _fake, hub) = setup();
+    awake.set_agents(vec![working("a")], true).await;
+    assert_eq!(part(&hub)["holders"][0]["held"], true);
+    awake.let_go_for_suspend("suspend anyway").await;
+    assert_eq!(part(&hub)["holders"][0]["held"], false);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hold_waits_for_a_host_that_left() {
+    let s = setup_all();
+    s.awake.set_agents(vec![working("a")], true).await;
+    // The host leaves: its sessions are not known to work any more.
+    s.awake.set_agents(vec![], false).await;
+    assert_eq!(held(&s.fake), 1);
+    // Back within the minute, the task still running: held throughout.
+    s.pass(20).await;
+    s.awake.set_agents(vec![working("a")], true).await;
+    assert_eq!(held(&s.fake), 1);
+    assert_eq!(taken(&s.fake), [Kind::Agents]);
+    // It leaves again and stays away: the hold goes after the minute.
+    s.awake.set_agents(vec![], false).await;
+    s.pass(59).await;
+    assert_eq!(held(&s.fake), 1);
+    s.pass(2).await;
+    assert_eq!(held(&s.fake), 0);
+}
+
+#[tokio::test]
+async fn a_session_ending_without_a_host_lets_go_at_once() {
+    let (awake, fake, _hub) = setup();
+    // No host at all (terminal sessions only).
+    awake.set_agents(vec![working("a")], false).await;
+    awake.set_agents(vec![], false).await;
+    assert_eq!(held(&fake), 0);
+}
