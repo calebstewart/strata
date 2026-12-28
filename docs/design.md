@@ -457,10 +457,14 @@ Everything an agent, a page or a tool wrote is untrusted: replies, tool input an
 - **No turn is counted twice.** A hosted agent's transcript isn't read while it is hosted. After a hand-off, entries up to the last SDK result are skipped.
 - **Estimates, labelled as such.** On a subscription nothing is billed per token.
 
+### No browser for agents or projects
+
+- **One browser, the research space's.** It is Chromium with its own profile, logged in as you, and belongs to no project. Agents reach the web through their own fetch and search tools, never through it.
+- **Rejected: agents reading and driving the browser** over a desktop MCP server and CDP (#441). CDP controls the whole profile, so every project's agents would share your logged-in sessions with no way to scope them to one project, and agents are managed, not watched: nobody would see a page being driven. Rejected with it: hosted agents in the research space, without a worktree.
+- **Rejected: per-project browser views** (#440): an MV3 extension over native messaging for per-project tab groups, or `--app` windows per tab, sending a tab from research to a project, and "new project from research". Projects have terminals and agents but no browser: the browser is the research space's.
+
 ## Not built yet
 
-- **Chromium integration.** An MV3 extension over native messaging for per-project tab groups, sending a tab from research to a project, and "new project from research". The open risk is that Chromium's tab strip may stay visible, since there is no `userChrome.css`. A prototype comparing an extension-managed window with `--app` windows per tab comes first.
-- **Desktop MCP and CDP for agents.** Agents would read and drive a project's browser views, and research agents would work in the research space without a worktree.
 - **Intake:** `search_history` hits as rows with Resume and Open in the project tab, rather than only as the tool's output.
 
 ## Risks
