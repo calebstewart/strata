@@ -169,7 +169,7 @@ The bind names are in [usage.md](usage.md#keys).
 | `spaces.escape` | `true` | `Esc` closes a shown space (Lua config only); each space can opt out with its own `.escape` |
 | `spaces.comms.enable` / `.key` | `true` / `"C"` | The comms space |
 | `spaces.comms.classes` | `signal`, `vesktop`, `equibop`, `legcord`, `discord` | Window classes placed in comms |
-| `spaces.comms.apps` | `{ }` | Apps started at login, each in its own unit `app-strata-<appId>.service`: `name = command`, or `name = { command; appId; autostart; environment; }` when the desktop id differs from the name, the app should start only on the key (`autostart = false`, with `startOnToggle`), or its unit needs environment variables |
+| `spaces.comms.apps` | `{ }` | Apps started at login, each in its own unit `app-<appId>.service`: `name = command`, or `name = { command; appId; autostart; environment; }` when the desktop id differs from the name, the app should start only on the key (`autostart = false`, with `startOnToggle`), or its unit needs environment variables |
 | `spaces.research.enable` / `.key` | `true` / `"R"` | The research space |
 | `spaces.research.package` | `programs.chromium`'s, else Chromium | The research browser |
 | `spaces.research.dataDir` | `$XDG_DATA_HOME/strata/research-chromium` | Its profile |
@@ -207,7 +207,7 @@ programs.strata.spaces.custom.notes = {
 | Option | Default | |
 |---|---|---|
 | `terminal.package` | `pkgs.alacritty` | The terminal strata opens and restores. It is run as `<exe> --working-directory <dir> [-e <cmd>]` |
-| `terminal.appId` | the desktop id of a known `terminal.package` (`Alacritty`, `foot`, `com.mitchellh.ghostty`, `kitty`, `org.wezfurlong.wezterm`), else its package name | The terminal's desktop file id: strata's terminals run in `app-strata-<id>-<random>.scope`, so portals see the terminal's id |
+| `terminal.appId` | the desktop id of a known `terminal.package` (`Alacritty`, `foot`, `com.mitchellh.ghostty`, `kitty`, `org.wezfurlong.wezterm`), else its package name | The terminal's desktop file id: strata's terminals run in `app-<id>-<random>.scope`, so portals see the terminal's id |
 | `terminal.restoreCommands` | `nvim`, `vim`, `hx`, `less`, `man`, `htop`, `btop`, `top` | Programs restarted when a project's terminals are restored |
 
 ## Projects

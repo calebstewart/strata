@@ -535,7 +535,7 @@ mod tests {
         let mut launched = launch_argv(&config, &cwd, Some(&cmd));
         // The scope is named after the terminal's desktop id.
         let unit = launched.remove(3);
-        assert!(unit.starts_with("--unit=app-strata-Alacritty-"), "{unit}");
+        assert!(unit.starts_with("--unit=app-Alacritty-"), "{unit}");
         assert_eq!(
             launched,
             [

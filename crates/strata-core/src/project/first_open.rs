@@ -211,7 +211,7 @@ mod tests {
         let argv = app_launch_in(&config, &dirs, "org.example.Editor").unwrap();
         assert_eq!(argv[..3], ["systemd-run", "--user", "--scope"]);
         assert!(
-            argv[3].starts_with(r"--unit=app-strata-org.example.Editor-"),
+            argv[3].starts_with(r"--unit=app-org.example.Editor-"),
             "{argv:?}"
         );
         assert_eq!(argv[4..], ["--", "editor", "--new"]);

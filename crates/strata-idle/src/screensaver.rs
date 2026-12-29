@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn named_by_unit_then_by_the_name_given() {
-        let id = unit("app-strata-chromium\\x2dbrowser-ab12.scope");
+        let id = unit("app-chromium\\x2dbrowser-ab12.scope");
         assert_eq!(id.as_deref(), Some("chromium-browser"));
         assert_eq!(who(id, "Chromium"), "chromium-browser");
         assert_eq!(who(None, "  Chromium "), "Chromium");
@@ -668,7 +668,7 @@ mod tests {
     /// strata names a unit `app` when its app has no id.
     #[test]
     fn a_unit_with_no_id_leaves_the_name_given() {
-        let id = unit("app-strata-app-ab12.scope");
+        let id = unit("app-app-ab12.scope");
         assert_eq!(id, None);
         assert_eq!(who(id, "Chromium"), "Chromium");
     }

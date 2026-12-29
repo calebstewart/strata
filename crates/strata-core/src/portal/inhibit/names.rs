@@ -1,7 +1,7 @@
 //! The name shown for an app id: its desktop entry's `Name`.
 //!
 //! The portal passes the app id: a Flatpak's, or for a host app the one the
-//! frontend reads off its systemd scope (`app-strata-<id>-<random>.scope`,
+//! frontend reads off its systemd scope (`app-<id>-<random>.scope`,
 //! which `app.launch` names; see palette/launch.rs). An app with no id (one
 //! started from a terminal) is "An app", and its reason does the
 //! explaining.

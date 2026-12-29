@@ -83,7 +83,7 @@ pub fn parse_exec(exec: &str) -> Result<Vec<String>, String> {
 }
 
 /// The longest application id kept in a unit name, escaped. A unit name
-/// may be 255 bytes; this leaves room for `app-strata-`, the suffix and
+/// may be 255 bytes; this leaves room for `app-`, the suffix and
 /// `.scope`.
 const MAX_ESCAPED: usize = 200;
 
@@ -91,7 +91,7 @@ const MAX_ESCAPED: usize = 200;
 /// unit name the way `systemd-escape` does: ASCII letters, digits, `_`
 /// and `.` stay (a leading `.` does not), everything else becomes `\xNN`
 /// per byte, `-` included. The portal frontend unescapes it again and reads
-/// the app id from the scope's name (`app-<launcher>-<id>-<random>.scope`,
+/// the app id from the scope's name (`app-<id>-<random>.scope`,
 /// systemd's desktop-environment convention), so apps launched here reach
 /// portals with their real id. Cut at a whole escape past
 /// [`MAX_ESCAPED`]; "app" when nothing is left.
@@ -129,14 +129,14 @@ pub fn fallback_id(program: &str) -> &str {
 }
 
 /// `launcher`, then, when it is `systemd-run`, the unit name
-/// `app-strata-<app id>-<suffix>` (systemd's desktop-environment
-/// convention for a scope, `strata` the launcher field) and `--`, since
-/// what follows may start with a dash. Any other launcher (app2unit, or
-/// none) is left as it is: it names the unit itself.
+/// `app-<app id>-<suffix>` (systemd's desktop-environment
+/// convention for a scope, without the launcher part that new code should
+/// not set) and `--`, since what follows may start with a dash. Any other
+/// launcher (app2unit, or none) is left as it is: it names the unit itself.
 pub fn unit_prefix(launcher: &[String], app_id: &str, suffix: &str) -> Vec<String> {
     let mut full = launcher.to_vec();
     if full.first().is_some_and(|p| is_systemd_run(p)) {
-        full.push(format!("--unit=app-strata-{}-{suffix}", unit_name(app_id)));
+        full.push(format!("--unit=app-{}-{suffix}", unit_name(app_id)));
         full.push("--".into());
     }
     full
@@ -144,7 +144,7 @@ pub fn unit_prefix(launcher: &[String], app_id: &str, suffix: &str) -> Vec<Strin
 
 /// The full command for launching `argv`: the configured launcher, a unit
 /// name when the launcher is `systemd-run` (so `systemctl --user status
-/// app-strata-<name>-<suffix>.scope` finds it), then the app, wrapped in the
+/// app-<name>-<suffix>.scope` finds it), then the app, wrapped in the
 /// terminal for `Terminal=true` entries.
 pub fn command(
     config: &TerminalConfig,
@@ -248,7 +248,7 @@ mod tests {
                 "--user",
                 "--scope",
                 "--quiet",
-                "--unit=app-strata-org.mozilla.firefox-ab12",
+                "--unit=app-org.mozilla.firefox-ab12",
                 "--",
                 "firefox",
                 "--new-window",
@@ -271,7 +271,7 @@ mod tests {
         let unit = cmd.iter().find(|a| a.starts_with("--unit=")).unwrap();
         assert_eq!(
             unit,
-            r"--unit=app-strata-\x2d\x2dunit\x3devil\x20name\x2f..\x2fx-ab12"
+            r"--unit=app-\x2d\x2dunit\x3devil\x20name\x2f..\x2fx-ab12"
         );
         assert!(!unit.contains('/') && !unit.contains(' '));
     }
@@ -300,7 +300,7 @@ mod tests {
     fn a_dash_in_the_id_is_escaped_so_it_only_separates_fields() {
         assert_eq!(unit_name("my-app"), r"my\x2dapp");
         let cmd = command(&config(), &s(&["my-app"]), "my-app.desktop", false, "ab12").unwrap();
-        assert!(cmd.contains(&r"--unit=app-strata-my\x2dapp-ab12".to_string()));
+        assert!(cmd.contains(&r"--unit=app-my\x2dapp-ab12".to_string()));
     }
 
     #[test]
@@ -319,7 +319,7 @@ mod tests {
                 "systemd-run",
                 "--user",
                 "--scope",
-                "--unit=app-strata-com.mitchellh.ghostty-01",
+                "--unit=app-com.mitchellh.ghostty-01",
                 "--",
             ])
         );
@@ -328,6 +328,33 @@ mod tests {
             s(&["app2unit", "--"])
         );
         assert!(unit_prefix(&[], "foot", "01").is_empty());
+    }
+
+    /// No launcher part (`app-strata-<id>`): systemd says new code should
+    /// not set one. The id still comes back whole, a dash in it included.
+    #[test]
+    fn the_portal_reads_the_id_back_off_a_scope_named_here() {
+        let launcher = s(&["systemd-run", "--user", "--scope"]);
+        for id in [
+            "firefox",
+            "org.mozilla.firefox",
+            "my-app",
+            "strata-design",
+            "my_app",
+            "app",
+        ] {
+            let argv = unit_prefix(&launcher, id, "ab12");
+            let unit = argv[3].strip_prefix("--unit=").unwrap();
+            assert_eq!(unit, format!("app-{}-ab12", unit_name(id)));
+            let cgroup = format!(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}.scope\n"
+            );
+            assert_eq!(
+                strata_ipc::unit::portal_unit_id(&cgroup).as_deref(),
+                Some(id),
+                "{unit}"
+            );
+        }
     }
 
     #[test]

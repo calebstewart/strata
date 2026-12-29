@@ -163,10 +163,7 @@ async fn new_project_gets_a_workspace_and_a_terminal() {
     assert_eq!(cwd, &f.repo_path());
     assert_eq!(argv[..3], ["systemd-run", "--user", "--scope"]);
     // In a scope named for the terminal's desktop id (palette/launch.rs).
-    assert!(
-        argv[3].starts_with("--unit=app-strata-Alacritty-"),
-        "{argv:?}"
-    );
+    assert!(argv[3].starts_with("--unit=app-Alacritty-"), "{argv:?}");
     assert_eq!(argv[4..6], ["--", "alacritty"]);
     assert_eq!(
         argv[6..],
@@ -982,10 +979,7 @@ async fn a_scratch_starts_in_the_project_and_toggles_in_and_out_of_hiding() {
     assert_eq!(launches.len(), 1);
     let (argv, cwd) = &launches[0];
     assert_eq!(cwd, &f.repo_path());
-    assert!(
-        argv[3].starts_with("--unit=app-strata-Alacritty-"),
-        "{argv:?}"
-    );
+    assert!(argv[3].starts_with("--unit=app-Alacritty-"), "{argv:?}");
     let root = f.repo_path().to_string_lossy().into_owned();
     assert_eq!(
         argv[5..],
@@ -2621,10 +2615,7 @@ async fn an_empty_project_can_open_a_terminal_and_commands_instead() {
     let (argv, cwd) = &launches[1];
     assert_eq!(cwd, &f.repo_path());
     assert_eq!(argv[..3], ["systemd-run", "--user", "--scope"]);
-    assert!(
-        argv[3].starts_with("--unit=app-strata-firefox-"),
-        "{argv:?}"
-    );
+    assert!(argv[3].starts_with("--unit=app-firefox-"), "{argv:?}");
     assert_eq!(argv[4..], ["--", "firefox", "--new-window"]);
 
     // Opened again before either maps: nothing more.

@@ -138,7 +138,7 @@ let
 
   # A terminal in the focused project's directory, or in $HOME when the
   # workspace is no project's. In its own scope like the terminals strata-core
-  # starts, named the same way (`app-strata-<terminal id>-<random>.scope`,
+  # starts, named the same way (`app-<terminal id>-<random>.scope`,
   # app-unit.nix), and on the project's workspace, so strata-core remembers it
   # and brings it back after a reboot.
   projectTerminal = pkgs.writeShellScript "strata-terminal" ''

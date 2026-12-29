@@ -1110,7 +1110,7 @@ pub struct TerminalConfig {
     pub class: String,
     /// The terminal's desktop file id, without `.desktop` (`Alacritty`,
     /// `foot`, `com.mitchellh.ghostty`). A `systemd-run` launcher names each
-    /// terminal's scope after it (`app-strata-<id>-<random>.scope`), so
+    /// terminal's scope after it (`app-<id>-<random>.scope`), so
     /// portals and anything else that reads the app id off the cgroup see
     /// the terminal's.
     pub app_id: String,
