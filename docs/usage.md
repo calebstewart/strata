@@ -771,6 +771,7 @@ The package installs completions for bash, zsh and fish, so `strata <Tab>` compl
 | `strata record [toggle \| start \| stop]` | [Screen recordings](#screen-recordings) |
 | `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
 | `strata shortcuts list \| remove <app> [<id>]` | [App shortcuts](#app-shortcuts): list them, or take one (or all of an app's) back |
+| `strata permissions whoami <pid \| window>` | The [app id the portals find](permissions.md#which-id-an-app-has) for a running app, and its key for `programs.strata.permissions` |
 | `strata sound [level 60 \| +5 \| -5]`, `strata sound mute [on \| off \| toggle]` | strata's own [sound level](#sounds) and mute |
 | `strata sound volume-changed` | Play the [volume keys' sound](#sounds), if it is on: for your own volume binds, after they change the volume |
 | `strata location [on \| off]` | [Location](configuration.md#location) for every app, and whether one reads it |

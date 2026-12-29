@@ -283,30 +283,58 @@ pub fn proc_caller_of() -> CallerOf {
     Arc::new(|pid| read_caller(Path::new("/proc"), pid))
 }
 
+/// What `/proc` says a process is, for the claim checks and for
+/// `permissions.whoami`, so the two cannot disagree.
+pub(crate) struct Process {
+    /// Its `.flatpak-info`: None outside a Flatpak.
+    pub info: Option<String>,
+    /// The app `info` names.
+    pub flatpak: Option<String>,
+    /// Its `/proc/<pid>/cgroup`.
+    pub cgroup: String,
+}
+
+/// Why a process cannot be told.
+#[derive(Debug)]
+pub(crate) enum Untold {
+    /// Its root or cgroup cannot be read: `NotFound` when it is gone.
+    Io(std::io::Error),
+    /// In a Flatpak sandbox, with no app id to its name.
+    NoAppId,
+}
+
+/// The process `pid`, read from `proc` (`/proc`). Blocking.
+pub(crate) fn read_process(proc: &Path, pid: u32) -> Result<Process, Untold> {
+    let dir = proc.join(pid.to_string());
+    let info = flatpak_info_in(&dir.join("root")).map_err(Untold::Io)?;
+    let cgroup = std::fs::read_to_string(dir.join("cgroup")).map_err(Untold::Io)?;
+    let flatpak = info.as_deref().and_then(|t| flatpak_info(t).0);
+    if info.is_some() && flatpak.is_none() {
+        return Err(Untold::NoAppId);
+    }
+    Ok(Process {
+        info,
+        flatpak,
+        cgroup,
+    })
+}
+
 /// The caller `pid`, read from `proc` (`/proc`). Whatever cannot be read
 /// makes it [`Caller::unknown`], never a host app.
-fn read_caller(proc: &Path, pid: u32) -> Caller {
-    let dir = proc.join(pid.to_string());
-    let read = flatpak_info_in(&dir.join("root"))
-        .and_then(|info| Ok((info, std::fs::read_to_string(dir.join("cgroup"))?)));
-    let (info, cgroup) = match read {
-        Ok(r) => r,
-        Err(err) => {
-            tracing::debug!("cannot tell what process {pid} is: {err}");
+pub(crate) fn read_caller(proc: &Path, pid: u32) -> Caller {
+    let process = match read_process(proc, pid) {
+        Ok(p) => p,
+        Err(why) => {
+            tracing::debug!("cannot tell what process {pid} is: {why:?}");
             return Caller::unknown();
         }
     };
-    let flatpak = info.as_deref().and_then(|t| flatpak_info(t).0);
-    if info.is_some() && flatpak.is_none() {
-        // In a Flatpak sandbox, with no app id to its name.
-        return Caller::unknown();
-    }
     Caller {
         // The portal looks for a Flatpak first.
-        snap: flatpak.is_none() && in_snap(&cgroup),
-        flatpak,
-        unit: portal_unit_id(&cgroup),
-        all_devices: info.as_deref().is_some_and(flatpak_all_devices),
+        snap: process.flatpak.is_none() && in_snap(&process.cgroup),
+        unit: portal_unit_id(&process.cgroup),
+        all_devices: process.info.as_deref().is_some_and(flatpak_all_devices),
+        flatpak: process.flatpak,
         unknown: false,
     }
 }

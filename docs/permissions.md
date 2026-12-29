@@ -21,6 +21,29 @@ The unit is the outermost one under your user manager, named by [systemd's conve
 - **An app can register an id itself.** GTK 4, Qt 6, Firefox and Chromium all contain the call. The portal has no way to ask for that id, so strata cannot see it. The portal's documentation expects to deprecate the interface.
 - **Chromium moves itself** to a unit it names, `app-org.chromium.Chromium-<pid>.scope`, or `app-com.google.Chrome-<pid>.scope` in Chrome. So strata's research browser is `com.google.Chrome` or Chromium to the portals, whatever its window class. An app built on Chromium inherits the name unless it changes it. With no `org.chromium.Chromium.desktop` installed, that leaves it with no id: Spotify is one. Electron uses the app's own name since version 41 ([electron#49988](https://github.com/electron/electron/pull/49988)), and Brave still has the wrong one ([brave-browser#62542](https://github.com/brave/brave-browser/issues/62542)).
 
+### Which id an app has
+
+`strata permissions whoami <pid|window>` shows what the portal finds for a running app: its unit, the id read from it, whether the portal can use that id's desktop entry, and the key for [`programs.strata.permissions`](configuration.md#app-permissions). Take a window's address from `strata window list`.
+
+```
+$ strata permissions whoami 0x617246227ca0
+pid            699040
+window         0x617246227ca0 spotify
+runs as        a host app (outside a sandbox)
+unit           app-org.chromium.Chromium-699040.scope
+unit's id      org.chromium.Chromium
+desktop entry  org.chromium.Chromium.desktop: none the portal can use (missing, hidden, or its program is not there)
+portal's id    none: it shares the answers of "Unidentified apps"
+Nix key        none for the portals' permissions
+
+An app can register another id with the portal itself, which strata cannot see.
+```
+
+- **For a program in a terminal**, give its own pid. A window's is the terminal's, and under tmux the two are in different units.
+- **For strata's own kinds** (`tiles`, `commands`, `attention`, `projects`, `share`), the key is the id the app states ([below](#stratas-own-services)), which may differ from the portal's.
+- **For a Snap**, strata doesn't know the name. `snap routine portal-info <pid>` prints it, and the id is `snap.<name>`.
+- **An X11 window** carries a pid the app gave. When that may be a pid inside a Flatpak's sandbox, the command says so and asks for the pid.
+
 ### strata's own services
 
 Tiles, palette commands, badges, Projects1, Share1 and Permissions1 take the id the app states, and check it:
