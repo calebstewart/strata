@@ -30,6 +30,12 @@
 //! user set stays: the item is left off the card, and the portal asks each
 //! time.
 //!
+//! **Overlay tiles** (#577): `tiles:<tile-id>` is one tile's grant, at most
+//! [`tiles::PER_APP_MAX`] a request. The app says what the tile will be in the
+//! `tiles` option ([`TileAsk`]: label, kind, whether it has a menu), and the
+//! row says it as the tile's own card does. A tile not described, or not
+//! properly, is `unsupported`, before Nix and the store are asked.
+//!
 //! **The answer.** Allow selected stores `yes` for the ticked rows and
 //! nothing for the others, which stay pending (the surface's own card asks
 //! when the app first uses it). Deny all stores `no` for every row. Not now
@@ -51,9 +57,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde_json::{json, Value};
 use tokio::task::AbortHandle;
 
-use crate::extapp::{clip, plain_id, Approval, BoxFuture, Grants};
+use crate::extapp::{clip, plain_id, want_bool, want_str, Approval, BoxFuture, Grants, Val};
 use crate::grants::{self, Permission};
 use crate::portal::dialog::{Answer, Ask, Dialogs};
+use crate::tiles;
 
 pub const NAME: &str = "art.calebstew.Strata.Permissions";
 pub const PATH: &str = "/art/calebstew/Strata/Permissions";
@@ -63,6 +70,7 @@ pub const VERSION: u32 = 1;
 pub const KIND: &str = "permissions";
 /// Items in one request.
 pub const ITEMS_MAX: usize = 16;
+/// An id's length, a tile's `tiles:` aside.
 pub const ID_MAX: usize = 32;
 /// Apps with a card waiting at once.
 pub const PENDING_APPS_MAX: usize = 8;
@@ -118,6 +126,8 @@ pub enum Reason {
     Direct,
     /// The user chose to be asked every time.
     Ask,
+    /// A tile the app did not describe, or not properly.
+    Invalid,
 }
 
 impl Reason {
@@ -135,6 +145,7 @@ impl Reason {
             Self::Unidentified => "unidentified",
             Self::Direct => "direct",
             Self::Ask => "ask",
+            Self::Invalid => "invalid",
         }
     }
 }
@@ -199,6 +210,106 @@ impl Asker {
     }
 }
 
+/// What the app says of a tile it asks for, from the `tiles` option: what it
+/// will pass to `Register`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileAsk {
+    /// Cut to [`tiles::LABEL_MAX`]; may be empty, as at `Register`.
+    pub label: String,
+    pub kind: tiles::Kind,
+    /// It will have `items`.
+    pub menu: bool,
+}
+
+impl TileAsk {
+    /// `None` without a known `kind`, or with a key of the wrong type.
+    /// Unknown keys are ignored.
+    pub fn parse(said: &BTreeMap<String, Val>) -> Option<Self> {
+        let label = match said.get("label") {
+            Some(v) => clip(want_str("label", v).ok()?, tiles::LABEL_MAX),
+            None => String::new(),
+        };
+        let kind = tiles::Kind::parse(want_str("kind", said.get("kind")?).ok()?)?;
+        let menu = match said.get("menu") {
+            Some(v) => want_bool("menu", v).ok()?,
+            None => false,
+        };
+        Some(Self { label, kind, menu })
+    }
+}
+
+/// The tiles an app described, by tile id.
+pub type TileAsks = HashMap<String, TileAsk>;
+
+/// The tile id of a `tiles:<tile-id>` item.
+fn tile_of(item: &str) -> Option<&str> {
+    item.strip_prefix(grants::TILES)?.strip_prefix(':')
+}
+
+/// One item as it is asked: a grant, and what the card says of it.
+#[derive(Debug, Clone)]
+struct Row {
+    /// The item, as the app gave it.
+    id: String,
+    /// Its table's key in [`Batch::grants`], and its kind in Nix.
+    kind: &'static str,
+    portal: bool,
+    store_id: String,
+    /// What Nix names it by, under `kind`: the app, or the tile's key.
+    nix: String,
+    name: String,
+    lines: Vec<String>,
+    omitted: Vec<&'static str>,
+    /// Stored with the answer.
+    label: String,
+}
+
+impl Row {
+    /// `name` is the app's.
+    fn of(p: &'static Permission, app: &str, name: &str, sandboxed: bool) -> Self {
+        let (lines, omitted) = p.lines(name, sandboxed);
+        Self {
+            id: p.id.to_owned(),
+            kind: p.id,
+            portal: p.portal,
+            store_id: p.store_id(app),
+            nix: app.to_owned(),
+            name: p.name.to_owned(),
+            lines,
+            omitted,
+            label: if p.labelled {
+                name.to_owned()
+            } else {
+                String::new()
+            },
+        }
+    }
+
+    fn of_tile(item: &str, tile: &str, ask: &TileAsk, app: &str) -> Self {
+        let key = tiles::key(app, tile);
+        Self {
+            id: item.to_owned(),
+            kind: grants::TILES,
+            portal: false,
+            store_id: key.clone(),
+            nix: key,
+            name: grants::tile_name(tiles::shown_label(&ask.label, tile)),
+            lines: vec![ask.kind.card_words(ask.menu).to_owned()],
+            omitted: Vec::new(),
+            label: ask.label.clone(),
+        }
+    }
+
+    /// Its place on the card: the registry's order, then the tiles, which
+    /// keep the request's (the sorts are stable).
+    fn order(&self) -> usize {
+        grants::ALL
+            .iter()
+            .position(|p| p.id == self.kind)
+            .unwrap_or(grants::ALL.len())
+    }
+}
+
 /// An item's answer in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
@@ -212,8 +323,8 @@ enum Held {
 impl Held {
     /// A portal's values as the portal reads them: exactly one of `yes`,
     /// `no` and `ask`, and anything else is no answer.
-    fn of(p: &Permission, values: Option<&[String]>) -> Self {
-        if p.portal {
+    fn of(portal: bool, values: Option<&[String]>) -> Self {
+        if portal {
             return match values {
                 Some([v]) if v == "yes" => Self::Approved,
                 Some([v]) if v == "no" => Self::Denied,
@@ -274,7 +385,8 @@ struct Inner {
 
 pub struct Batch {
     dialogs: Arc<Dialogs>,
-    /// (permission id, app id): `true` allowed, `false` denied.
+    /// (permission id, app id), or for a tile ([`grants::TILES`],
+    /// `<app-id>/<tile-id>`): `true` allowed, `false` denied.
     nix: HashMap<(String, String), bool>,
     inner: Mutex<Inner>,
     /// A store table for each permission, by its id.
@@ -284,12 +396,18 @@ pub struct Batch {
     share_labels: OnceLock<CommandLabels>,
 }
 
-/// The ids strata can ask for ahead.
+/// The ids strata can ask for ahead; `tiles` stands for `tiles:<tile-id>`.
 pub fn known() -> Vec<String> {
-    grants::ALL.iter().map(|p| p.id.to_owned()).collect()
+    grants::ALL
+        .iter()
+        .map(|p| p.id)
+        .chain([grants::TILES])
+        .map(str::to_owned)
+        .collect()
 }
 
-/// The ids, checked: 1 to [`ITEMS_MAX`] of them, each plain and given once.
+/// The ids, checked: 1 to [`ITEMS_MAX`] of them, each plain (or `tiles:` and
+/// a tile's id) and given once, and at most [`tiles::PER_APP_MAX`] tiles.
 pub fn check_items(items: &[String]) -> Result<(), Refused> {
     if items.is_empty() {
         return Err(Refused::Invalid("ask for at least one permission".into()));
@@ -301,19 +419,31 @@ pub fn check_items(items: &[String]) -> Result<(), Refused> {
     }
     let mut seen = HashSet::new();
     for id in items {
-        if !plain_id(id, ID_MAX) {
+        let valid = match tile_of(id) {
+            Some(tile) => tiles::valid_tile_id(tile),
+            None => plain_id(id, ID_MAX),
+        };
+        if !valid {
             return Err(Refused::Invalid(format!("{id:?} is not a permission id")));
         }
         if !seen.insert(id.as_str()) {
             return Err(Refused::Invalid(format!("{id} is asked for twice")));
         }
     }
+    if items.iter().filter(|id| tile_of(id).is_some()).count() > tiles::PER_APP_MAX {
+        return Err(Refused::Invalid(format!(
+            "an app has at most {} tiles",
+            tiles::PER_APP_MAX
+        )));
+    }
     Ok(())
 }
 
 impl Batch {
     /// `nix`: (permission id, app id, allowed), from
-    /// `programs.strata.permissions`.
+    /// `programs.strata.permissions`. A tile's is ([`grants::TILES`],
+    /// `<app-id>/<tile-id>`, allowed), from
+    /// [`crate::config::Config::nix_tiles`].
     pub fn new(
         dialogs: Arc<Dialogs>,
         nix: impl IntoIterator<Item = (String, String, bool)>,
@@ -352,32 +482,48 @@ impl Batch {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn grants_for(&self, p: &Permission) -> Option<Arc<dyn Grants>> {
-        self.grants.get()?.get(p.id).cloned()
+    fn grants_for(&self, row: &Row) -> Option<Arc<dyn Grants>> {
+        self.grants.get()?.get(row.kind).cloned()
     }
 
     /// The store's answer for `app`: `None` when it did not answer.
-    async fn lookup(&self, p: &Permission, app: &str) -> Option<Held> {
-        let grants = self.grants_for(p)?;
-        match grants.lookup(&p.store_id(app), app).await {
-            Ok(values) => Some(Held::of(p, values.as_deref())),
+    async fn lookup(&self, row: &Row, app: &str) -> Option<Held> {
+        let grants = self.grants_for(row)?;
+        match grants.lookup(&row.store_id, app).await {
+            Ok(values) => Some(Held::of(row.portal, values.as_deref())),
             Err(err) => {
                 tracing::warn!(
                     "permissions1: the permission store did not answer for {app}'s {} ({err})",
-                    p.id
+                    row.id
                 );
                 None
             }
         }
     }
 
-    /// Asks for `items` (checked with [`check_items`]) for `asker`. Returns
-    /// the card's request number (0 with no card) and each item as it is
-    /// now; the card's answer comes as `Answered`.
+    /// What `item` asks for, or why the app cannot have it. `name` is the
+    /// app's.
+    fn row(asker: &Asker, name: &str, item: &str, tiles: &TileAsks) -> Result<Row, Reason> {
+        if let Some(tile) = tile_of(item) {
+            let ask = tiles.get(tile).ok_or(Reason::Invalid)?;
+            return Ok(Row::of_tile(item, tile, ask, &asker.app));
+        }
+        let p = grants::get(item).ok_or(Reason::Unknown)?;
+        match asker.unsupported(p) {
+            Some(why) => Err(why),
+            None => Ok(Row::of(p, &asker.app, name, asker.sandboxed)),
+        }
+    }
+
+    /// Asks for `items` (checked with [`check_items`]) for `asker`, which
+    /// describes the tiles among them in `tiles`. Returns the card's request
+    /// number (0 with no card) and each item as it is now; the card's answer
+    /// comes as `Answered`.
     pub async fn request(
         self: &Arc<Self>,
         asker: &Asker,
         items: &[String],
+        tiles: &TileAsks,
     ) -> Result<(u32, Results), Refused> {
         check_items(items)?;
         if self.grants.get().is_none() {
@@ -389,34 +535,32 @@ impl Batch {
             n => n,
         };
         let mut results = Results::new();
-        // In the registry's order, as the card lists them.
-        let mut ask: Vec<&'static Permission> = Vec::new();
-        let mut granted: Vec<(&'static Permission, Reason)> = Vec::new();
+        let mut ask: Vec<Row> = Vec::new();
+        let mut granted: Vec<(Row, Reason)> = Vec::new();
         for id in items {
-            let Some(p) = grants::get(id) else {
-                results.insert(id.clone(), Item::new(Outcome::Unsupported, Reason::Unknown));
-                continue;
+            let row = match Self::row(asker, &name, id, tiles) {
+                Ok(row) => row,
+                Err(why) => {
+                    results.insert(id.clone(), Item::new(Outcome::Unsupported, why));
+                    continue;
+                }
             };
-            if let Some(why) = asker.unsupported(p) {
-                results.insert(id.clone(), Item::new(Outcome::Unsupported, why));
-                continue;
-            }
-            let (_, omitted) = p.lines(&name, asker.sandboxed);
-            let mut item = match self.nix.get(&(p.id.to_owned(), app.to_owned())) {
+            let omitted = row.omitted.clone();
+            let mut item = match self.nix.get(&(row.kind.to_owned(), row.nix.clone())) {
                 Some(true) => {
-                    granted.push((p, Reason::Nix));
+                    granted.push((row, Reason::Nix));
                     Item::new(Outcome::Approved, Reason::Nix)
                 }
                 Some(false) => Item::new(Outcome::Denied, Reason::Nix),
-                None => match self.lookup(p, app).await {
+                None => match self.lookup(&row, app).await {
                     Some(Held::Approved) => {
-                        granted.push((p, Reason::Stored));
+                        granted.push((row, Reason::Stored));
                         Item::new(Outcome::Approved, Reason::Stored)
                     }
                     Some(Held::Denied) => Item::new(Outcome::Denied, Reason::Stored),
                     Some(Held::Ask) => Item::new(Outcome::Pending, Reason::Ask),
                     Some(Held::None) => {
-                        ask.push(p);
+                        ask.push(row);
                         Item::new(Outcome::Pending, Reason::Asking)
                     }
                     None => Item::new(Outcome::Pending, Reason::Store),
@@ -425,22 +569,18 @@ impl Batch {
             item.omitted = omitted;
             results.insert(id.clone(), item);
         }
-        let order = |p: &&Permission| grants::ALL.iter().position(|q| q.id == p.id);
-        ask.sort_by_key(order);
-        granted.sort_by_key(|(p, _)| order(p));
+        // As the card lists them.
+        ask.sort_by_key(Row::order);
+        granted.sort_by_key(|(row, _)| row.order());
         if ask.is_empty() {
             return Ok((0, results));
         }
         let mut inner = self.lock();
         if inner.dismissed.contains(app) {
-            for p in &ask {
-                results.insert(
-                    p.id.to_owned(),
-                    Item {
-                        reason: Some(Reason::Dismissed),
-                        ..results[p.id].clone()
-                    },
-                );
+            for row in &ask {
+                if let Some(item) = results.get_mut(&row.id) {
+                    item.reason = Some(Reason::Dismissed);
+                }
             }
             return Ok((0, results));
         }
@@ -454,7 +594,7 @@ impl Batch {
         }
         inner.next = inner.next.wrapping_add(1).max(1);
         let request = inner.next;
-        let body = self.card_body(&name, asker.sandboxed, app, &ask, &granted);
+        let body = self.card_body(&name, app, &ask, &granted);
         let dialog = Ask {
             kind: KIND.into(),
             app_id: app.to_owned(),
@@ -471,16 +611,15 @@ impl Batch {
         );
         let me = self.clone();
         let id = app.to_owned();
-        let label = name.clone();
-        let asked: Vec<&'static Permission> = ask.clone();
+        let asking = ask.iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
+        tracing::info!("permissions1: asking for {app}: {}", asking.join(", "));
         let mut so_far = results.clone();
         let task = tokio::spawn(async move {
             let answer = me.dialogs.ask(dialog).await;
             // Not aborted from here on: the answer is stored whole, even if
             // the app leaves meanwhile.
             me.answering(&id, request);
-            me.answered(&id, &label, request, &asked, answer, &mut so_far)
-                .await;
+            me.answered(&id, request, &ask, answer, &mut so_far).await;
         });
         if let Some(card) = inner.cards.get_mut(app) {
             if card.request == request {
@@ -488,42 +627,31 @@ impl Batch {
             }
         }
         drop(inner);
-        tracing::info!(
-            "permissions1: asking for {app}: {}",
-            ask.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")
-        );
         Ok((request, results))
     }
 
     /// The `permissions` dialog's body (docs/protocol.md).
-    fn card_body(
-        &self,
-        name: &str,
-        sandboxed: bool,
-        app: &str,
-        ask: &[&'static Permission],
-        granted: &[(&'static Permission, Reason)],
-    ) -> Value {
+    fn card_body(&self, name: &str, app: &str, ask: &[Row], granted: &[(Row, Reason)]) -> Value {
         let rows: Vec<Value> = ask
             .iter()
-            .map(|p| {
-                let mut lines = p.lines(name, sandboxed).0;
-                if p.id == grants::COMMANDS.id {
+            .map(|row| {
+                let mut lines = row.lines.clone();
+                if row.kind == grants::COMMANDS.id {
                     let labels = self.labels.get().map(|l| l(app)).unwrap_or_default();
                     if !labels.is_empty() {
                         lines = labels;
                     }
                 }
-                if p.id == grants::SHARE.id {
+                if row.kind == grants::SHARE.id {
                     let labels = self.share_labels.get().map(|l| l(app)).unwrap_or_default();
                     lines.extend(labels.iter().map(|l| crate::sendto::listed(l)));
                 }
-                json!({ "id": p.id, "name": p.name, "lines": lines })
+                json!({ "id": row.id, "name": row.name, "lines": lines })
             })
             .collect();
         let locked: Vec<Value> = granted
             .iter()
-            .map(|(p, why)| json!({ "id": p.id, "name": p.name, "by": why.as_str() }))
+            .map(|(row, why)| json!({ "id": row.id, "name": row.name, "by": why.as_str() }))
             .collect();
         json!({
             "title": format!("Let {name} use these?"),
@@ -537,18 +665,17 @@ impl Batch {
     async fn answered(
         self: &Arc<Self>,
         app: &str,
-        name: &str,
         request: u32,
-        asked: &[&'static Permission],
+        asked: &[Row],
         answer: Answer,
         results: &mut Results,
     ) {
         // 0 is an answer: `answer` "allow" with the ticked ids in
         // `allowed`, or "deny". 1 is Not now, anything else no shell. An
         // answer of another shape stores nothing.
-        let choice: Option<HashMap<&'static str, bool>> = match answer.response {
+        let choice: Option<HashMap<&str, bool>> = match answer.response {
             0 => match answer.results.get("answer").and_then(Value::as_str) {
-                Some("deny") => Some(asked.iter().map(|p| (p.id, false)).collect()),
+                Some("deny") => Some(asked.iter().map(|r| (r.id.as_str(), false)).collect()),
                 Some("allow") => {
                     let ticked: HashSet<&str> = answer
                         .results
@@ -559,8 +686,9 @@ impl Batch {
                     Some(
                         asked
                             .iter()
-                            .filter(|p| ticked.contains(p.id))
-                            .map(|p| (p.id, true))
+                            .map(|r| r.id.as_str())
+                            .filter(|id| ticked.contains(id))
+                            .map(|id| (id, true))
                             .collect(),
                     )
                 }
@@ -573,17 +701,17 @@ impl Batch {
             (None, 2) => Reason::Unshown,
             (None, _) => Reason::Dismissed,
         };
-        for p in asked {
+        for row in asked {
             let item = results
-                .get_mut(p.id)
+                .get_mut(&row.id)
                 .expect("every asked item has a result");
-            let Some(&allow) = choice.as_ref().and_then(|c| c.get(p.id)) else {
+            let Some(&allow) = choice.as_ref().and_then(|c| c.get(row.id.as_str())) else {
                 item.reason = Some(unanswered);
                 continue;
             };
             // Answered elsewhere meanwhile (its own card, Permissions
             // mode): that answer stands.
-            match self.lookup(p, app).await {
+            match self.lookup(row, app).await {
                 Some(Held::Approved) => {
                     item.outcome = Outcome::Approved;
                     item.reason = Some(Reason::Stored);
@@ -604,12 +732,10 @@ impl Batch {
                     continue;
                 }
             }
-            let label = if p.labelled { name } else { "" };
-            let stored = match self.grants_for(p) {
-                Some(g) => g.answer(&p.store_id(app), app, allow, label).await,
+            let stored = match self.grants_for(row) {
+                Some(g) => g.answer(&row.store_id, app, allow, &row.label).await,
                 None => Err(zbus::Error::Failure("no permission store".into())),
             };
-            let item = results.get_mut(p.id).expect("asked");
             match stored {
                 Ok(()) => {
                     item.outcome = if allow {
@@ -622,7 +748,7 @@ impl Batch {
                 Err(err) => {
                     tracing::warn!(
                         "permissions1: the permission store did not keep {app}'s {} ({err})",
-                        p.id
+                        row.id
                     );
                     item.reason = Some(Reason::Store);
                 }

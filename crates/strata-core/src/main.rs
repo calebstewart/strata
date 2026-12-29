@@ -560,6 +560,11 @@ async fn run(config: Config) -> Result<(), String> {
             .map(move |(app, allow)| (id.to_owned(), app.clone(), *allow))
     })
     .chain(permissions1::nix_portal(&nix_grants))
+    .chain(
+        nix_tiles
+            .iter()
+            .map(|(tile, allow)| (grants::TILES.to_owned(), tile.clone(), *allow)),
+    )
     .collect();
     let theme_path = config.theme.clone().map(PathBuf::from);
     let projects = project::ProjectService::new(
