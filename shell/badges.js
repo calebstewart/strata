@@ -120,3 +120,41 @@ function windowFor(windows, app, entryOf) {
     }
     return null;
 }
+
+// What a chip's click, or Enter on the palette's badge row, does: focus
+// the app's window (windowFor, from `window.list`), else start the app
+// from its desktop entry. `call` is StrataState.call, `entryOf(id)` the
+// desktop entry for an app id or window class (DesktopEntries). `done(true)`
+// once it focused or launched, `done(false)` when there was nothing to do
+// (no window, and no entry to start).
+function activate(badge, call, entryOf, done) {
+    const finish = done ?? (() => {});
+    const warn = what => err => {
+        if (err)
+            console.warn("strata: " + what + " failed:", JSON.stringify(err));
+    };
+    if (!badge?.app) {
+        finish(false);
+        return;
+    }
+    call("window.list", {}, (err, windows) => {
+        const w = err ? null : windowFor(windows, badge.app, cls => entryOf(cls)?.id);
+        if (w) {
+            call("window.focus", { address: w.address }, warn("window.focus"));
+            finish(true);
+            return;
+        }
+        const entry = entryOf(badge.app);
+        if (!entry?.execString) {
+            finish(false);
+            return;
+        }
+        call("app.launch", {
+            exec: entry.execString,
+            name: entry.id,
+            cwd: entry.workingDirectory || undefined,
+            terminal: entry.runInTerminal || undefined
+        }, warn("app.launch"));
+        finish(true);
+    });
+}

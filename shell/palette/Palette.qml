@@ -232,6 +232,7 @@ import "../notifications/centre.js" as Centre
 import "../nightlight.js" as NightLight
 import "../timers.js" as Timers
 import "../badges.js" as Badges
+import "badgelist.js" as BadgeRows
 
 PanelWindow {
     id: root
@@ -329,6 +330,11 @@ PanelWindow {
     property int pairSeq: 0
     property bool pairCancelled: false
     property var pairErrors: ({})
+    // Every app badge (#563, badgelist.js), from the overlay Apps box's
+    // "+N more" chip (BadgeList.show): Enter focuses or launches the app.
+    // `badgesFrom` as `devicesFrom` ("overlay": Esc closes).
+    property bool listingBadges: false
+    property string badgesFrom: "palette"
     readonly property var btAgent: StrataState.connected ? (StrataState.parts.bluetooth?.agent ?? "") : ""
     readonly property bool locked: StrataState.parts.notifications?.locked === true
     onLockedChanged: {
@@ -530,6 +536,11 @@ PanelWindow {
     onDeviceRowsChanged: if (open && listingDevices)
         refresh(false)
 
+    // The badges, as counts, pulses and progress change (#563).
+    readonly property string badgeState: listingBadges && StrataState.connected ? JSON.stringify(StrataState.parts.badges?.badges ?? []) : ""
+    onBadgeStateChanged: if (open && listingBadges)
+        refresh(false)
+
     // And the networks, as the scan finds them and joins move.
     readonly property string wifiRows: listingWifi ? wifiEntries().map(e => e.key + "\t" + e.hint).join("\n") : ""
     onWifiRowsChanged: if (open && listingWifi)
@@ -617,7 +628,7 @@ PanelWindow {
     readonly property string driveLabels: Drv.entries(StrataState.connected ? (StrataState.parts.drives ?? null) : null).map(e => e.label + " " + e.hint).join("\n")
 
     onDriveLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingBadges && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
             refresh(false);
     }
 
@@ -625,7 +636,7 @@ PanelWindow {
     readonly property string commandRows: JSON.stringify(StrataState.connected ? (StrataState.parts.commands?.commands ?? []) : [])
 
     onCommandRowsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingBadges && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
             refresh(false);
     }
 
@@ -634,12 +645,12 @@ PanelWindow {
     readonly property string timerIds: (StrataState.parts.timers ?? []).map(t => t.id).join(",")
 
     onTimerIdsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingBadges && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
             refresh(false);
     }
 
     onToggleLabelsChanged: {
-        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
+        if (open && !sending && !sharing && !choosing && !filing && !typing && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingBadges && !listingWifi && !clipping && !searchingHistory && !focusFor && !recordSound && !opensFor && !trayMenu && !appView)
             refresh(false);
     }
 
@@ -740,7 +751,7 @@ PanelWindow {
         // Windows are fetched fresh: they change far more often than
         // anything else the palette lists. Picking an agent or a clip
         // needs neither.
-        if (!sending && !sharing && !choosing && !filing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi && !searchingHistory && !trayMenu && !appView) {
+        if (!sending && !sharing && !choosing && !filing && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingBadges && !listingWifi && !searchingHistory && !trayMenu && !appView) {
             StrataState.call("window.list", {}, (err, list) => {
                 if (!err && open) {
                     windows = list;
@@ -923,6 +934,7 @@ PanelWindow {
         endKeysState();
         endPermissionsState();
         endDevicesState();
+        endBadgesState();
         endWifiState();
         endSecretState();
         endTrayMenuState();
@@ -1411,15 +1423,15 @@ PanelWindow {
             refreshOpeners(resetSelection);
             return;
         }
-        if (focusFor && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi) {
+        if (focusFor && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingBadges && !listingWifi) {
             refreshFocus(resetSelection);
             return;
         }
-        if (recordSound && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingWifi) {
+        if (recordSound && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingDevices && !listingBadges && !listingWifi) {
             refreshRecordSound(resetSelection);
             return;
         }
-        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : listingPermissions ? permissionEntries() : listingDevices ? deviceEntries() : listingWifi ? wifiEntries() : entries();
+        const all = clipping ? Clips.entries(clips, Date.now()) : listingDesigns ? designEntries() : listingKeys ? keyEntries() : listingPermissions ? permissionEntries() : listingDevices ? deviceEntries() : listingBadges ? badgeEntries() : listingWifi ? wifiEntries() : entries();
         const seq = ++rankSeq;
         // A reset requested by an earlier, still pending request still stands.
         resetOnRank = resetOnRank || resetSelection;
@@ -1428,17 +1440,17 @@ PanelWindow {
         const selected = results[current] ? results[current].entry : null;
         const was = current;
         const head = [];
-        const path = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi ? "" : pathQuery();
+        const path = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices || listingBadges || listingWifi ? "" : pathQuery();
         if (path)
             head.push({ entry: { kind: "action", glyph: "+", key: "open-project", label: "Open project " + path, hint: "project.open", path: path }, positions: [] });
         // `timer 10m tea`, `alarm 7:30` (#436): what Enter does, first.
-        if (StrataState.connected && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingWifi)
+        if (StrataState.connected && !clipping && !listingDesigns && !listingKeys && !listingPermissions && !listingBadges && !listingWifi)
             for (const e of Timers.head(query, Date.now(), clockText))
                 head.push({ entry: e, positions: [] });
 
         const items = all.map(e => ({ kind: e.kind, key: e.key, label: e.label, extra: e.extra || "" }));
         // Every clip can be listed (strata-core keeps 100 by default).
-        const limit = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi ? 200 : 50;
+        const limit = clipping || listingDesigns || listingKeys || listingPermissions || listingDevices || listingBadges || listingWifi ? 200 : 50;
         StrataState.call("palette.rank", { query: query, items: items, limit: limit }, (err, ranked) => {
             if (seq !== rankSeq)
                 return;
@@ -1460,7 +1472,8 @@ PanelWindow {
                 at = results.findIndex(r => (r.entry.kind === selected.kind || !!selected.grant) && r.entry.key === selected.key);
             // A permission's kind is its value, which Tab changes; a revoked
             // one is gone, and the row that took its place is selected.
-            if (at < 0 && !reset && selected && selected.grant && results.length > 0)
+            // So is a badge that cleared (#563).
+            if (at < 0 && !reset && selected && (selected.grant || selected.badgeApp) && results.length > 0)
                 at = Math.min(was, results.length - 1);
             confirming = at >= 0 && wasConfirming ? at : -1;
             current = Math.max(at, 0);
@@ -1525,6 +1538,8 @@ PanelWindow {
             saveOpeners(entry);
         } else if (entry.pairDevice) {
             pairDevice(entry.pairDevice);
+        } else if (entry.badgeApp) {
+            activateBadge(entry);
         } else if (entry.bluetoothPair) {
             showDevices("palette");
         } else if (entry.wifiNetwork) {
@@ -1931,7 +1946,7 @@ PanelWindow {
     // A menu, from "<app> menu…" (`from` "palette") or the overlay's chips
     // (`from` "overlay"). `target` is { id, name, stop }: TrayMenus.show's.
     function showTrayMenu(target, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingBadges || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         trayMenu = {
             id: target.id ?? "",
@@ -2390,7 +2405,7 @@ PanelWindow {
     // "App shortcuts…" (`from` "palette"), or an app's ConfigureShortcuts
     // (`from` "app", only `app`'s; Esc closes).
     function showKeys(app, from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingPermissions || listingDevices || listingBadges || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         listingKeys = true;
         keysApp = app ?? "";
@@ -2502,7 +2517,7 @@ PanelWindow {
     // "Pair a Bluetooth device…" (`from` "palette": Esc goes back to the
     // search) or `palette bluetooth` (`from` "bind": Esc closes).
     function showDevices(from) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingBadges || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         listingDevices = true;
         devicesFrom = from;
@@ -2592,6 +2607,71 @@ PanelWindow {
         refresh(true);
     }
 
+    // --- every app badge (#563) ----------------------------------------------
+
+    // The rows: badgelist.js's, with their apps' icons.
+    function badgeEntries() {
+        const part = StrataState.connected ? (StrataState.parts.badges ?? null) : null;
+        const icons = {};
+        for (const b of Badges.list(part))
+            if (b.app && !(b.app in icons))
+                icons[b.app] = iconFor(badgeEntryOf(b.app)?.icon);
+        return BadgeRows.entries(part, icons);
+    }
+
+    function badgeEntryOf(id) {
+        return id ? (DesktopEntries.byId(id) ?? DesktopEntries.heuristicLookup(id)) : null;
+    }
+
+    // The Apps box's "+N more" (`from` "overlay": Esc closes).
+    function showBadges(from) {
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
+            close();
+        listingBadges = true;
+        badgesFrom = from;
+        if (open) {
+            query = "";
+            input.text = "";
+            status = "";
+            confirming = -1;
+            refresh(true);
+            input.forceActiveFocus();
+        } else {
+            show();
+        }
+    }
+
+    // Enter on a badge: as a click on its chip in the shade. The answer to
+    // window.list comes later: a palette closed or moved on meanwhile is
+    // left alone.
+    function activateBadge(entry) {
+        Badges.activate(entry.badge, StrataState.call, badgeEntryOf, acted => {
+            if (!open || !listingBadges)
+                return;
+            if (acted)
+                close();
+            else
+                fail("Can't open " + entry.label);
+        });
+    }
+
+    function endBadgesState() {
+        listingBadges = false;
+    }
+
+    // Esc: back to the search, or closed when the shade opened it.
+    function endBadges() {
+        if (badgesFrom !== "palette") {
+            close();
+            return;
+        }
+        endBadgesState();
+        status = "";
+        query = "";
+        input.text = "";
+        refresh(true);
+    }
+
     // --- joining a Wi-Fi network (#432) -------------------------------------
 
     // The rows: wifi.js's, from the palette's SystemInfo, with strata-core's
@@ -2607,7 +2687,7 @@ PanelWindow {
     // closes). `target` is WifiJoin.show's: { ssid } goes straight to that
     // network's join, { other } to a hidden one's name.
     function showWifi(from, target) {
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingBadges || clipping || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         listingWifi = true;
         wifiFrom = from;
@@ -3140,7 +3220,7 @@ PanelWindow {
     // search) or `palette conversations` (`from` "bind": Esc closes).
     function showConversations(from) {
         // Over another mode: that one is left the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || clipping || focusFor || recordSound || opensFor || trayMenu || appView))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingBadges || listingWifi || clipping || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         searchingHistory = true;
         historyFrom = from;
@@ -3292,7 +3372,7 @@ PanelWindow {
 
     function showClipboard(from) {
         // Mod+V over another mode leaves it the way closing would.
-        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingWifi || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
+        if (open && (sending || sharing || choosing || filing || typing || listingDesigns || listingKeys || listingPermissions || listingDevices || listingBadges || listingWifi || searchingHistory || focusFor || recordSound || opensFor || trayMenu || appView))
             close();
         clipping = true;
         clipsFrom = from;
@@ -3382,6 +3462,7 @@ PanelWindow {
         endKeysState();
         endPermissionsState();
         endDevicesState();
+        endBadgesState();
         endWifiState();
         endSecretState();
         endTrayMenuState();
@@ -4338,6 +4419,15 @@ PanelWindow {
         }
     }
 
+    // The Apps box's "+N more" lists every badge here (#563).
+    Connections {
+        target: BadgeList
+
+        function onWanted() {
+            root.showBadges("overlay");
+        }
+    }
+
     // The shade's Wi-Fi list joins networks here (#432).
     Connections {
         target: WifiJoin
@@ -4629,9 +4719,9 @@ PanelWindow {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: (!!root.secretFor || root.wifiNaming || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu || !!root.appView) && input.text === ""
+                        visible: (!!root.secretFor || root.wifiNaming || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || root.listingBadges || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu || !!root.appView) && input.text === ""
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.appView ? Commands.placeholder(root.appView, root.commandsPart) : root.secretFor ? Wifi.placeholder(root.secretFor.request, root.secretFor.step) : root.wifiNaming ? "Network name" : root.listingWifi ? "Search networks nearby…" : root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.recordSound ? "Record with which sound…" : root.sending ? (root.sending.recording ? "Send recording to…" : "Send screenshot to…") : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.recording ? "Choose what to record…" : root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
+                        text: root.appView ? Commands.placeholder(root.appView, root.commandsPart) : root.secretFor ? Wifi.placeholder(root.secretFor.request, root.secretFor.step) : root.wifiNaming ? "Network name" : root.listingWifi ? "Search networks nearby…" : root.filing ? (root.filePlaces ? "Search projects and places" : Files.method(root.filing.body) === "save" ? "Type a name" : Files.method(root.filing.body) === "saveFiles" ? "Search for a folder" : "Search this folder, or type a path") : root.trayMenu ? "Search " + Tray.crumbs(root.trayMenu.name, root.trayMenu.path) + "…" : root.opensFor ? root.opensFor.name + " opens with…" : root.focusFor ? "Focus mode for " + root.focusFor.name + " for… (or type 45m, 2h)" : root.recordSound ? "Record with which sound…" : root.sending ? (root.sending.recording ? "Send recording to…" : "Send screenshot to…") : root.choosing ? Chooser.prompt(root.choosing.body) : root.sharing ? (root.sharing.recording ? "Choose what to record…" : root.sharing.app ? "Choose what " + root.sharing.app + " shares…" : "Choose what to share…") : root.listingDesigns ? "Search designs…" : root.listingKeys ? "Search app shortcuts…" : root.listingPermissions ? "Search permissions…" : root.listingDevices ? "Search devices nearby…" : root.listingBadges ? "Search badges…" : root.searchingHistory ? "Search what was said in " + (root.historyAll || !root.historyScope ? "any session" : root.historyScope.name) + "…" : "Search clipboard history…"
                         color: Theme.text3
                         font: parent.font
                     }
@@ -4745,6 +4835,8 @@ PanelWindow {
                                 root.endPermissions();
                             else if (root.listingDevices)
                                 root.endDevices();
+                            else if (root.listingBadges)
+                                root.endBadges();
                             else if (root.listingWifi)
                                 root.endWifi();
                             else if (root.focusFor)
@@ -4765,7 +4857,7 @@ PanelWindow {
                             root.removeShortcut();
                         } else if (root.listingPermissions && event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                             root.changePermission("remove");
-                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.listingDevices && !root.listingWifi && !root.searchingHistory && !root.trayMenu && !root.appView && !root.opensFor && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+                        } else if (!root.clipping && !root.listingDesigns && !root.listingKeys && !root.listingPermissions && !root.listingDevices && !root.listingBadges && !root.listingWifi && !root.searchingHistory && !root.trayMenu && !root.appView && !root.opensFor && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
                             root.bringHere(root.current);
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             root.activate(root.current);
@@ -5081,7 +5173,7 @@ PanelWindow {
                             readonly property string count: badge ? Badges.countText(badge.count) : ""
 
                             visible: count !== ""
-                            anchors.right: hint.left
+                            anchors.right: urgentDot.visible ? urgentDot.left : hint.left
                             anchors.rightMargin: Theme.spaceS
                             anchors.verticalCenter: parent.verticalCenter
                             width: Math.max(height, badgeCount.implicitWidth + 2 * Theme.spaceXs)
@@ -5100,11 +5192,53 @@ PanelWindow {
                             }
                         }
 
+                        // A badge row (#563, badgelist.js): urgent, its pulse
+                        // not approved (yet), as the shade's chip draws it.
+                        Rectangle {
+                            id: urgentDot
+
+                            readonly property var badge: row.header || !row.modelData.entry.badgeApp ? null : row.modelData.entry.badge
+
+                            visible: !!badge && badge.urgent === true && badge.pulse !== true
+                            anchors.right: hint.left
+                            anchors.rightMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Theme.dotSize
+                            height: width
+                            radius: Theme.radiusPill
+                            color: Theme.subtle
+                        }
+
+                        // A badge row's progress, along the bottom edge.
+                        Rectangle {
+                            readonly property var badge: row.header || !row.modelData.entry.badgeApp ? null : row.modelData.entry.badge
+
+                            visible: !!badge && Badges.progressText(badge.progress) !== ""
+                            anchors {
+                                left: parent.left
+                                right: parent.right
+                                bottom: parent.bottom
+                                leftMargin: Theme.spaceL + Theme.spaceXs
+                                rightMargin: Theme.spaceL + Theme.spaceXs
+                                bottomMargin: Theme.spaceXs / 2
+                            }
+                            height: Theme.trackHeight
+                            radius: Theme.radiusPill
+                            color: Qt.alpha(Theme.muted, 0.6)
+
+                            Rectangle {
+                                width: parent.width * Math.max(0, Math.min(1, parent.badge?.progress ?? 0))
+                                height: parent.height
+                                radius: Theme.radiusPill
+                                color: Theme.accent
+                            }
+                        }
+
                         Text {
                             visible: !row.header
                             anchors.left: kind.right
                             anchors.leftMargin: Theme.spaceM
-                            anchors.right: badgePill.visible ? badgePill.left : hint.left
+                            anchors.right: badgePill.visible ? badgePill.left : urgentDot.visible ? urgentDot.left : hint.left
                             anchors.rightMargin: Theme.spaceM
                             anchors.verticalCenter: parent.verticalCenter
                             elide: Text.ElideRight
@@ -5281,7 +5415,9 @@ PanelWindow {
                     error: root.grantsError,
                     loading: root.grantsLoading,
                     query: root.query
-                }) : root.listingWifi ? (root.query !== "" ? "No matches" : "") : root.listingDevices ? Bt.emptyText({
+                }) : root.listingWifi ? (root.query !== "" ? "No matches" : "") : root.listingBadges ? BadgeRows.emptyText({
+                    query: root.query
+                }) : root.listingDevices ? Bt.emptyText({
                     enabled: system.bluetooth.enabled,
                     agent: root.btAgent,
                     query: root.query
@@ -5293,7 +5429,7 @@ PanelWindow {
                     all: root.historyAll
                 }) : root.sharing ? (root.query === "" ? "Nothing to share" : "No matches") : root.choosing ? (root.rankPending ? "" : root.query === "" ? "No apps" : "No matches") : root.filing ? (root.fileError !== "" ? root.fileError : root.fileListing === null || root.rankPending ? "" : root.query === "" ? "Nothing here" : "No matches") : root.query === "" ? "No agents or open projects" : "No matches"
 
-                visible: root.status !== "" || (!!notice && notice.text !== "") || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu || !!root.appView) && emptyText !== "")
+                visible: root.status !== "" || (!!notice && notice.text !== "") || ((root.results.length === 0 || (!!root.filing && root.fileError !== "")) && (root.query !== "" || !!root.sending || !!root.sharing || !!root.choosing || !!root.filing || root.clipping || root.listingDesigns || root.listingKeys || root.listingPermissions || root.listingDevices || root.listingBadges || listingWifi || root.listingWifi || root.searchingHistory || !!root.focusFor || root.recordSound || !!root.opensFor || !!root.trayMenu || !!root.appView) && emptyText !== "")
                 width: parent.width
                 height: visible ? Theme.rowHeight - Theme.spaceXs : 0
                 leftPadding: Theme.spaceL + Theme.spaceXs
@@ -5776,6 +5912,22 @@ PanelWindow {
                 verticalAlignment: Text.AlignVCenter
                 textFormat: Text.PlainText
                 text: (root.results.length > 0 ? "↑↓ choose  -  Enter join  -  " : "") + "Esc " + (root.wifiFrom === "palette" ? "back" : "close")
+                color: Theme.text3
+                font: Theme.hint
+            }
+
+            // Every badge: the keys.
+            Text {
+                visible: root.listingBadges
+                width: parent.width
+                height: visible ? Theme.rowHeight - Theme.spaceXs : 0
+                leftPadding: Theme.spaceL + Theme.spaceXs
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                text: BadgeRows.keys({
+                    rows: root.results.length,
+                    from: root.badgesFrom
+                })
                 color: Theme.text3
                 font: Theme.hint
             }

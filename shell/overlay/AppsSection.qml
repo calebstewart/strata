@@ -11,8 +11,9 @@
 // edge, in the accent, with its percentage. The order is the part's: those
 // that pulse first, then by when each appeared (badges.js).
 //
-// A click focuses the app's window (badges.js windowFor), or starts the
-// app when it has none.
+// A click focuses the app's window (badges.js activate), or starts the
+// app when it has none. A click on "+N more" closes the shade and opens
+// the palette's list of every badge (BadgeList, #563).
 import Quickshell
 import QtQuick
 import ".."
@@ -38,31 +39,16 @@ Box {
     }
 
     function activate(badge) {
-        StrataState.call("window.list", {}, (err, windows) => {
-            const w = err ? null : Badges.windowFor(windows, badge.app, cls => entryOf(cls)?.id);
-            if (w) {
-                StrataState.call("window.focus", { address: w.address }, warn("window.focus"));
+        Badges.activate(badge, StrataState.call, entryOf, acted => {
+            if (acted)
                 root.host?.close();
-                return;
-            }
-            const entry = entryOf(badge.app);
-            if (!entry?.execString)
-                return;
-            StrataState.call("app.launch", {
-                exec: entry.execString,
-                name: entry.id,
-                cwd: entry.workingDirectory || undefined,
-                terminal: entry.runInTerminal || undefined
-            }, warn("app.launch"));
-            root.host?.close();
         });
     }
 
-    function warn(what) {
-        return err => {
-            if (err)
-                console.warn("strata: " + what + " failed:", JSON.stringify(err));
-        };
+    // "+N more": the palette lists them all (#563).
+    function showAll() {
+        root.host?.close();
+        BadgeList.show();
     }
 
     title: "Apps"
@@ -93,7 +79,7 @@ Box {
                 width: (line.width - (root.perLine - 1) * line.spacing) / root.perLine
                 height: line.height
                 radius: Theme.radiusRow
-                color: area.containsMouse && chip.badge ? Qt.alpha(Theme.accent, 0.12) : "transparent"
+                color: area.containsMouse ? Qt.alpha(Theme.accent, 0.12) : "transparent"
 
                 Image {
                     id: icon
@@ -209,10 +195,10 @@ Box {
 
                     z: -1
                     anchors.fill: parent
-                    enabled: !!chip.badge
+                    enabled: !!chip.badge || !!chip.modelData.more
                     hoverEnabled: true
                     onPressed: root.host?.interact()
-                    onClicked: root.activate(chip.badge)
+                    onClicked: chip.badge ? root.activate(chip.badge) : root.showAll()
                 }
             }
         }
