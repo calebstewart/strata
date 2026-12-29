@@ -93,7 +93,8 @@ in
     default = true;
     description = ''
       Run Strata.app, which draws strata's surfaces on macOS: so far the
-      palette of projects, windows, apps and power actions, on {option}`binds.palette`.
+      palette of projects, windows, apps and power actions, on {option}`binds.palette`, the clipboard's history,
+      on {option}`binds.clipboard`, and the cards of timers that rang.
     '';
   };
 
@@ -137,6 +138,11 @@ in
           key = "space";
           app = if app.enable then "palette" else null;
         };
+        programs.strata.binds.clipboard = lib.mapAttrs (_: lib.mkDefault) {
+          enable = app.enable && cfg.clipboard.history || cfg.binds.clipboard.aerospace != null;
+          key = "v";
+          app = if app.enable && cfg.clipboard.history then "clipboard" else null;
+        };
       })
 
       (lib.mkIf (cfg.enable && app.enable) {
@@ -150,6 +156,17 @@ in
                 binds = map (bind: { inherit (bind) app key mods; }) (
                   lib.filter (bind: bind.enable && bind.app != null) (lib.attrValues cfg.binds)
                 );
+                clipboard = {
+                  enabled = cfg.clipboard.history;
+                  inherit (cfg.clipboard)
+                    maxEntries
+                    maxTextBytes
+                    maxImageBytes
+                    maxTotalBytes
+                    excludeSources
+                    ;
+                  excludeApps = cfg.clipboard.excludeClasses;
+                };
                 theme = {
                   dark = theme.scheme cfg.colors == "dark";
                   projects = theme.projectColours cfg.colors;

@@ -147,6 +147,23 @@ fn projects_over_the_socket_and_across_a_restart() {
     let refused = client.call("agent.spawn", spawn).unwrap_err();
     assert!(refused.to_string().contains("strata-sidecar"), "{refused}");
 
+    // A timer that rang stays until it is answered.
+    let mut ringing = connect(dir);
+    ringing
+        .call("state.subscribe", json!({"parts": ["ringing"]}))
+        .unwrap();
+    client
+        .call("timer.start", json!({"seconds": 1, "label": "tea"}))
+        .unwrap();
+    let rang = ringing.read()["params"]["value"][0].take();
+    assert_eq!(rang["summary"], "tea");
+    let answer = json!({"id": rang["id"], "snooze": true});
+    client.call("timer.answer", answer.clone()).unwrap();
+    assert!(client.call("timer.answer", answer).is_err());
+    assert_eq!(ringing.read()["params"]["value"], json!([]));
+    let state = client.call("state.get", json!({"parts": ["timers"]}));
+    assert_eq!(state.unwrap()["state"]["timers"][0]["snoozed"], true);
+
     let second = start(dir).output().unwrap();
     assert!(!second.status.success());
     let stderr = String::from_utf8_lossy(&second.stderr);

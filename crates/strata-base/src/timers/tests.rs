@@ -1,14 +1,31 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::*;
-use crate::notifications::CloseReason;
 
 const T0: i64 = 1_798_000_000_000;
 const MIN: i64 = 60_000;
 
+/// Keeps what rang, newest first; ids count from 1.
+#[derive(Default)]
+struct Rang {
+    all: Mutex<Vec<Ring>>,
+    refuse: AtomicBool,
+}
+
+impl Ringer for Rang {
+    fn ring(&self, ring: Ring) -> Result<u32, RpcError> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(RpcError::internal("refused"));
+        }
+        let mut all = self.all.lock().unwrap();
+        all.insert(0, ring);
+        Ok(all.len() as u32)
+    }
+}
+
 struct Fixture {
     hub: Arc<StateHub>,
-    router: Arc<Notifications>,
+    ringer: Arc<Rang>,
     store: Store,
     now: Arc<AtomicI64>,
     timers: Arc<Timers>,
@@ -18,12 +35,12 @@ impl Fixture {
     fn new() -> Self {
         let hub = Arc::new(StateHub::new());
         let store = Store::open_in_memory().unwrap();
-        let router = Notifications::new(store.clone(), hub.clone()).unwrap();
+        let ringer = Arc::new(Rang::default());
         let now = Arc::new(AtomicI64::new(T0));
-        let timers = Self::timers(&hub, &router, &store, &now);
+        let timers = Self::timers(&hub, &ringer, &store, &now);
         Self {
             hub,
-            router,
+            ringer,
             store,
             now,
             timers,
@@ -32,23 +49,23 @@ impl Fixture {
 
     fn timers(
         hub: &Arc<StateHub>,
-        router: &Arc<Notifications>,
+        ringer: &Arc<Rang>,
         store: &Store,
         now: &Arc<AtomicI64>,
     ) -> Arc<Timers> {
         let clock = now.clone();
         Timers::with_clock(
             hub.clone(),
-            router.clone(),
+            ringer.clone(),
             store.clone(),
             Arc::new(move || clock.load(Ordering::SeqCst)),
         )
         .unwrap()
     }
 
-    /// A strata-core started again on the same store and router.
+    /// A strata-core started again on the same store and ringer.
     fn restart(&mut self) {
-        self.timers = Self::timers(&self.hub, &self.router, &self.store, &self.now);
+        self.timers = Self::timers(&self.hub, &self.ringer, &self.store, &self.now);
     }
 
     fn advance(&self, ms: i64) {
@@ -59,11 +76,8 @@ impl Fixture {
         self.hub.snapshot().parts[PART].clone()
     }
 
-    fn history(&self) -> Vec<Value> {
-        self.hub.snapshot().parts["notifications"]["history"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
+    fn history(&self) -> Vec<Ring> {
+        self.ringer.all.lock().unwrap().clone()
     }
 
     fn timer(&self, seconds: i64, label: &str) -> Value {
@@ -99,19 +113,8 @@ async fn a_timer_rings_once_its_time_is_up() {
 
     let history = f.history();
     assert_eq!(history.len(), 1);
-    let n = &history[0];
-    assert_eq!(n["app"], json!("Timers"));
-    assert_eq!(n["summary"], json!("tea"));
-    assert_eq!(n["body"], json!("10 min timer"));
-    assert_eq!(n["urgency"], json!("critical"));
-    let keys: Vec<&str> = n["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["key"].as_str().unwrap())
-        .collect();
-    assert_eq!(keys, ["snooze", "dismiss"]);
-    assert!(f.router.is_open(ids[0]));
+    assert_eq!(history[0].summary, "tea");
+    assert_eq!(history[0].body, "10 min timer");
 }
 
 #[tokio::test]
@@ -130,8 +133,8 @@ async fn an_alarm_rings_at_its_time() {
     f.advance(90 * MIN);
     assert_eq!(f.timers.ring_due().len(), 1);
     let n = &f.history()[0];
-    assert_eq!(n["summary"], json!("Alarm"));
-    let body = n["body"].as_str().unwrap();
+    assert_eq!(n.summary, "Alarm");
+    let body = n.body.as_str();
     assert!(body.starts_with("Alarm for "), "{body}");
     assert_eq!(body.len(), "Alarm for 07:30".len(), "{body}");
 }
@@ -164,8 +167,8 @@ async fn late_after_a_suspend_says_by_how_much() {
     f.advance(22 * MIN);
     f.timers.ring_due();
     assert_eq!(
-        f.history()[0]["body"],
-        json!("10 min timer\nLate by 12 min: the machine was asleep")
+        f.history()[0].body,
+        "10 min timer\nLate by 12 min: the machine was asleep"
     );
 }
 
@@ -175,7 +178,7 @@ async fn a_few_seconds_late_is_on_time() {
     f.timer(600, "tea");
     f.advance(10 * MIN + 59_000);
     f.timers.ring_due();
-    assert_eq!(f.history()[0]["body"], json!("10 min timer"));
+    assert_eq!(f.history()[0].body, "10 min timer");
 }
 
 #[tokio::test]
@@ -196,8 +199,8 @@ async fn timers_come_back_after_a_restart() {
     f.restart();
     assert_eq!(f.timers.ring_due().len(), 1);
     assert_eq!(
-        f.history()[0]["body"],
-        json!("10 min timer\nLate by 21 min: strata-core was not running")
+        f.history()[0].body,
+        "10 min timer\nLate by 21 min: strata-core was not running"
     );
     assert_eq!(f.part()[0]["label"], json!("laundry"));
 }
@@ -226,27 +229,39 @@ async fn snooze_sets_it_again_for_five_minutes() {
     let id = f.timers.ring_due()[0];
 
     f.advance(MIN);
-    f.router.invoke(id, "snooze").unwrap();
-    // The router tells the sink; the task hands it on.
-    f.timers.on_outcome(id, Outcome::Action("snooze".into()));
+    f.timers.answer(id, Answer::Snooze).unwrap();
     let part = f.part();
     assert_eq!(part.as_array().unwrap().len(), 1);
     assert_eq!(part[0]["label"], json!("tea"));
     assert_eq!(part[0]["kind"], json!("timer"));
     assert_eq!(part[0]["snoozed"], json!(true));
     assert_eq!(part[0]["until"], json!(T0 + 16 * MIN));
-    // The rung notification is done with.
-    assert!(!f.router.is_open(id));
 
-    // A second snooze of the same notification does nothing.
-    f.timers.on_outcome(id, Outcome::Action("snooze".into()));
+    // A second snooze of the same one does nothing.
+    f.timers.answer(id, Answer::Snooze).unwrap();
     assert_eq!(f.part().as_array().unwrap().len(), 1);
 
     f.advance(5 * MIN);
     f.timers.ring_due();
     let n = &f.history()[0];
-    assert_eq!(n["summary"], json!("tea"));
-    assert_eq!(n["body"], json!("Snoozed for 5 min"));
+    assert_eq!(n.summary, "tea");
+    assert_eq!(n.body, "Snoozed for 5 min");
+}
+
+#[tokio::test]
+async fn a_snooze_that_fails_can_be_tried_again() {
+    let f = Fixture::new();
+    f.timer(60, "tea");
+    f.advance(MIN);
+    let id = f.timers.ring_due()[0];
+    for i in 0..MAX_TIMERS {
+        f.timer(3600, &i.to_string());
+    }
+    assert!(f.timers.answer(id, Answer::Snooze).is_err());
+    let one = f.timers.list()[0].id;
+    f.timers.cancel(one).unwrap();
+    f.timers.answer(id, Answer::Snooze).unwrap();
+    assert!(f.timers.list().iter().any(|t| t.snoozed));
 }
 
 #[tokio::test]
@@ -255,16 +270,8 @@ async fn dismissing_forgets_it() {
     f.timer(60, "tea");
     f.advance(MIN);
     let id = f.timers.ring_due()[0];
-    f.timers
-        .on_outcome(id, Outcome::Closed(CloseReason::Dismissed));
-    f.timers.on_outcome(id, Outcome::Action("snooze".into()));
-    assert_eq!(f.part(), json!([]));
-
-    f.timer(60, "again");
-    f.advance(MIN);
-    let id = f.timers.ring_due()[0];
-    f.timers.on_outcome(id, Outcome::Action("dismiss".into()));
-    f.timers.on_outcome(id, Outcome::Action("snooze".into()));
+    f.timers.answer(id, Answer::Dismiss).unwrap();
+    f.timers.answer(id, Answer::Snooze).unwrap();
     assert_eq!(f.part(), json!([]));
 }
 
@@ -342,7 +349,7 @@ async fn it_looks_at_the_clock_at_least_once_a_minute() {
 #[tokio::test(start_paused = true)]
 async fn the_task_rings_on_its_own_and_on_waking() {
     let f = Fixture::new();
-    (f.timers.lock_sink())(false);
+    f.timers.lock_known();
     tokio::spawn(f.timers.clone().run());
     f.timer(30, "tea");
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -371,17 +378,13 @@ async fn the_first_ring_waits_for_the_lock_state() {
         "rang before the lock state was known"
     );
 
-    // logind::watch tells the router first, then the timers.
-    f.router.set_locked(true);
-    (f.timers.lock_sink())(true);
+    f.timers.lock_known();
     tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(f.history().len(), 1);
-    // Routed as locked: no toast over the lock screen.
-    assert_eq!(f.hub.snapshot().parts["notifications"]["toasts"], json!([]));
 }
 
 #[tokio::test(start_paused = true)]
-async fn without_logind_the_first_ring_waits_a_little() {
+async fn without_a_lock_state_the_first_ring_waits_a_little() {
     let mut f = Fixture::new();
     f.timer(60, "tea");
     f.advance(10 * MIN);
@@ -394,18 +397,11 @@ async fn without_logind_the_first_ring_waits_a_little() {
 }
 
 #[tokio::test]
-async fn a_refused_notification_keeps_the_timer_and_tries_again() {
+async fn a_refused_ring_keeps_the_timer_and_tries_again() {
     let f = Fixture::new();
     f.timer(60, "tea");
     f.advance(MIN);
-    // The router cannot write its history.
-    let break_it = |from: &str, to: &str| {
-        f.store
-            .conn()
-            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
-            .unwrap();
-    };
-    break_it("notifications", "gone");
+    f.ringer.refuse.store(true, Ordering::SeqCst);
     assert!(f.timers.ring_due().is_empty());
     assert_eq!(f.part().as_array().unwrap().len(), 1);
     assert_eq!(load(&f.store.conn()).unwrap().len(), 1);
@@ -414,13 +410,13 @@ async fn a_refused_notification_keeps_the_timer_and_tries_again() {
         f.timers.next_wait(),
         Some(Duration::from_millis(RETRY_MS as u64))
     );
-    break_it("gone", "notifications");
+    f.ringer.refuse.store(false, Ordering::SeqCst);
     assert!(f.timers.ring_due().is_empty());
     f.advance(RETRY_MS);
     assert_eq!(f.timers.ring_due().len(), 1);
     assert_eq!(f.part(), json!([]));
     assert!(load(&f.store.conn()).unwrap().is_empty());
-    assert_eq!(f.history()[0]["summary"], json!("tea"));
+    assert_eq!(f.history()[0].summary, "tea");
 }
 
 #[test]

@@ -10,7 +10,7 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
         self.model = model
         // Tall enough for the longest list under a message. The rest is
         // clear, and clicks there go through.
-        let size = NSSize(width: PaletteView.width, height: 520)
+        let size = NSSize(width: PaletteView.width, height: 640)
         super.init(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -46,6 +46,8 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
 
     public override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, !isComposing, let command = Command(event) {
+            // Elsewhere it deletes what was typed, as without Shift.
+            if case .forget = command, model.mode != .clipboard { return super.sendEvent(event) }
             // Holding Enter down would confirm what it chose.
             if case .choose = command, event.isARepeat { return }
             return perform(command)
@@ -59,7 +61,7 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
     }
 
     private enum Command {
-        case close, choose
+        case close, choose, forget
         case move(PaletteModel.Move)
 
         init?(_ event: NSEvent) {
@@ -75,6 +77,10 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
                 self = .move(.down)
             case (.carriageReturn, _), (.enter, _): self = .choose
             case (_, "\u{1B}"): self = .close
+            case (.delete, _) where event.modifierFlags.contains(.shift),
+                (.deleteForward, _) where event.modifierFlags.contains(.shift),
+                (.backspace, _) where event.modifierFlags.contains(.shift):
+                self = .forget
             default: return nil
             }
         }
@@ -82,7 +88,8 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
 
     private func perform(_ command: Command) {
         switch command {
-        case .close: model.close()
+        case .close: model.leave()
+        case .forget: model.forget()
         case .choose: Task { await model.choose() }
         case .move(let move): model.move(move)
         }

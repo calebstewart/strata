@@ -396,6 +396,10 @@ With `agents.keepAwake` on, agent sessions that are working hold suspend off too
 
 A timer rings when the wall clock reaches `until`, checked at least once a minute and at once when logind says the machine woke, as one critical notification (app `Timers`, the `alarm-clock-elapsed` sound) with the actions `snooze` (the same timer again, for 5 minutes, `snoozed: true`) and `dismiss`. It then leaves the part. Timers are kept in the database, so they survive a restart and a reboot; one due while strata-core was not running rings when it starts, once logind has said whether the session is locked (5 s at most). A notification the router cannot write is tried again after 5 s; the timer stays until it is out. More than a minute late, the body says how late and why.
 
+On macOS there is no notification: a timer that rang is in the `ringing` part, oldest first, as `{"id", "summary", "body"}`, until it is answered. Strata.app draws and sounds it.
+
+- **`timer.answer`** (macOS only): params `{"id": 1, "snooze": true}`, the id from `ringing`; `snooze` sets the timer again for 5 minutes, and is false when absent. Returns `{}`; `-32001` for an id not ringing.
+
 ### Power
 
 - **`power.setProfile`**: params `{"profile": "power-saver"}`, one of the `power` part's `available`. Sets power-profiles-daemon's `ActiveProfile`. Returns the [`power` part](#parts), showing the new profile until the daemon confirms it. Fails with `-32602` for a profile the machine does not offer, and `-32603` without the daemon or when it refuses.

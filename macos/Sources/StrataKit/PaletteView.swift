@@ -19,7 +19,7 @@ public struct PaletteView: View {
         VStack(spacing: 0) {
             TextField(
                 "", text: $model.query,
-                prompt: Text("Search projects, windows, apps and actions").foregroundStyle(Color(hex: theme.text3))
+                prompt: Text(prompt).foregroundStyle(Color(hex: theme.text3))
             )
             .textFieldStyle(.plain)
             .font(.system(size: 18))
@@ -40,6 +40,9 @@ public struct PaletteView: View {
             if !model.rows.isEmpty {
                 list
             }
+            if let clip = model.preview {
+                ClipPreview(clip: clip, theme: theme).id(clip.id)
+            }
         }
         .frame(width: Self.width)
         .background(Color(hex: theme.surface).opacity(0.78))
@@ -48,6 +51,16 @@ public struct PaletteView: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .onChange(of: model.isOpen, initial: true) { typing = model.isOpen }
     }
+
+    private var prompt: String {
+        switch model.mode {
+        case .search: "Search projects, windows, apps and actions"
+        case .clipboard: "Search the clipboard's history"
+        }
+    }
+
+    /// Fewer over a preview.
+    private var visibleRows: Int { model.mode == .clipboard ? 8 : Self.visibleRows }
 
     private var list: some View {
         ScrollViewReader { scroll in
@@ -77,7 +90,7 @@ public struct PaletteView: View {
                 }
             }
             .scrollIndicators(.never)
-            .frame(height: Self.rowHeight * CGFloat(min(model.rows.count, Self.visibleRows)))
+            .frame(height: Self.rowHeight * CGFloat(min(model.rows.count, visibleRows)))
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
             .onChange(of: model.selected) { _, id in
@@ -98,6 +111,7 @@ struct PaletteRow: View {
             mark.frame(width: 20, height: 20)
             Text(label)
                 .font(.system(size: 14))
+                .truncationMode(.tail)
                 .foregroundStyle(Color(hex: confirming ? theme.background : theme.foreground))
                 .layoutPriority(1)
             Text(detail)
@@ -133,9 +147,22 @@ struct PaletteRow: View {
         case .action(let action):
             Image(systemName: action.symbol)
                 .foregroundStyle(Color(hex: confirming ? theme.background : theme.text2))
+        case .clipboard, .clearClipboard: symbol("clipboard")
+        case .clip(let clip):
+            switch clip.content {
+            case .text: symbol("text.alignleft")
+            case .image: symbol("photo")
+            case .files: symbol("doc")
+            }
+        case .timer(let timer): symbol(timer.isAlarm ? "alarm" : "timer")
+        case .cancelTimer(let timer): symbol(timer.isAlarm ? "alarm" : "timer")
         case .path:
             Image(systemName: "plus").foregroundStyle(Color(hex: theme.text2))
         }
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name).foregroundStyle(Color(hex: theme.text2))
     }
 
     @ViewBuilder private func icon(_ app: String) -> some View {
@@ -149,7 +176,7 @@ struct PaletteRow: View {
     private var detail: String {
         switch row.entry.target {
         case .project(let project): (project.path as NSString).abbreviatingWithTildeInPath
-        case .window, .app, .action, .path: ""
+        default: ""
         }
     }
 

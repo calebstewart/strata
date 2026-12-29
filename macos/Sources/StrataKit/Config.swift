@@ -3,7 +3,7 @@ import Foundation
 /// The app's configuration, a JSON file the home-manager module writes.
 public nonisolated struct Config: Decodable, Equatable, Sendable {
     public nonisolated enum Surface: String, Decodable, Sendable {
-        case palette
+        case palette, clipboard
     }
 
     public nonisolated struct Bind: Decodable, Equatable, Sendable {
@@ -23,15 +23,17 @@ public nonisolated struct Config: Decodable, Equatable, Sendable {
 
     public var binds: [Bind] = []
     public var theme = Theme()
+    public var clipboard = ClipRules()
 
     public init() {}
 
-    private enum Keys: CodingKey { case binds, theme }
+    private enum Keys: CodingKey { case binds, theme, clipboard }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         binds = try c.decodeIfPresent([Bind].self, forKey: .binds) ?? []
         theme = try c.decodeIfPresent(Theme.self, forKey: .theme) ?? Theme()
+        clipboard = try c.decodeIfPresent(ClipRules.self, forKey: .clipboard) ?? ClipRules()
     }
 
     public static func load(_ path: String) throws -> Config {

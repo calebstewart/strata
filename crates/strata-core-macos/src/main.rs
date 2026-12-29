@@ -8,6 +8,7 @@ mod aerospace;
 mod clipboard;
 mod config;
 mod project;
+mod ringing;
 mod wm;
 
 use std::path::PathBuf;
@@ -26,6 +27,7 @@ use strata_base::rpc::{self, Registry};
 use strata_base::spawn::ProcessSpawner;
 use strata_base::state::StateHub;
 use strata_base::store::Store;
+use strata_base::timers::{self, Timers};
 use tokio::signal::unix::{signal, SignalKind};
 
 use config::Config;
@@ -144,10 +146,18 @@ async fn run(config: Config) -> Result<(), String> {
 
     agents.use_terminals(Arc::new(project::HandOffTerminals(projects.clone())));
 
+    let ringing = ringing::Ringing::new(hub.clone());
+    let timers = Timers::new(hub.clone(), ringing.clone(), store.clone())?;
+    // The app's cards are behind the lock like any window.
+    timers.lock_known();
+    tokio::spawn(timers.clone().run());
+
     let mut registry = Registry::new();
     rpc::register_core(&mut registry, hub.clone());
     project::register(&mut registry, &projects);
     palette::register(&mut registry, store);
+    timers::rpc::register(&mut registry, timers.clone());
+    ringing::register(&mut registry, ringing, timers.clone());
     strata_agents::rpc::register(&mut registry, agents);
 
     tokio::spawn(async move {
@@ -155,6 +165,9 @@ async fn run(config: Config) -> Result<(), String> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
+            // Nothing says that the Mac woke, and its sleep stops the clock
+            // the timers wait by.
+            timers.wake();
             let projects = projects.clone();
             let _ = tokio::task::spawn_blocking(move || projects.refresh()).await;
         }

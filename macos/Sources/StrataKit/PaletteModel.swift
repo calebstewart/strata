@@ -11,6 +11,8 @@ public protocol PaletteBackend: AnyObject {
     /// Opens the project a directory is in, making it one if need be.
     func open(path: String) async throws
     func focus(window address: String) async throws
+    func start(_ timer: TimerRequest) async throws
+    func cancel(timer id: Int) async throws
 }
 
 extension Daemon: PaletteBackend {
@@ -44,6 +46,39 @@ extension Daemon: PaletteBackend {
     public func focus(window address: String) async throws {
         try await run("window.focus", ["address": address])
     }
+
+    private nonisolated struct StartParams: Encodable {
+        var seconds: Int?
+        var at: Int64?
+        var label: String?
+    }
+
+    public func start(_ timer: TimerRequest) async throws {
+        let params: StartParams
+        switch timer {
+        case .timer(let seconds, let label): params = StartParams(seconds: seconds, label: label)
+        case .alarm(let hour, let minute, let label):
+            // From now: it may have been typed just before the time it names.
+            let at = TimerRequest.next(hour: hour, minute: minute, after: .now)
+            params = StartParams(at: Int64(at.timeIntervalSince1970 * 1000), label: label)
+        case .unread: return
+        }
+        try await run("timer.start", params)
+    }
+
+    public func cancel(timer id: Int) async throws {
+        try await run("timer.cancel", ["id": id])
+    }
+
+    private nonisolated struct AnswerParams: Encodable {
+        var id: Int
+        var snooze: Bool
+    }
+
+    /// Answers a timer that rang.
+    public func answer(timer id: Int, snooze: Bool) async throws {
+        try await run("timer.answer", AnswerParams(id: id, snooze: snooze))
+    }
 }
 
 /// The palette's state and behaviour, apart from any window.
@@ -57,6 +92,9 @@ public final class PaletteModel {
     }
 
     public enum Move { case up, down }
+
+    /// What it lists.
+    public enum Mode { case search, clipboard }
 
     public var query = "" {
         didSet {
@@ -79,6 +117,10 @@ public final class PaletteModel {
     /// The entry that Enter again carries out.
     public private(set) var confirming: String?
     public private(set) var isOpen = false
+    public private(set) var mode = Mode.search
+    /// The clipboard's history was chosen from the search, where Escape
+    /// goes back to.
+    @ObservationIgnored private var cameFromSearch = false
     public private(set) var connected = false
 
     /// Called when the palette opened or closed itself.
@@ -94,6 +136,8 @@ public final class PaletteModel {
     @ObservationIgnored private weak var backend: (any PaletteBackend)?
     @ObservationIgnored private let installed: any AppSource
     @ObservationIgnored private let actions: any ActionRunner
+    @ObservationIgnored private let clipboard: any ClipSource
+    @ObservationIgnored private var timers: [RunningTimer] = []
     @ObservationIgnored private var projects: [Project] = []
     /// As they were when the palette last opened, until read again.
     @ObservationIgnored private var windows: [Window] = []
@@ -111,15 +155,36 @@ public final class PaletteModel {
     /// The window that was in front when it opened.
     @ObservationIgnored private var front: String?
 
-    public init(backend: any PaletteBackend, apps: any AppSource, actions: any ActionRunner) {
+    public init(backend: any PaletteBackend, apps: any AppSource, actions: any ActionRunner,
+        clipboard: any ClipSource
+    ) {
         self.backend = backend
         installed = apps
         self.actions = actions
+        self.clipboard = clipboard
         reading = [Task { await readApps() }]
+        clipboard.onChange = { [weak self] in
+            self?.clipsChanged()
+        }
     }
 
     public func update(projects: [Project]) {
         self.projects = projects
+        if isOpen { refresh() }
+    }
+
+    /// Clips that are gone leave at once, open or not: the screen may have
+    /// locked.
+    private func clipsChanged() {
+        let kept = Set(clipboard.clips.map(\.id))
+        rows.removeAll { row in
+            if case .clip(let clip) = row.entry.target { !kept.contains(clip.id) } else { false }
+        }
+        if isOpen, mode == .clipboard { refresh() }
+    }
+
+    public func update(timers: [RunningTimer]) {
+        self.timers = timers
         if isOpen { refresh() }
     }
 
@@ -143,13 +208,34 @@ public final class PaletteModel {
         picked = false
     }
 
-    public func toggle() {
-        isOpen ? close() : open()
+    /// Closes it if it shows `mode`, else shows that.
+    public func toggle(_ mode: Mode = .search) {
+        if isOpen, self.mode == mode { return close() }
+        isOpen ? show(mode, fromSearch: false) : open(mode)
     }
 
-    public func open() {
+    /// Goes back to the search, or closes.
+    public func leave() {
+        mode == .clipboard && cameFromSearch ? show(.search, fromSearch: false) : close()
+    }
+
+    private func show(_ mode: Mode, fromSearch: Bool) {
+        self.mode = mode
+        cameFromSearch = fromSearch
+        query = ""
+        begin()
+        rows = []
+        selected = nil
+        if mode == .clipboard { clipboard.look() }
+        refresh()
+    }
+
+    public func open(_ mode: Mode = .search) {
         guard !isOpen else { return }
         isOpen = true
+        self.mode = mode
+        cameFromSearch = false
+        if mode == .clipboard { clipboard.look() }
         front = frontWindow()
         query = ""
         begin()
@@ -182,6 +268,10 @@ public final class PaletteModel {
         isOpen = false
         choosing = false
         ranking?.cancel()
+        if mode == .clipboard {
+            rows = []
+            selected = nil
+        }
         onOpenChange(false)
     }
 
@@ -226,6 +316,7 @@ public final class PaletteModel {
                 opening = nil
             }
         }
+        if case .timer(.unread(_, let hint, _)) = row.entry.target { return failure = hint }
         do {
             if case .action(let action) = row.entry.target {
                 do {
@@ -244,7 +335,13 @@ public final class PaletteModel {
             if search == self.search { failure = text(of: error) }
             return
         }
-        if search == self.search { close() }
+        if search == self.search {
+            if case .clipboard = row.entry.target {
+                show(.clipboard, fromSearch: true)
+            } else {
+                close()
+            }
+        }
         if let usage = row.entry.usage {
             try? await backend?.record(kind: usage.kind, key: usage.key)
         }
@@ -264,21 +361,56 @@ public final class PaletteModel {
     private func open(_ target: Entry.Target) async throws {
         if case .app(let app) = target { return try await installed.open(app) }
         if case .action(let action) = target { return try await actions.run(action) }
+        switch target {
+        case .clip(let clip): return clipboard.copy(clip.id)
+        case .clearClipboard: return clipboard.clear()
+        case .clipboard: return
+        default: break
+        }
         guard let backend else { throw CallError.disconnected }
         switch target {
+        case .timer(let timer): try await backend.start(timer)
+        case .cancelTimer(let timer): try await backend.cancel(timer: timer.id)
         case .project(let project): try await backend.open(project: project.id)
         case .window(let window): try await backend.focus(window: window.address)
         case .path(let path): try await backend.open(path: path)
-        case .app, .action: break
+        case .app, .action, .clip, .clipboard, .clearClipboard: break
         }
+    }
+
+    /// Forgets the selected clip, and selects the next one.
+    public func forget() {
+        guard let at = rows.firstIndex(where: { $0.id == selected }),
+            case .clip(let clip) = rows[at].entry.target
+        else { return }
+        rows.remove(at: at)
+        selected = rows.isEmpty ? nil : rows[min(at, rows.count - 1)].id
+        picked = true
+        clipboard.forget(clip.id)
+    }
+
+    /// The clip to show under the list.
+    var preview: Clip? {
+        guard mode == .clipboard, let row = rows.first(where: { $0.id == selected }),
+            case .clip(let clip) = row.entry.target
+        else { return nil }
+        return clip
     }
 
     /// Everything on offer. Where nothing else decides, it ranks in this order.
     private func entries() -> [Entry] {
+        if mode == .clipboard { return clipboard.clips.map { Entry($0, now: .now) } }
         let byID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return projects.map { Entry($0) }
             + windows.map { Entry($0, of: $0.project.flatMap { byID[$0] }) }
             + apps.map { Entry($0) }
+            + ownActions()
+    }
+
+    /// Those that need nothing of the daemon, and the timers to cancel.
+    private func ownActions() -> [Entry] {
+        timers.map { Entry($0, now: .now) }
+            + (clipboard.isEnabled ? Entry.clipboard : [])
             + SystemAction.allCases.map { Entry($0) }
     }
 
@@ -306,9 +438,16 @@ public final class PaletteModel {
         let query = query.trimmingCharacters(in: .whitespaces)
         var found: [Row]
         var problem: String?
+        let mode = mode
         do {
+            // Newest first, and there without the daemon.
+            if mode == .clipboard, query.isEmpty { throw CallError.disconnected }
             guard connected, let backend else { throw CallError.disconnected }
             let entries = entries()
+            // The daemon takes a line of 1 MiB at most, in which JSON may
+            // double a character.
+            let size = entries.reduce(0) { $0 + $1.label.utf8.count + $1.extra.utf8.count }
+            if mode == .clipboard, size > 450_000 { throw CallError(message: "too much to rank") }
             let items = entries.map {
                 RankItem(
                     kind: $0.usage?.kind ?? "", key: $0.usage?.key ?? "", label: $0.label,
@@ -322,27 +461,41 @@ public final class PaletteModel {
                 // goes somewhere else. The system's actions last, however
                 // often used: Enter alone must not lock the Mac.
                 let place = { [self] (row: Row) in
-                    if case .action = row.entry.target { 2 } else { isInFront(row.entry) ? 1 : 0 }
+                    row.entry.isAction ? 2 : isInFront(row.entry) ? 1 : 0
                 }
                 found = (0...2).flatMap { at in found.filter { place($0) == at } }
             }
-            if let path = Entry(path: query) { found.insert(Row(entry: path), at: 0) }
+            if mode == .search, let path = Entry(path: query) {
+                found.insert(Row(entry: path), at: 0)
+            }
         } catch {
             // Apps and the system's actions do without the daemon.
-            problem = text(of: error)
-            found = (apps.map { Entry($0) } + SystemAction.allCases.map { Entry($0) }).filter {
+            problem = mode == .search ? text(of: error) : nil
+            let offline = mode == .clipboard ? entries() : apps.map { Entry($0) } + ownActions()
+            found = offline.filter {
                 query.isEmpty || $0.label.localizedCaseInsensitiveContains(query)
                     || $0.extra.localizedCaseInsensitiveContains(query)
             }.map { Row(entry: $0) }
         }
         guard !Task.isCancelled else { return }
+        if mode == .search, let timer = TimerRequest(query) {
+            found.insert(Row(entry: Entry(timer, now: .now)), at: 0)
+        }
         rows = found
-        status = problem ?? (rows.isEmpty ? "No matches" : nil)
+        if mode == .clipboard {
+            let nothing =
+                !clipboard.isEnabled
+                ? "Clipboard history is off"
+                : query.isEmpty ? "Nothing copied since the Mac was unlocked" : "No matches"
+            status = clipboard.problem ?? (rows.isEmpty ? nothing : nil)
+        } else {
+            status = problem ?? (rows.isEmpty ? "No matches" : nil)
+        }
         if !picked || !rows.contains(where: { $0.id == selected }) {
             // Enter alone is no action, not even when there is nothing
             // else, as before the apps are read.
             let first = rows.first
-            selected = if query.isEmpty, case .action = first?.entry.target { nil } else { first?.id }
+            selected = query.isEmpty && first?.entry.isAction == true ? nil : first?.id
             picked = false
         }
         if confirming != selected { confirming = nil }
@@ -352,7 +505,7 @@ public final class PaletteModel {
         switch entry.target {
         case .project(let project): project.active
         case .window(let window): window.address == front
-        case .app, .action, .path: false
+        default: false
         }
     }
 

@@ -2,7 +2,7 @@ import AppKit
 import StrataKit
 
 // Strata.app: strata's surfaces on macOS. It draws the daemon's state and
-// keeps none, so it can restart at any time. So far, the palette (#601).
+// keeps none but the clipboard's history, so it can restart at any time. So far, the palette and the timers' cards (#601).
 
 var config = Config()
 var showPalette = false
@@ -43,10 +43,22 @@ app.setActivationPolicy(.accessory)
 app.mainMenu = editMenu()
 
 let daemon = Daemon(socket: Daemon.defaultSocket())
+let clipboard = Clipboard(board: SystemBoard(), rules: config.clipboard) {
+    NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+}
 let palette = PaletteModel(
-    backend: daemon, apps: InstalledApps(), actions: SystemActions())
+    backend: daemon, apps: InstalledApps(), actions: SystemActions(), clipboard: clipboard)
 let panel = PalettePanel(model: palette, theme: config.theme)
 var aerospace: AeroSpace?
+let ringing = RingPanel(theme: config.theme, place: { focusedScreen(aerospace) }) { id, snooze in
+    Task {
+        do {
+            try await daemon.answer(timer: id, snooze: snooze)
+        } catch {
+            log("cannot answer a timer: \(error)")
+        }
+    }
+}
 
 palette.onOpenChange = { open in
     if open, let screen = focusedScreen(aerospace) {
@@ -56,17 +68,25 @@ palette.onOpenChange = { open in
     }
 }
 palette.frontWindow = frontWindow
-daemon.onConnected = { palette.update(connected: $0) }
+daemon.onConnected = { connected in
+    palette.update(connected: connected)
+    // A daemon that restarts forgets them, and could not be told an answer.
+    if !connected { ringing.update([]) }
+}
 daemon.onParts = { parts in
     if let projects = parts.projects { palette.update(projects: projects) }
     if let changed = parts.aerospace { aerospace = changed }
+    if let timers = parts.timers { palette.update(timers: timers) }
+    if let rung = parts.ringing { ringing.update(rung) }
 }
 daemon.connect()
+clipboard.start()
 
 for bind in config.binds {
     let toggle: () -> Void =
         switch bind.app {
         case .palette: { palette.toggle() }
+        case .clipboard: { palette.toggle(.clipboard) }
         }
     if Hotkey(bind, action: toggle) == nil {
         let keys = (bind.mods + [bind.key]).joined(separator: "+")
