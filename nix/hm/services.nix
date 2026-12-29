@@ -34,6 +34,10 @@ let
       table = "strata-projects";
       id = "projects";
     };
+    share = {
+      table = "strata-share";
+      id = "share";
+    };
     camera = {
       table = "devices";
       id = "camera";

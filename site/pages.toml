@@ -104,6 +104,12 @@ title = "External permissions"
 group = "Reference"
 description = "Asking for several of strata's permissions at once, on one card, over D-Bus."
 
+[[page]]
+source = "external-share.md"
+title = "External share targets"
+group = "Reference"
+description = "Being a place a screenshot or recording is sent to, from an app, over D-Bus."
+
 # ---------------------------------------------------------------- features
 
 [[feature]]

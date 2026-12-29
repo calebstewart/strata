@@ -243,23 +243,23 @@ fn items_are_checked() {
     ));
     let many: Vec<String> = (0..=ITEMS_MAX).map(|i| format!("p{i}")).collect();
     assert!(matches!(check_items(&many), Err(Refused::Invalid(_))));
-    assert!(check_items(&ids(&["projects", "share"])).is_ok());
+    assert!(check_items(&ids(&["projects", "camera"])).is_ok());
 }
 
 #[test]
 fn known_is_the_registry() {
-    assert_eq!(known(), ["projects", "attention", "commands"]);
+    assert_eq!(known(), ["projects", "attention", "commands", "share"]);
 }
 
 #[tokio::test]
 async fn the_card_lists_what_is_asked_with_its_surfaces_lines() {
     let r = rig();
-    let (request, results) = r.ask(&["commands", "projects", "share"]).await.unwrap();
+    let (request, results) = r.ask(&["commands", "projects", "camera"]).await.unwrap();
     assert!(request > 0);
     assert_eq!(result(&results, "projects"), ("pending", Some("asking")));
     assert_eq!(result(&results, "commands"), ("pending", Some("asking")));
     // Never shown, never described.
-    assert_eq!(result(&results, "share"), ("unsupported", Some("unknown")));
+    assert_eq!(result(&results, "camera"), ("unsupported", Some("unknown")));
     let card = r.card().await;
     assert_eq!(card["kind"], KIND);
     assert_eq!(card["appId"], APP);
@@ -423,7 +423,7 @@ async fn granted_items_are_locked_and_denied_ones_left_out() {
 async fn nothing_to_ask_shows_no_card() {
     let r = rig();
     r.set("strata-projects", "projects", "yes");
-    let (request, results) = r.ask(&["projects", "share"]).await.unwrap();
+    let (request, results) = r.ask(&["projects", "camera"]).await.unwrap();
     assert_eq!(request, 0);
     assert_eq!(result(&results, "projects"), ("approved", Some("stored")));
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -545,6 +545,40 @@ async fn the_commands_row_lists_the_commands_set() {
         r.card().await["body"]["items"][0]["lines"],
         json!(["New session", "Resume"])
     );
+}
+
+#[tokio::test]
+async fn the_share_row_says_what_share1s_card_says() {
+    let r = rig();
+    r.batch.use_share_labels(Arc::new(|app: &str| {
+        if app == APP {
+            vec!["Send to a chat".into()]
+        } else {
+            Vec::new()
+        }
+    }));
+    r.ask(&["share"]).await.unwrap();
+    let lines = r.card().await["body"]["items"][0]["lines"].clone();
+    let target = crate::sendto::Target {
+        id: "chat".into(),
+        label: "Send to a chat".into(),
+        accepts: vec!["image/*".into()],
+        multiple: false,
+        opens: true,
+        hint: String::new(),
+        glyph: String::new(),
+        glyph_path: String::new(),
+        icon: String::new(),
+        enabled: true,
+    };
+    let own = crate::sendto::card_body("Agents", &[target]);
+    let joined: Vec<&str> = lines
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect();
+    assert_eq!(own["body"], joined.join("\n"));
 }
 
 #[tokio::test]

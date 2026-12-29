@@ -519,6 +519,7 @@ let
             wallpaper."com.example.App" = true;
             notifications."org.signal.Signal" = true;
             projects."dev.zed.Zed" = true;
+            share."org.signal.Signal" = false;
             gamemode."com.example.Game" = true;
             realtime."com.example.Game" = false;
           };
@@ -1449,6 +1450,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     {"table":"strata-projects","id":"projects","app":"dev.zed.Zed","values":["yes"]},
     {"table":"realtime","id":"realtime","app":"com.example.Game","values":["no"]},
     {"table":"screenshot","id":"screenshot","app":"com.example.App","values":["yes"]},
+    {"table":"strata-share","id":"share","app":"org.signal.Signal","values":["no"]},
     {"table":"devices","id":"speakers","app":"com.example.App","values":["yes"]},
     {"table":"strata-tiles","id":"org.example.App/sync","app":"org.example.App","values":["yes"]},
     {"table":"strata-tiles","id":"org.syncthing.Syncthing/sync","app":"org.syncthing.Syncthing","values":["no"]},

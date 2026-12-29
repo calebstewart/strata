@@ -3,7 +3,8 @@
 //! and the lines its card shows.
 //!
 //! Each surface's Access card ([`crate::project::bus::card_body`],
-//! [`crate::badges::card_body`], [`crate::commands::CARD_TITLE`]) builds its
+//! [`crate::badges::card_body`], [`crate::commands::CARD_TITLE`],
+//! [`crate::sendto::card_body`]) builds its
 //! text from its entry here, and so does the one card of
 //! [`crate::permissions1`], which asks for several at once. The two cannot
 //! drift apart: an item on that card is the same grant, with the same words,
@@ -110,6 +111,13 @@ fn commands_line(_: &str) -> String {
     )
 }
 
+fn share_send_to(name: &str) -> String {
+    format!(
+        "{name} is listed in Send to\u{2026} on screenshots and recordings, and gets \
+         only what you pick it for."
+    )
+}
+
 /// Projects1 (#554, [`crate::project::bus`]).
 pub const PROJECTS: Permission = Permission {
     id: "projects",
@@ -172,8 +180,23 @@ pub const COMMANDS: Permission = Permission {
     host_only: false,
 };
 
+/// Share targets (#574, [`crate::sendto`]).
+pub const SHARE: Permission = Permission {
+    id: "share",
+    name: "Share targets",
+    table: "strata-share",
+    store_id: StoreId::Fixed("share"),
+    labelled: false,
+    lines: &[Line {
+        key: "send-to",
+        text: share_send_to,
+        host_only: false,
+    }],
+    host_only: false,
+};
+
 /// Every grant an app can ask for ahead, in the order a card lists them.
-pub const ALL: &[Permission] = &[PROJECTS, ATTENTION, COMMANDS];
+pub const ALL: &[Permission] = &[PROJECTS, ATTENTION, COMMANDS, SHARE];
 
 pub fn get(id: &str) -> Option<&'static Permission> {
     ALL.iter().find(|p| p.id == id)
@@ -195,6 +218,8 @@ mod tests {
         assert_eq!(COMMANDS.table, crate::commands::TABLE);
         assert_eq!(COMMANDS.store_id("a.b"), "a.b");
         assert_eq!(PROJECTS.store_id("a.b"), "projects");
+        assert_eq!(SHARE.table, crate::sendto::TABLE);
+        assert_eq!(SHARE.store_id, StoreId::Fixed(crate::sendto::GRANT_ID));
     }
 
     #[test]
@@ -211,7 +236,7 @@ mod tests {
     #[test]
     fn the_nix_kinds_are_the_ids() {
         // programs.strata.permissions.<id>, and Config's nix_* readers.
-        let kinds = ["projects", "attention", "commands"];
+        let kinds = ["projects", "attention", "commands", "share"];
         assert_eq!(ALL.iter().map(|p| p.id).collect::<Vec<_>>(), kinds);
     }
 

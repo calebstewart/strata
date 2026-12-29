@@ -69,6 +69,16 @@
 //! prints for Enter) and a plain label. The palette lists them on Tab, and
 //! `commands.choose` with `action` sends `Chosen(view, item, action, "")`.
 //! An action's pick ends the session, even on an item that `opens`.
+//!
+//! **Share views** (#574). A share target that `opens` (crate::sendto) gets
+//! a token from [`Commands::share_token`] when the user picks it: the same
+//! single-use token, for the connection that set the targets, but its view
+//! needs no approval here (the user's pick of the target is the consent,
+//! and Share1 approved the app). The views of that session carry the share's
+//! id, and how the session ends goes to [`Commands::watch_shares`]: a leaf
+//! picked ([`ShareEnd::Picked`]), the views left first ([`ShareEnd::Dismissed`],
+//! also when a command's pick replaces them), or no view in time
+//! ([`ShareEnd::NoView`]).
 
 pub mod dbus;
 pub mod rpc;
@@ -239,6 +249,8 @@ struct View {
     /// Its owner left the bus.
     gone: bool,
     query: QueryState,
+    /// The share this session is for (#574).
+    share: Option<String>,
 }
 
 /// What a `filter: "app"` view was asked and answered (#528).
@@ -299,7 +311,24 @@ struct Token {
     /// The view whose item was picked; `None` for a command (a root view).
     parent: Option<String>,
     at: Instant,
+    /// The share whose target was picked (#574), for its whole session.
+    share: Option<String>,
 }
+
+/// How a share's view session ended (#574, [`Commands::watch_shares`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareEnd {
+    /// An item was picked that ends the session: the app has its answer.
+    Picked,
+    /// The views were left (Esc from the first, the palette closed, another
+    /// command picked) before such a pick.
+    Dismissed,
+    /// The app opened no view while its token was good.
+    NoView,
+}
+
+/// Hears how share sessions end: the share's id and how.
+pub type ShareWatch = Arc<dyn Fn(&str, ShareEnd) + Send + Sync>;
 
 /// Why a call was refused, each its own D-Bus error ([`dbus`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -666,6 +695,7 @@ pub struct Commands {
     signals: OnceLock<Arc<dyn Signals>>,
     /// Wakes [`Commands::run`] when a query is held.
     wake: tokio::sync::Notify,
+    shares: OnceLock<ShareWatch>,
 }
 
 impl Commands {
@@ -688,6 +718,7 @@ impl Commands {
             grants: OnceLock::new(),
             signals: OnceLock::new(),
             wake: tokio::sync::Notify::new(),
+            shares: OnceLock::new(),
         });
         commands.publish();
         commands
@@ -706,6 +737,75 @@ impl Commands {
             .get(app)
             .map(|a| a.commands.iter().map(|c| c.label.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// Where the ends of share sessions go (crate::sendto).
+    pub fn watch_shares(&self, watch: ShareWatch) {
+        let _ = self.shares.set(watch);
+    }
+
+    fn report(&self, ends: Vec<(String, ShareEnd)>) {
+        if let Some(watch) = self.shares.get() {
+            for (share, end) in ends {
+                watch(&share, end);
+            }
+        }
+    }
+
+    /// The share of a token that is being replaced or dropped, if it was a
+    /// share's: its session ends unpicked.
+    fn dropped_share(token: Option<&Token>, views: &[View]) -> Option<(String, ShareEnd)> {
+        let t = token?;
+        let share = t.share.clone()?;
+        // A child token's session is its views': reported with them.
+        if t.parent.is_some() && views.iter().any(|v| v.share.as_deref() == Some(&share)) {
+            return None;
+        }
+        Some((share, ShareEnd::Dismissed))
+    }
+
+    /// The share of the views in `views`, if they were a share's session.
+    fn views_share(views: &[View]) -> Option<String> {
+        views.iter().find_map(|v| v.share.clone())
+    }
+
+    /// A token for the pick of share target `label` of `app` (#574): the
+    /// app answers `Offered` with `OpenView(token, view)`. `owner` is the
+    /// connection that set the targets. Replaces any token out.
+    pub fn share_token(
+        &self,
+        owner: &str,
+        app: &str,
+        app_name: &str,
+        label: &str,
+        share: &str,
+    ) -> Result<String, RpcError> {
+        let value = random_hex(16)
+            .map_err(|e| RpcError::internal(format!("no randomness for a token: {e}")))?;
+        let ends = {
+            let mut inner = self.lock();
+            let mut ends: Vec<_> = Self::dropped_share(inner.token.as_ref(), &[])
+                .into_iter()
+                .collect();
+            // The session before this one is over.
+            if let Some(s) = Self::views_share(&inner.views) {
+                ends.push((s, ShareEnd::Dismissed));
+            }
+            inner.token = Some(Token {
+                value: value.clone(),
+                owner: owner.to_owned(),
+                app: app.to_owned(),
+                app_name: app_name.to_owned(),
+                label: label.to_owned(),
+                parent: None,
+                at: Instant::now(),
+                share: Some(share.to_owned()),
+            });
+            inner.dirty = true;
+            ends
+        };
+        self.report(ends);
+        Ok(value)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -1022,12 +1122,21 @@ impl Commands {
             // No longer approved: its views end, and a pick of its is void.
             let mut ended = Vec::new();
             if revoked {
-                if let Some(at) = inner.views.iter().position(|v| v.app == id) {
+                // A share's views (#574) are Share1's grant, not this one's.
+                if let Some(at) = inner
+                    .views
+                    .iter()
+                    .position(|v| v.app == id && v.share.is_none())
+                {
                     ended = inner.views.split_off(at);
                     ended.reverse();
                     ended.retain(|v| !v.gone);
                 }
-                if inner.token.as_ref().is_some_and(|t| t.app == id) {
+                if inner
+                    .token
+                    .as_ref()
+                    .is_some_and(|t| t.app == id && t.share.is_none())
+                {
                     inner.token = None;
                 }
             }
@@ -1049,6 +1158,7 @@ impl Commands {
         // Before the lock: a command that opens gets a token.
         let value = random_hex(16)
             .map_err(|e| RpcError::internal(format!("no randomness for a token: {e}")))?;
+        let mut ends = Vec::new();
         let (owner, opens, token) = {
             let mut inner = self.lock();
             let a = inner.apps.get(app).ok_or_else(not_found)?;
@@ -1064,15 +1174,21 @@ impl Commands {
                 ));
             }
             let (owner, opens) = (a.owner.clone(), c.opens);
+            let name = a.name.clone();
+            let label = c.label.clone();
             let token = if opens {
+                if let Some(end) = Self::dropped_share(inner.token.as_ref(), &inner.views) {
+                    ends.push(end);
+                }
                 let token = Token {
                     value: value.clone(),
                     owner: owner.clone(),
                     app: app.to_owned(),
-                    app_name: a.name.clone(),
-                    label: c.label.clone(),
+                    app_name: name,
+                    label,
                     parent: None,
                     at: Instant::now(),
+                    share: None,
                 };
                 inner.token = Some(token);
                 inner.dirty = true;
@@ -1082,6 +1198,7 @@ impl Commands {
             };
             (owner, opens, token)
         };
+        self.report(ends);
         if let Some(s) = self.signals.get() {
             s.invoked(&owner, id, &token).await;
         }
@@ -1103,6 +1220,7 @@ impl Commands {
         let id = random_hex(8)
             .map(|h| format!("v{h}"))
             .map_err(|e| Refused::InvalidView(format!("no randomness for a view id: {e}")))?;
+        let mut ends = Vec::new();
         let replaced = {
             let mut inner = self.lock();
             let bad =
@@ -1123,10 +1241,13 @@ impl Commands {
                 return Err(bad());
             };
             inner.dirty = true;
-            let approved = inner
-                .apps
-                .get(&t.app)
-                .is_some_and(|a| a.owner == owner && a.approval == Approval::Approved);
+            // A share's view needs no approval here: the user picked the
+            // target, and Share1 approved the app (#574).
+            let approved = t.share.is_some()
+                || inner
+                    .apps
+                    .get(&t.app)
+                    .is_some_and(|a| a.owner == owner && a.approval == Approval::Approved);
             if !approved {
                 return Err(Refused::NotApproved(format!(
                     "{} has no approved commands",
@@ -1153,6 +1274,9 @@ impl Commands {
                 // The palette left them, or a new command's view replaces them.
                 replaced = std::mem::take(&mut inner.views);
                 replaced.reverse();
+                if let Some(s) = Self::views_share(&replaced) {
+                    ends.push((s, ShareEnd::Dismissed));
+                }
                 replaced.retain(|v| !v.gone);
             }
             inner.views.push(View {
@@ -1163,9 +1287,11 @@ impl Commands {
                 props,
                 gone: false,
                 query: QueryState::default(),
+                share: t.share,
             });
             replaced
         };
+        self.report(ends);
         if let Some(s) = self.signals.get() {
             for v in &replaced {
                 s.dismissed(&v.owner, &v.id, CLOSED).await;
@@ -1243,10 +1369,12 @@ impl Commands {
     pub async fn choose(&self, view: &str, item: &str, action: &str) -> Result<bool, RpcError> {
         let value = random_hex(16)
             .map_err(|e| RpcError::internal(format!("no randomness for a token: {e}")))?;
+        let mut ends = Vec::new();
         let (owner, opens, token) =
             {
                 let mut inner = self.lock();
                 let top = inner.views.last().map(|v| v.id.clone());
+                let session = Self::views_share(&inner.views);
                 let v = inner
                     .views
                     .iter_mut()
@@ -1295,6 +1423,7 @@ impl Commands {
                         label: i.label.clone(),
                         parent: Some(view.to_owned()),
                         at: Instant::now(),
+                        share: session,
                     };
                     inner.token = Some(token);
                     value
@@ -1302,11 +1431,15 @@ impl Commands {
                     // The pick ends the session: `Chosen` tells the app.
                     inner.views.clear();
                     inner.token = None;
+                    if let Some(s) = session {
+                        ends.push((s, ShareEnd::Picked));
+                    }
                     String::new()
                 };
                 inner.dirty = true;
                 (owner, opens, token)
             };
+        self.report(ends);
         if let Some(s) = self.signals.get() {
             s.chosen(&owner, view, item, action, &token).await;
         }
@@ -1315,6 +1448,7 @@ impl Commands {
 
     /// The user went back from the open view `view` (Esc).
     pub async fn back(&self, view: &str) -> Result<(), RpcError> {
+        let mut ends = Vec::new();
         let popped = {
             let mut inner = self.lock();
             if !inner.views.iter().any(|v| v.id == view) {
@@ -1329,6 +1463,12 @@ impl Commands {
             let v = inner.views.pop();
             inner.token = None;
             inner.dirty = true;
+            // Back from a share's first view: the share was not answered.
+            if inner.views.is_empty() {
+                if let Some(s) = v.as_ref().and_then(|v| v.share.clone()) {
+                    ends.push((s, ShareEnd::Dismissed));
+                }
+            }
             // The view below shows again with an empty input, but its rows
             // answer the text typed there before: ask for "" again.
             if let Some(below) = inner.views.last_mut() {
@@ -1341,6 +1481,7 @@ impl Commands {
             }
             v.filter(|v| !v.gone)
         };
+        self.report(ends);
         if let (Some(v), Some(s)) = (popped, self.signals.get()) {
             s.dismissed(&v.owner, &v.id, BACK).await;
         }
@@ -1355,8 +1496,16 @@ impl Commands {
             if !ended.is_empty() || inner.token.is_some() {
                 inner.dirty = true;
             }
+            let mut ends: Vec<_> = Self::dropped_share(inner.token.as_ref(), &ended)
+                .into_iter()
+                .collect();
+            if let Some(s) = Self::views_share(&ended) {
+                ends.push((s, ShareEnd::Dismissed));
+            }
             inner.token = None;
             ended.reverse();
+            drop(inner);
+            self.report(ends);
             ended
         };
         if let Some(s) = self.signals.get() {
@@ -1429,6 +1578,7 @@ impl Commands {
     /// late, and publishes if anything changed. Called every [`TICK`], and
     /// when a held query is due.
     pub async fn tick(&self) {
+        let mut ends = Vec::new();
         let (dirty, query) = {
             let mut inner = self.lock();
             let now = Instant::now();
@@ -1437,7 +1587,11 @@ impl Commands {
                 .as_ref()
                 .is_some_and(|t| now - t.at >= TOKEN_TTL)
             {
-                inner.token = None;
+                if let Some(t) = inner.token.take() {
+                    if let (Some(s), None) = (t.share, t.parent) {
+                        ends.push((s, ShareEnd::NoView));
+                    }
+                }
                 inner.dirty = true;
             }
             let mut changed = false;
@@ -1481,6 +1635,7 @@ impl Commands {
             }
             (std::mem::take(&mut inner.dirty), query)
         };
+        self.report(ends);
         if dirty {
             self.publish();
         }

@@ -1,6 +1,6 @@
 # External permissions
 
-An app built on several of strata's surfaces would otherwise see one Access card for each, the first time it uses that surface: one for [Projects1](external-projects.md), one for the urgent pulse of its [badge](external-badges.md), one for its [palette commands](external-commands.md). With `Permissions1.Request`, it can ask for them all at once at startup, on one card with a checkbox for each. This page is the contract the app writes against.
+An app built on several of strata's surfaces would otherwise see one Access card for each, the first time it uses that surface: one for [Projects1](external-projects.md), one for the urgent pulse of its [badge](external-badges.md), one for its [palette commands](external-commands.md), one for its [share targets](external-share.md). With `Permissions1.Request`, it can ask for them all at once at startup, on one card with a checkbox for each. This page is the contract the app writes against.
 
 Each item on the card is the same grant its surface's own card gives, described in the same words, and stored in the same place in the XDG permission store. The palette's Permissions mode lists and revokes it as before. The card adds no new kind of permission and no new way to manage one.
 
@@ -54,6 +54,7 @@ Errors are `art.calebstew.Strata.Permissions1.Error.` followed by:
 | `projects` | [Projects1](external-projects.md#approval) | "Let <App> see your projects?" |
 | `attention` | the urgent pulse of a [badge](external-badges.md#urgent-needs-your-approval-once) | "Let <App> ask for your attention?" |
 | `commands` | [palette commands](external-commands.md#approval) | "Add commands to the palette?" |
+| `share` | [share targets](external-share.md#approval), listed in a capture's Send to… | "Let <App> receive what you share?" |
 
 An overlay tile's grant is one per tile, and its card names the tile, so tiles are not asked for here. The portals' own permissions (camera, notifications, …) are not either: xdg-desktop-portal asks for those itself.
 
@@ -63,7 +64,7 @@ An overlay tile's grant is one per tile, and its card names the tile, so tiles a
 
 ## The card
 
-`Request` shows one card, "Let <App> use these?", with a row for each item still to ask about. A row has the grant's name and its own card's lines word for word (a Flatpak's `projects` row leaves out the terminal, as its own card does). Every row starts ticked. The grants the app already has are listed below them, locked, as "Allowed" or "Set in Nix".
+`Request` shows one card, "Let <App> use these?", with a row for each item still to ask about. A row has the grant's name and its own card's lines word for word (a Flatpak's `projects` row leaves out the terminal, as its own card does, and a `share` row lists the targets the app has set, if it set any). Every row starts ticked. The grants the app already has are listed below them, locked, as "Allowed" or "Set in Nix".
 
 - **Allow N** stores `yes` for the ticked rows. An unticked row stores nothing and stays pending: its own card asks when the app first uses that surface.
 - **Deny all** stores `no` for every row. A denied grant is never asked again, by this card or its own.

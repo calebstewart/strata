@@ -64,8 +64,11 @@ pub enum Val {
     Str(String),
     Bool(bool),
     Num(f64),
-    /// An array of dictionaries (`aa{sv}`): menu rows.
+    /// An array of dictionaries (`aa{sv}`): menu rows. An empty array of
+    /// any type is an empty one of these.
     Dicts(Vec<BTreeMap<String, Val>>),
+    /// A non-empty array of strings (`as`): a share target's types.
+    Strs(Vec<String>),
     /// Any other type.
     Other,
 }
@@ -258,6 +261,16 @@ pub fn val(v: &Value<'_>, depth: u8) -> Val {
         Value::I64(n) => Val::Num(*n as f64),
         #[allow(clippy::cast_precision_loss)]
         Value::U64(n) => Val::Num(*n as f64),
+        Value::Array(a) if matches!(a.first(), Some(Value::Str(_))) => {
+            let mut out = Vec::new();
+            for e in a.iter() {
+                match e {
+                    Value::Str(s) => out.push(s.to_string()),
+                    _ => return Val::Other,
+                }
+            }
+            Val::Strs(out)
+        }
         Value::Array(a) if depth < 2 => {
             let mut rows = Vec::new();
             for e in a.iter() {

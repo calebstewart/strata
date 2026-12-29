@@ -21,6 +21,7 @@ mod command;
 mod dialog;
 mod hook;
 mod share_picker;
+mod share_target;
 mod tile;
 
 #[derive(Parser)]
@@ -138,6 +139,12 @@ enum Command {
     /// `commands <json>` on stdin to replace them, and `open <token> <json>`,
     /// `update <view> <json>` and `close <view>` for views, until stopped.
     Command(CommandArgs),
+    /// Be a share target from a script (docs/external-share.md): owns the
+    /// bus name APP, offers one target in a capture's Send to…, and runs the
+    /// program after `--` with each item sent to it on stdin, until stopped.
+    /// Prints `approval approved`, `offered <share> <items>` and `done
+    /// <share> sent|failed`.
+    ShareTarget(ShareTargetArgs),
     /// The app badges strata shows (docs/external-badges.md): each app's
     /// count, progress and urgent flag, from the LauncherEntry signal.
     Badges {
@@ -741,6 +748,31 @@ struct TileArgs {
 }
 
 #[derive(clap::Args)]
+struct ShareTargetArgs {
+    /// The app id, also the bus name the command owns
+    /// (`org.example.Uploader`).
+    #[arg(long)]
+    app: String,
+    /// The target's id (a-z, 0-9 and -).
+    #[arg(long)]
+    id: String,
+    /// What Send to… shows for it, after the app's name.
+    #[arg(long)]
+    label: String,
+    /// A type it takes (`image/png`, `image/*`); repeatable.
+    #[arg(long = "accepts", value_name = "MIME", required = true)]
+    accepts: Vec<String>,
+    /// It takes more than one item at once (the program runs once each).
+    #[arg(long)]
+    multiple: bool,
+    /// The program to run for each item, and its arguments: the item is on
+    /// its stdin, its type, name and size in STRATA_SHARE_MIME,
+    /// STRATA_SHARE_NAME and STRATA_SHARE_SIZE.
+    #[arg(last = true, required = true, value_name = "PROGRAM")]
+    run: Vec<String>,
+}
+
+#[derive(clap::Args)]
 struct CommandArgs {
     /// The app id, also the bus name the command owns
     /// (`org.example.Backup`).
@@ -966,6 +998,27 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("strata command: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // And a script's share target.
+    if matches!(cli.command, Command::ShareTarget(_)) {
+        let Command::ShareTarget(args) = cli.command else {
+            unreachable!()
+        };
+        let args = share_target::Args {
+            app: args.app,
+            id: args.id,
+            label: args.label,
+            accepts: args.accepts,
+            multiple: args.multiple,
+            run: args.run,
+        };
+        return match share_target::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("strata share-target: {err}");
                 ExitCode::FAILURE
             }
         };
@@ -1297,7 +1350,9 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::SharePicker { .. } => unreachable!("handled in main"),
         Command::Dialog { .. } => unreachable!("handled in main"),
         Command::Completions { .. } => unreachable!("handled in main"),
-        Command::Tile(_) | Command::Command(_) => unreachable!("handled in main"),
+        Command::Tile(_) | Command::Command(_) | Command::ShareTarget(_) => {
+            unreachable!("handled in main")
+        }
         Command::Screenshot { target } => {
             call(
                 &mut client,

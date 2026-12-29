@@ -97,4 +97,52 @@ TestCase {
         const headers = [{ entry: { header: true } }];
         compare(Send.step(headers, 0, 1), 0);
     }
+
+    // Apps' share targets (#574): from the `sendto` part, by type.
+
+    readonly property var part: ({
+            targets: [
+                { key: "org.example.Chat/image", app: "org.example.Chat", appName: "Chat", id: "image", label: "Send to a chat", accepts: ["image/*"], opens: true, enabled: true, icon: "chat", glyph: "", glyphPath: "", hint: "" },
+                { key: "org.example.Chat/note", app: "org.example.Chat", appName: "Chat", id: "note", label: "Note to self", accepts: ["image/png", "video/mp4"], enabled: false },
+                { key: "org.example.Up/upload", app: "org.example.Up", appName: "Uploader", id: "upload", label: "Upload", accepts: ["image/png"], hint: "copies the link" },
+                { key: "org.example.Vid/cut", app: "org.example.Vid", appName: "Cutter", id: "cut", label: "Cut it", accepts: ["video/*"] }
+            ]
+        })
+
+    function test_targets_are_by_app_and_type() {
+        const rows = Send.targets(part, ["image/png"], "", n => "theme:" + n, a => "app:" + a);
+        compare(keys(rows), [
+            "header:app:org.example.Chat", "target:org.example.Chat/image", "target:org.example.Chat/note",
+            "header:app:org.example.Up", "target:org.example.Up/upload"
+        ]);
+        compare(rows[0].entry.label, "Chat");
+        compare(rows[1].entry.label, "Send to a chat…", "one that opens says so");
+        compare(rows[1].entry.icon, "theme:chat");
+        compare(rows[1].entry.shareTo, { app: "org.example.Chat", target: "image", appName: "Chat", label: "Send to a chat", opens: true });
+        verify(rows[2].entry.disabled);
+        compare(rows[4].entry.icon, "app:org.example.Up");
+        compare(rows[4].entry.hint, "copies the link");
+        compare(keys(Send.targets(part, ["video/mp4"], "", null, null)), [
+            "header:app:org.example.Chat", "target:org.example.Chat/note",
+            "header:app:org.example.Vid", "target:org.example.Vid/cut"
+        ]);
+        compare(Send.targets(null, ["image/png"], "", null, null), []);
+        compare(Send.targets(part, [], "", null, null), []);
+    }
+
+    function test_targets_filter_by_label_or_app_name() {
+        compare(keys(Send.targets(part, ["image/png"], "note", null, null)), ["header:app:org.example.Chat", "target:org.example.Chat/note"]);
+        compare(keys(Send.targets(part, ["image/png"], "uploa", null, null)), ["header:app:org.example.Up", "target:org.example.Up/upload"]);
+        compare(Send.targets(part, ["image/png"], "send", null, null)[1].positions, [0, 1, 2, 3]);
+        compare(keys(Send.targets(part, ["image/png"], "chat", null, null)).length, 3, "the app's name keeps its rows");
+    }
+
+    function test_types_match_as_strata_core_matches_them() {
+        verify(Send.accepts(["image/*"], "IMAGE/PNG"));
+        verify(Send.accepts(["text/plain"], "text/plain;charset=utf-8"));
+        verify(!Send.accepts(["image/*"], "video/mp4"));
+        verify(!Send.accepts(["image/*"], "image"));
+        verify(!Send.takes({ accepts: ["image/*"] }, ["image/png", "image/png"]));
+        verify(Send.takes({ accepts: ["image/*"], multiple: true }, ["image/png", "image/jpeg"]));
+    }
 }
