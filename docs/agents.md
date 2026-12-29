@@ -455,7 +455,7 @@ When something an agent runs uses too much memory, the kernel kills the largest 
 
 ## On macOS
 
-[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting one, answering its requests, merging, a pull request, a hand-off. There is no agent window yet; send a prompt with `strata call agent.prompt '{"id": "...", "prompt": "..."}'`. Turn them on with `programs.strata.agents.host.enable`.
+[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting and prompting one, answering its requests, merging, a pull request, a hand-off. There is no agent window yet. Turn them on with `programs.strata.agents.host.enable`.
 
 What differs from Linux:
 
@@ -471,6 +471,7 @@ What differs from Linux:
 strata agent list                     # every agent, its state and project
 strata agent show <id>                # open its session in the agent window
 strata agent spawn [options] <prompt> # start a hosted agent
+strata agent prompt <id> <prompt>     # send it another prompt
 strata agent stop | rename | model | mode | hand-off <id> …
 strata agent requests                 # what hosted agents wait on
 strata agent answer <id> allow|always|deny [--reason …] | --text … | --approve-plan [--pr] [--review] [--with-notes]
