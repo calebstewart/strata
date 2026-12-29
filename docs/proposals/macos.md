@@ -1,6 +1,6 @@
 # strata on macOS: design
 
-Status: **draft**. Projects work from the command line, in code that is not merged yet. The rest is not built. Progress is tracked in [#601](https://github.com/calebstewart/strata/issues/601).
+Status: **draft**. Projects work from the command line. The rest is not built. Progress is tracked in [#601](https://github.com/calebstewart/strata/issues/601).
 
 ## Goal
 
@@ -15,7 +15,7 @@ It targets one machine: a Mac with two external monitors, deployed with nix-darw
 3. **One search for everything.** A single palette opens apps, projects, windows, agents and system actions. It replaces Raycast.
 4. **Agents are managed, not watched.** strata hosts the agents: you start, answer and review them in strata, not in a terminal. You look at one only when it is blocked, finished or failed.
 5. **Calm, then expressive.** Blur and motion appear only on temporary overlays.
-6. **Ask macOS for as little as possible.** Every core feature works without a privacy permission granted to strata. If macOS already does something well, strata leaves it alone.
+6. **Ask macOS for as little as possible.** The one privacy permission a core feature needs is to control Ghostty, for opening a project's terminal. If macOS already does something well, strata leaves it alone.
 
 Projects and agents carry equal weight: v1 is not done until both work.
 
@@ -145,15 +145,17 @@ strata cannot intercept other apps' notifications on macOS and does not try to. 
 | Palette, overlay and status line panels | none | |
 | Global hotkeys | none | |
 | Hiding the menu bar | none | |
+| Opening a project's terminal in Ghostty | Automation, for Ghostty | the daemon |
 | Agent notifications | Notifications prompt | Strata.app |
 
 - **Clipboard history and the power actions may each cause a prompt.** Both are to be tested, and the rest of strata works if they are refused.
+- **Ghostty is asked for a window by AppleScript.** Its only other way in, `open -na`, starts a second Ghostty that restores all of the first one's windows. If the permission is refused, projects still open, without a terminal.
 - **No other permission for strata in v1.** Features that would need more, such as pasting into another app, are left out.
 - **Lock screen and idle stay with macOS.** strata does not touch them.
 
 ## Packaging
 
-- **A flake** with packages for the daemon and CLI, the agent host and the app, and a home-manager module, which also hides the Dock.
+- **A flake** with packages for the daemon and CLI, the agent host and the app, and the Linux desktop's home-manager module, which serves both systems so that a configuration shared between them imports it once. It adds strata's callback and keys to `programs.aerospace.settings`, where your own win. It will also hide the Dock.
 - **The app is built with Apple's Command Line Tools**, not the Swift in nixpkgs, which is too old for the current SDK (5.10.1 with the 14.4 SDK, against 6.4.4 on this Mac). This works because the Nix sandbox is off here.
   - **Known cost:** the app build is impure, so it depends on the installed tools and cannot be built by a sandboxed builder.
   - **Fallback:** the flake fetches a prebuilt app from a release.
@@ -175,7 +177,8 @@ On the target Mac (macOS 27.2.1), 2026-12-29:
 | AeroSpace speed | About 50 ms per CLI query (10 runs) |
 | Tiling strata's windows | With a Dock icon, a window was tiled automatically in 0.26 s, while a palette panel and a 3px line stayed where they were. Without one, a window floated for all of a 20 s test, until `aerospace layout --window-id <id> tiling` tiled it |
 | Switching projects | Eight switches between two empty projects through the daemon took 124 to 154 ms each, measured around the whole command |
-| AeroSpace events | 0.20.3 has no `subscribe` command, so callbacks are needed |
+| AeroSpace events | 0.20.3 has no `subscribe` command, so callbacks are needed. The daemon knew of a workspace change 67 to 97 ms after it was made (6 changes) |
+| A project's terminal | A Ghostty window opened in the project's directory, on its workspace |
 | Menu bar | The SkyLight call hid it with System Integrity Protection on, seen by the user. With auto-hide on too, AeroSpace's tiled windows grew into the 30px on both monitors within 3 seconds. Both changes were undone cleanly |
 | Clipboard | macOS reports access as allowed for a process started from the terminal. Strata.app will be judged separately |
 | Wi-Fi | Power state is readable. The network name is not, without Location permission |
@@ -195,10 +198,11 @@ Still to test, before building on them:
 ## Build order
 
 1. **Spike:** done for the riskiest parts. Each remaining test above runs before the step that depends on it.
-2. **Projects (built, not merged):** the daemon, CLI and AeroSpace module. Projects open, switch and close from the CLI.
-3. **Palette:** everything in its v1 list that does not involve agents. Raycast comes off Alt+D here.
-4. **Agents:** the host, state machine, worktrees, agent window, permission requests, status line and inbox, and their palette rows. This is the largest step.
-5. **Review and overlay:** diff, merge, rebase, discard, and the hold-to-show overlay. This completes v1.
+2. **Projects (built):** the daemon, CLI and AeroSpace module. Projects open, switch and close from the CLI.
+3. **Hosted agents from the command line:** the host on macOS, and one agent started, answered and merged without the app.
+4. **The app and palette:** everything in the palette's v1 list that does not involve agents, and the status line. Raycast comes off Alt+D here.
+5. **Agents in the app:** the agent window, permission requests, the inbox, notifications and the agents' palette rows. This is the largest step.
+6. **Review and overlay:** diff, merge, rebase, discard, and the hold-to-show overlay. This completes v1.
 
 ## Risks
 
