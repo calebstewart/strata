@@ -52,6 +52,8 @@ public nonisolated enum SystemAction: String, CaseIterable, Sendable {
 
 /// What the palette needs to act on the Mac.
 public protocol ActionRunner: AnyObject {
+    /// Gets macOS's permission, which may take the user's answer.
+    func prepare(_ action: SystemAction) async throws
     func run(_ action: SystemAction) async throws
 }
 
@@ -59,15 +61,30 @@ public protocol ActionRunner: AnyObject {
 public final class SystemActions: ActionRunner {
     public init() {}
 
+    public func prepare(_ action: SystemAction) async throws {
+        if let event = Self.event(for: action) { try await Self.askToSend(event) }
+    }
+
     public func run(_ action: SystemAction) async throws {
         switch action {
         case .lock: try Self.lock()
         case .sleep: try Self.sleep()
-        // The events of <AERegistry.h> that ask nothing: the palette has.
-        case .restart: try await Self.tellLoginWindow("rest")
-        case .shutDown: try await Self.tellLoginWindow("shut")
-        case .logOut: try await Self.tellLoginWindow("rlgo")
+        case .restart, .shutDown, .logOut:
+            if let event = Self.event(for: action) { try await Self.tellLoginWindow(event) }
         }
+    }
+
+    /// What loginwindow is sent: the events of <AERegistry.h> that ask
+    /// nothing, as the palette has.
+    private static func event(for action: SystemAction) -> AEEventID? {
+        let code: String
+        switch action {
+        case .lock, .sleep: return nil
+        case .restart: code = "rest"
+        case .shutDown: code = "shut"
+        case .logOut: code = "rlgo"
+        }
+        return code.utf8.reduce(0) { $0 << 8 | AEEventID($1) }
     }
 
     /// macOS has no public call that locks the screen. This one is behind the
@@ -77,8 +94,11 @@ public final class SystemActions: ActionRunner {
         guard let login = dlopen(path, RTLD_LAZY),
             let symbol = dlsym(login, "SACLockScreenImmediate")
         else { throw CallError(message: "this macOS has no way for strata to lock the screen") }
-        typealias Lock = @convention(c) () -> Void
-        unsafeBitCast(symbol, to: Lock.self)()
+        typealias Lock = @convention(c) () -> Int32
+        let result = unsafeBitCast(symbol, to: Lock.self)()
+        guard result == 0 else {
+            throw CallError(message: "macOS did not lock the screen (error \(result))")
+        }
     }
 
     private static func sleep() throws {
@@ -91,15 +111,13 @@ public final class SystemActions: ActionRunner {
         }
     }
 
-    /// loginwindow asks the apps to quit first, and one with unsaved work can
-    /// call it off, as from the Apple menu.
-    ///
+    private nonisolated static let loginWindow = "com.apple.loginwindow"
+
     /// Waits while macOS asks whether strata may control loginwindow.
-    @concurrent private nonisolated static func tellLoginWindow(_ event: String) async throws {
-        let kind = event.utf8.reduce(AEEventID(0)) { $0 << 8 | AEEventID($1) }
-        let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.loginwindow")
+    @concurrent private nonisolated static func askToSend(_ event: AEEventID) async throws {
+        let target = NSAppleEventDescriptor(bundleIdentifier: loginWindow)
         let allowed = AEDeterminePermissionToAutomateTarget(
-            target.aeDesc, AEEventClass(kCoreEventClass), kind, true)
+            target.aeDesc, AEEventClass(kCoreEventClass), event, true)
         if allowed == OSStatus(errAEEventNotPermitted) {
             throw CallError(
                 message: "macOS does not let Strata do this. Allow it to control loginwindow in "
@@ -108,8 +126,14 @@ public final class SystemActions: ActionRunner {
         guard allowed == noErr else {
             throw CallError(message: "cannot reach loginwindow (error \(allowed))")
         }
+    }
+
+    /// loginwindow asks the apps to quit first, and one with unsaved work can
+    /// call it off, as from the Apple menu.
+    @concurrent private nonisolated static func tellLoginWindow(_ event: AEEventID) async throws {
+        let target = NSAppleEventDescriptor(bundleIdentifier: loginWindow)
         let message = NSAppleEventDescriptor(
-            eventClass: AEEventClass(kCoreEventClass), eventID: kind, targetDescriptor: target,
+            eventClass: AEEventClass(kCoreEventClass), eventID: event, targetDescriptor: target,
             returnID: AEReturnID(kAutoGenerateReturnID),
             transactionID: AETransactionID(kAnyTransactionID))
         _ = try message.sendEvent(options: .noReply, timeout: TimeInterval(kAEDefaultTimeout))

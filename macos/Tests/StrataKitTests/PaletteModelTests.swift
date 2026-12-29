@@ -53,6 +53,13 @@ final class FakeApps: AppSource {
 /// Only notes what it was to do.
 final class FakeActions: ActionRunner {
     var ran: [SystemAction] = []
+    /// How long macOS's question takes to answer, and a refusal.
+    var question: Duration?
+    var refusal: CallError?
+    func prepare(_ action: SystemAction) async throws {
+        if let question { try await Task.sleep(for: question) }
+        if let refusal { throw refusal }
+    }
     var failure: CallError?
     func run(_ action: SystemAction) async throws {
         if let failure { throw failure }
@@ -68,6 +75,7 @@ final class FakeActions: ActionRunner {
 
     init() {
         model = PaletteModel(backend: backend, apps: apps, actions: actions)
+        model.confirmDelay = .zero
         model.update(connected: true)
         model.update(projects: [
             Project(id: 1, name: "alpha", path: "/a", active: true),
@@ -207,6 +215,12 @@ final class FakeActions: ActionRunner {
         await settle()
         #expect(model.message == "strata is not running")
         #expect(others.isEmpty)
+        // Only actions are left, and Enter alone is none of them.
+        #expect(model.selected == nil)
+        await model.choose()
+        #expect(actions.ran.isEmpty)
+        model.move(.down)
+        #expect(model.selected == "action lock")
         model.update(connected: true)
         await settle()
         #expect(model.message == nil)
@@ -405,7 +419,45 @@ final class FakeActions: ActionRunner {
         #expect(model.confirming == "action reboot")
     }
 
+    @Test func aSecondEnterTooSoonConfirmsNothing() async {
+        model.confirmDelay = .milliseconds(100)
+        model.open()
+        await settle()
+        await model.choose("action reboot")
+        await model.choose("action reboot")
+        #expect(actions.ran.isEmpty)
+        #expect(model.confirming == "action reboot")
+        try? await Task.sleep(for: .milliseconds(120))
+        await model.choose("action reboot")
+        #expect(actions.ran == [.restart])
+    }
+
+    @Test func aLateAnswerToMacOSStartsNothing() async {
+        actions.question = .milliseconds(60)
+        for refusal in [nil, CallError(message: "not allowed")] {
+            actions.refusal = refusal
+            model.open()
+            await settle()
+            await model.choose("action reboot")
+            async let chosen: Void = model.choose("action reboot")
+            await pause()
+            // As when the question takes the keyboard.
+            model.close()
+            await chosen
+            #expect(actions.ran.isEmpty)
+            #expect(backend.recorded.isEmpty)
+            model.open()
+            #expect(
+                model.message == refusal?.message ?? "Strata may do this now. Choose Restart again.")
+            model.close()
+            model.open()
+            #expect(model.message == nil)
+            model.close()
+        }
+    }
+
     @Test func enterTwiceBeforeTheMatchesShowConfirmsNothing() async {
+        model.confirmDelay = .milliseconds(300)
         backend.delays = ["Restart": .milliseconds(40)]
         model.open()
         model.query = "Restart"

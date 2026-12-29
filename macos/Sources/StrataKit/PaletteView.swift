@@ -62,7 +62,14 @@ public struct PaletteView: View {
                             .contentShape(.rect)
                             .onTapGesture {
                                 // A double click's second is no confirmation.
-                                guard NSApp.currentEvent?.clickCount ?? 1 < 2 else { return }
+                                // Only a mouse event has a count: asking
+                                // another, as under VoiceOver, is a crash.
+                                if let event = NSApp.currentEvent,
+                                    [.leftMouseDown, .leftMouseUp].contains(event.type),
+                                    event.clickCount > 1
+                                {
+                                    return
+                                }
                                 Task { await model.choose(row.id) }
                             }
                             .id(row.id)

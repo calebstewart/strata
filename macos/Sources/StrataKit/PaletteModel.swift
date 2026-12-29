@@ -71,6 +71,8 @@ public final class PaletteModel {
     public var message: String? { failure ?? opening ?? status }
     /// Why the chosen entry did not open. It stays until something is typed.
     private var failure: String?
+    /// What became of an action after the palette closed, for its next opening.
+    @ObservationIgnored private var notice: String?
     /// What is taking its time to open.
     private var opening: String?
     private var status: String?
@@ -84,6 +86,10 @@ public final class PaletteModel {
 
     /// Tells which window is in front, by its address.
     @ObservationIgnored public var frontWindow: () -> String? = { nil }
+
+    /// How long Enter again is ignored for: until the question can be seen.
+    @ObservationIgnored var confirmDelay = Duration.milliseconds(300)
+    @ObservationIgnored private var asked = ContinuousClock.now
 
     @ObservationIgnored private weak var backend: (any PaletteBackend)?
     @ObservationIgnored private let installed: any AppSource
@@ -147,6 +153,8 @@ public final class PaletteModel {
         front = frontWindow()
         query = ""
         begin()
+        failure = notice
+        notice = nil
         // What was shown last time would flash before the new ranking.
         rows = []
         selected = nil
@@ -179,8 +187,8 @@ public final class PaletteModel {
 
     public func move(_ move: Move) {
         guard !rows.isEmpty else { return }
-        let at = rows.firstIndex { $0.id == selected } ?? 0
-        let next = at + (move == .down ? 1 : -1)
+        let at = rows.firstIndex { $0.id == selected }
+        let next = (at ?? (move == .down ? -1 : 0)) + (move == .down ? 1 : -1)
         selected = rows[(next + rows.count) % rows.count].id
         picked = true
         confirming = nil
@@ -190,9 +198,6 @@ public final class PaletteModel {
     /// to say why if it could not be.
     public func choose(_ id: String? = nil) async {
         let search = search
-        // As it was at the key press: two in a row, before the first one's
-        // answer is on screen, confirm nothing.
-        let confirmed = confirming
         if id == nil { await ranked() }
         guard isOpen, search == self.search, !choosing,
             let row = rows.first(where: { $0.id == id ?? selected })
@@ -200,9 +205,13 @@ public final class PaletteModel {
         selected = row.id
         picked = true
         failure = nil
-        guard !row.entry.confirms || confirmed == row.id else {
-            confirming = row.id
-            return
+        if row.entry.confirms {
+            guard confirming == row.id else {
+                confirming = row.id
+                asked = .now
+                return
+            }
+            guard ContinuousClock.now - asked >= confirmDelay else { return }
         }
         confirming = nil
         choosing = true
@@ -218,6 +227,18 @@ public final class PaletteModel {
             }
         }
         do {
+            if case .action(let action) = row.entry.target {
+                do {
+                    try await actions.prepare(action)
+                    // macOS's question may have closed the palette, and be
+                    // answered much later. The answer alone starts nothing.
+                    guard isOpen, search == self.search else {
+                        return tell("Strata may do this now. Choose \(action.label) again.")
+                    }
+                } catch {
+                    return tell(text(of: error))
+                }
+            }
             try await open(row.entry.target)
         } catch {
             if search == self.search { failure = text(of: error) }
@@ -227,6 +248,11 @@ public final class PaletteModel {
         if let usage = row.entry.usage {
             try? await backend?.record(kind: usage.kind, key: usage.key)
         }
+    }
+
+    /// Shows it now, or when the palette opens next.
+    private func tell(_ text: String) {
+        if isOpen { failure = text } else { notice = text }
     }
 
     private static func progress(_ entry: Entry) -> String {
@@ -313,7 +339,10 @@ public final class PaletteModel {
         rows = found
         status = problem ?? (rows.isEmpty ? "No matches" : nil)
         if !picked || !rows.contains(where: { $0.id == selected }) {
-            selected = rows.first?.id
+            // Enter alone is no action, not even when there is nothing
+            // else, as before the apps are read.
+            let first = rows.first
+            selected = if query.isEmpty, case .action = first?.entry.target { nil } else { first?.id }
             picked = false
         }
         if confirming != selected { confirming = nil }
