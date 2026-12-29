@@ -80,9 +80,11 @@ def changed_files(root, base):
 def flake_checks(root):
     """Each check's attribute name and the text of its definition in flake.nix."""
     text = (root / "flake.nix").read_text()
-    start = text.find("checks = forAllSystems")
-    end = text.find("devShells = forAllSystems", start)
-    body = text[start:end] if start >= 0 else ""
+    # From the `checks` output to `devShells`, whatever function makes them.
+    body = re.search(r"^ {6}checks = .*?^ {6}devShells = ", text, re.M | re.S)
+    if body is None:
+        sys.exit("strata-affected: cannot find the checks in flake.nix")
+    body = body.group()
     blocks = {}
     # A check is `name = ...` at the checks attrset's indentation, up to the
     # next one.

@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::thread;
 use std::time::Duration;
 
@@ -59,8 +59,7 @@ fn start(dir: &Path) -> Command {
         .env("STRATA_SOCKET", dir.join("core.sock"))
         .env("HOME", dir)
         .arg("--config")
-        .arg(dir.join("config.json"))
-        .stderr(Stdio::piped());
+        .arg(dir.join("config.json"));
     command
 }
 
