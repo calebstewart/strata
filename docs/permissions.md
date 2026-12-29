@@ -28,6 +28,7 @@ Tiles, palette commands, badges, Projects1, Share1 and Permissions1 take the id 
 - **A Flatpak** must state its own.
 - **A host app** must own the bus name equal to the id, or run in a unit named for it. strata reads the unit exactly as the portal does.
 - **A Snap** is refused (`UnknownApp`).
+- **A caller strata can't look at** is refused too (`UnknownApp`): the process that opened the bus connection has exited, or it has closed its `/proc/<pid>/root` to other processes. It could be a sandboxed app that handed its connection on, so it isn't taken for a host app. The portal refuses it as well.
 
 There is no anonymous app here: a claim that doesn't hold is refused.
 

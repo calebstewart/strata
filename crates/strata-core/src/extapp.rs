@@ -8,7 +8,9 @@
 //! app (`app-<id>.service`, `app-…-<id>-….scope`), read as
 //! xdg-desktop-portal reads it ([`portal_unit_id`]). A Snap is refused: it is
 //! sandboxed, and nothing here checks which Snap it is, so it must not pass
-//! as a host app. The whole model is in docs/permissions.md.
+//! as a host app. So is a caller strata cannot tell ([`Caller::unknown`]): one
+//! whose process is gone could have been in a sandbox. The whole model is in
+//! docs/permissions.md.
 //!
 //! **Untrusted dictionaries** ([`Val`], [`vals`], [`clip`] and the `want_*`
 //! helpers): what an app sends is plain data, cut to its limits.
@@ -18,6 +20,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::io::Read;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -28,6 +32,7 @@ use zbus::Connection;
 
 pub use strata_ipc::unit::{in_snap, portal_unit_id};
 
+use crate::portal::background::{flatpak_all_devices, flatpak_info};
 use crate::portal::permissions::dbus::PermissionStoreProxy;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -226,7 +231,8 @@ pub trait Grants: Send + Sync {
 }
 
 /// What strata-core knows of a caller from its pid: the Flatpak it runs
-/// in, whether it is a Snap, and the app id of its systemd unit.
+/// in, whether it is a Snap, and the app id of its systemd unit. The default
+/// is a host process in no unit; a failed lookup is [`Caller::unknown`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Caller {
     pub flatpak: Option<String>,
@@ -236,9 +242,21 @@ pub struct Caller {
     pub snap: bool,
     /// A Flatpak with every device (`--device=all`).
     pub all_devices: bool,
+    /// strata could not tell what it is, so it may be sandboxed: never to be
+    /// taken for a host app.
+    pub unknown: bool,
 }
 
 impl Caller {
+    /// A caller strata could not tell: the bus gave no pid, or its process
+    /// is gone or cannot be looked at.
+    pub fn unknown() -> Self {
+        Self {
+            unknown: true,
+            ..Self::default()
+        }
+    }
+
     /// Whether xdg-desktop-portal looks this caller up as `app`, and so
     /// reads an answer stored for it: a Flatpak (whose claim was checked), or
     /// a host process in a unit the portal reads as `app`, which has a
@@ -246,7 +264,8 @@ impl Caller {
     /// portal. An id the app registered itself
     /// (`org.freedesktop.host.portal.Registry`) cannot be seen from here.
     pub fn portal_knows(&self, app: &str, has_entry: impl Fn(&str) -> bool) -> bool {
-        !app.is_empty()
+        !self.unknown
+            && !app.is_empty()
             && match &self.flatpak {
                 Some(f) => f == app,
                 None => !self.snap && self.unit.as_deref() == Some(app) && has_entry(app),
@@ -260,18 +279,77 @@ pub type CallerOf = Arc<dyn Fn(u32) -> Caller + Send + Sync>;
 pub type AppName = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// The daemon's [`CallerOf`]: `.flatpak-info`, then `/proc/<pid>/cgroup`.
-pub fn proc_caller_of(sandbox: Arc<dyn crate::portal::background::Sandbox>) -> CallerOf {
-    Arc::new(move |pid| {
-        let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-        let flatpak = sandbox.app_of(i64::from(pid));
-        Caller {
-            // The portal looks for a Flatpak first.
-            snap: flatpak.is_none() && in_snap(&cgroup),
-            flatpak,
-            unit: portal_unit_id(&cgroup),
-            all_devices: sandbox.all_devices(i64::from(pid)),
+pub fn proc_caller_of() -> CallerOf {
+    Arc::new(|pid| read_caller(Path::new("/proc"), pid))
+}
+
+/// The caller `pid`, read from `proc` (`/proc`). Whatever cannot be read
+/// makes it [`Caller::unknown`], never a host app.
+fn read_caller(proc: &Path, pid: u32) -> Caller {
+    let dir = proc.join(pid.to_string());
+    let read = flatpak_info_in(&dir.join("root"))
+        .and_then(|info| Ok((info, std::fs::read_to_string(dir.join("cgroup"))?)));
+    let (info, cgroup) = match read {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::debug!("cannot tell what process {pid} is: {err}");
+            return Caller::unknown();
         }
-    })
+    };
+    let flatpak = info.as_deref().and_then(|t| flatpak_info(t).0);
+    if info.is_some() && flatpak.is_none() {
+        // In a Flatpak sandbox, with no app id to its name.
+        return Caller::unknown();
+    }
+    Caller {
+        // The portal looks for a Flatpak first.
+        snap: flatpak.is_none() && in_snap(&cgroup),
+        flatpak,
+        unit: portal_unit_id(&cgroup),
+        all_devices: info.as_deref().is_some_and(flatpak_all_devices),
+        unknown: false,
+    }
+}
+
+/// The text of `.flatpak-info` in a process's `root` (`/proc/<pid>/root`),
+/// `None` when it has none: not a Flatpak. As xdg-desktop-portal reads it
+/// (`open_flatpak_info` in `src/xdp-app-info-flatpak.c`), the root is opened
+/// first. A process that has exited and is not yet reaped keeps its
+/// `/proc/<pid>` and its cgroup but has no root, and by the whole path that
+/// is the same "no such file" as a host process's.
+fn flatpak_info_in(root: &Path) -> std::io::Result<Option<String>> {
+    use rustix::fs::{open, openat, statfs, Mode, OFlags};
+    use rustix::io::Errno;
+    /// `FUSE_SUPER_MAGIC` of linux/magic.h.
+    const FUSE: u32 = 0x6573_5546;
+
+    let dir = match open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(d) => d,
+        // A FUSE root (a toolbox container's) lets only its owner in, and is
+        // never a Flatpak's.
+        Err(Errno::ACCESS) if statfs(root).is_ok_and(|s| u32::try_from(s.f_type) == Ok(FUSE)) => {
+            return Ok(None);
+        }
+        Err(err) => return Err(err.into()),
+    };
+    match openat(
+        &dir,
+        ".flatpak-info",
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(file) => {
+            let mut text = String::new();
+            std::fs::File::from(file).read_to_string(&mut text)?;
+            Ok(Some(text))
+        }
+        Err(Errno::NOENT) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// A variant from the app, as [`Val`]. Arrays of dictionaries are rows (a
@@ -388,7 +466,7 @@ pub async fn claim_caller(
         _ => false,
     };
     let (caller, pid) = caller_with(&dbus, sender_name, caller_of).await;
-    not_a_snap(&caller)?;
+    may_claim(&caller)?;
     verify(
         app_id,
         caller.flatpak.as_deref(),
@@ -399,11 +477,24 @@ pub async fn claim_caller(
     Ok((caller, pid))
 }
 
-/// Refuses a Snap: it is sandboxed, so what passes for a host app (a bus
+/// Refuses a caller no claim can be checked for.
+///
+/// One strata cannot tell ([`Caller::unknown`]) may be sandboxed: an app can
+/// open the connection, hand it to a child and exit, and owning a bus name
+/// must not make it a host app then.
+///
+/// A Snap is sandboxed, so what passes for a host app (a bus
 /// name, a unit) must not pass for it, and strata does not check its own id
 /// (`snap.<name>`). A classic Snap is not confined, but it and all it starts
 /// are in the same kind of unit, and the cgroup cannot tell them apart.
-pub fn not_a_snap(caller: &Caller) -> Result<(), ClaimError> {
+pub fn may_claim(caller: &Caller) -> Result<(), ClaimError> {
+    if caller.unknown {
+        return Err(ClaimError::Unknown(
+            "strata cannot tell who is calling: the process that opened the bus connection is \
+             gone or cannot be looked at (call from the process that connects, while it runs)"
+                .into(),
+        ));
+    }
     if caller.snap {
         return Err(ClaimError::Unknown(
             "strata does not take Snaps: it cannot check which one is asking (a command run from \
@@ -438,17 +529,19 @@ async fn caller_with(
         .get_connection_unix_process_id(sender)
         .await
         .unwrap_or(0);
+    (caller_at(pid, caller_of).await, pid)
+}
+
+/// The caller `pid` is, unknown for 0 (the bus did not say) and when the
+/// lookup fails.
+async fn caller_at(pid: u32, caller_of: &CallerOf) -> Caller {
+    if pid == 0 {
+        return Caller::unknown();
+    }
     let caller_of = caller_of.clone();
-    let caller = tokio::task::spawn_blocking(move || {
-        if pid > 0 {
-            caller_of(pid)
-        } else {
-            Caller::default()
-        }
-    })
-    .await
-    .unwrap_or_default();
-    (caller, pid)
+    tokio::task::spawn_blocking(move || caller_of(pid))
+        .await
+        .unwrap_or_else(|_| Caller::unknown())
 }
 
 /// Whether `sender` has left the bus (an error means not).
@@ -572,8 +665,143 @@ mod tests {
             unit: Some("a.b".into()),
             ..Caller::default()
         };
-        assert!(matches!(not_a_snap(&caller), Err(ClaimError::Unknown(_))));
+        assert!(matches!(may_claim(&caller), Err(ClaimError::Unknown(_))));
         assert!(!caller.portal_knows("a.b", |_| true));
-        assert!(not_a_snap(&Caller::default()).is_ok());
+        assert!(may_claim(&Caller::default()).is_ok());
+    }
+
+    const HOST_CGROUP: &str =
+        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-a.b-17.scope\n";
+
+    /// A `/proc` with process 7: its root (with this `.flatpak-info`, if
+    /// any) and its cgroup.
+    fn proc_with(root: Option<Option<&str>>, cgroup: Option<&str>) -> tempfile::TempDir {
+        let proc = tempfile::tempdir().unwrap();
+        let dir = proc.path().join("7");
+        std::fs::create_dir(&dir).unwrap();
+        if let Some(info) = root {
+            std::fs::create_dir(dir.join("root")).unwrap();
+            if let Some(info) = info {
+                std::fs::write(dir.join("root/.flatpak-info"), info).unwrap();
+            }
+        }
+        if let Some(cgroup) = cgroup {
+            std::fs::write(dir.join("cgroup"), cgroup).unwrap();
+        }
+        proc
+    }
+
+    #[test]
+    fn a_caller_is_read_from_proc() {
+        let host = proc_with(Some(None), Some(HOST_CGROUP));
+        assert_eq!(
+            read_caller(host.path(), 7),
+            Caller {
+                unit: Some("a.b".into()),
+                ..Caller::default()
+            }
+        );
+        // In no unit strata reads an id from: a host process all the same.
+        let plain = proc_with(Some(None), Some("0::/\n"));
+        assert_eq!(read_caller(plain.path(), 7), Caller::default());
+        let flatpak = proc_with(
+            Some(Some("[Application]\nname=c.d\n[Context]\ndevices=all;\n")),
+            Some(HOST_CGROUP),
+        );
+        assert_eq!(
+            read_caller(flatpak.path(), 7),
+            Caller {
+                flatpak: Some("c.d".into()),
+                unit: Some("a.b".into()),
+                all_devices: true,
+                ..Caller::default()
+            }
+        );
+        let snap = proc_with(Some(None), Some("0::/user.slice/snap.x.x-1.scope\n"));
+        assert!(read_caller(snap.path(), 7).snap);
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_unknown_not_a_host_app() {
+        let runtime = "[Runtime]\nname=org.gnome.Platform\n";
+        for (what, proc) in [
+            (
+                "no root (exited, not reaped)",
+                proc_with(None, Some(HOST_CGROUP)),
+            ),
+            ("no cgroup", proc_with(Some(None), None)),
+            (
+                "a Flatpak sandbox with no app id",
+                proc_with(Some(Some(runtime)), Some(HOST_CGROUP)),
+            ),
+        ] {
+            assert_eq!(read_caller(proc.path(), 7), Caller::unknown(), "{what}");
+        }
+        let host = proc_with(Some(None), Some(HOST_CGROUP));
+        assert_eq!(read_caller(host.path(), 8), Caller::unknown(), "no process");
+    }
+
+    /// A process can close its root to strata (`PR_SET_DUMPABLE`).
+    #[test]
+    fn a_root_strata_may_not_open_is_unknown() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::getuid().is_root() {
+            eprintln!("root opens anything, skipping");
+            return;
+        }
+        let proc = proc_with(Some(None), Some(HOST_CGROUP));
+        let root = proc.path().join("7/root");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let caller = read_caller(proc.path(), 7);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(caller, Caller::unknown());
+    }
+
+    #[test]
+    fn a_process_that_exited_is_unknown_before_and_after_it_is_reaped() {
+        let caller_of = proc_caller_of();
+        assert!(!caller_of(std::process::id()).unknown, "this process");
+        let mut child = std::process::Command::new("true")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        // Exited, not waited for: a zombie, whose /proc/<pid> is there still.
+        let stat = format!("/proc/{pid}/stat");
+        for _ in 0..500 {
+            if std::fs::read_to_string(&stat).unwrap().contains(") Z ") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(std::fs::read_to_string(&stat).unwrap().contains(") Z "));
+        assert!(std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok());
+        assert_eq!(caller_of(pid), Caller::unknown(), "a zombie");
+        child.wait().unwrap();
+        assert_eq!(caller_of(pid), Caller::unknown(), "reaped");
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_fails_is_unknown() {
+        let host: CallerOf = Arc::new(|_| Caller::default());
+        assert_eq!(caller_at(7, &host).await, Caller::default());
+        assert_eq!(caller_at(0, &host).await, Caller::unknown(), "no pid");
+        let broken: CallerOf = Arc::new(|_| panic!("the lookup broke"));
+        assert_eq!(caller_at(7, &broken).await, Caller::unknown(), "a panic");
+    }
+
+    #[test]
+    fn an_unknown_caller_is_refused() {
+        assert!(matches!(
+            may_claim(&Caller::unknown()),
+            Err(ClaimError::Unknown(_))
+        ));
+        // Whatever else was learnt of it.
+        let caller = Caller {
+            unit: Some("a.b".into()),
+            ..Caller::unknown()
+        };
+        assert!(may_claim(&caller).is_err());
+        assert!(!caller.portal_knows("a.b", |_| true));
     }
 }

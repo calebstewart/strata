@@ -105,11 +105,6 @@ pub trait Windows: Send + Sync {
 pub trait Sandbox: Send + Sync {
     /// The Flatpak app `pid` runs in, if any.
     fn app_of(&self, pid: i64) -> Option<String>;
-    /// Whether the Flatpak `pid` runs in has every device
-    /// (`--device=all`), `/dev/video*` among them.
-    fn all_devices(&self, _pid: i64) -> bool {
-        false
-    }
     /// The Flatpak apps with a process whose pid in its own sandbox is
     /// `pid`.
     fn apps_with_inner_pid(&self, pid: i64) -> Vec<String>;
@@ -433,10 +428,6 @@ impl Sandbox for Proc {
             return None;
         }
         flatpak_info(&Self::info(pid)?).0
-    }
-
-    fn all_devices(&self, pid: i64) -> bool {
-        pid > 0 && Self::info(pid).is_some_and(|t| flatpak_all_devices(&t))
     }
 
     fn apps_with_inner_pid(&self, pid: i64) -> Vec<String> {
