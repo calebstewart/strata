@@ -91,6 +91,8 @@ The card lists everything the grant allows: reading the projects, bringing one t
 
 In the palette's Permissions mode, Tab denies an allowed app (`Approval("denied")`): its signals stop at once, its places leave the chooser, and the windows it waits for are no longer placed. Shift+Delete forgets the answer, so the app asks again (`Approval("pending")`, and the card). `flatpak permission-reset <app-id>` forgets it too. The row reads "<App> · Projects".
 
+**Ahead, with others.** An app can ask for this grant at startup, together with its others, on one card: see [External permissions](external-permissions.md). It is the same grant, stored in the same place, and `Approval` comes as usual.
+
 **Set in Nix.** `programs.strata.permissions.projects."<app-id>" = true;` approves the app with no card, and `false` denies it. The answer is held in memory and never written to the permission store. Permissions mode lists it as "set in Nix", and Tab and Shift+Delete do nothing to it. See [App permissions](configuration.md#app-permissions).
 
 ## The projects

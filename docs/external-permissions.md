@@ -1,0 +1,133 @@
+# External permissions
+
+An app built on several of strata's surfaces would otherwise see one Access card for each, the first time it uses that surface: one for [Projects1](external-projects.md), one for the urgent pulse of its [badge](external-badges.md), one for its [palette commands](external-commands.md). With `Permissions1.Request`, it can ask for them all at once at startup, on one card with a checkbox for each. This page is the contract the app writes against.
+
+Each item on the card is the same grant its surface's own card gives, described in the same words, and stored in the same place in the XDG permission store. The palette's Permissions mode lists and revokes it as before. The card adds no new kind of permission and no new way to manage one.
+
+## The service
+
+| | |
+|---|---|
+| Bus | the session bus |
+| Name | `art.calebstew.Strata.Permissions` |
+| Path | `/art/calebstew/Strata/Permissions` |
+| Interface | `art.calebstew.Strata.Permissions1` |
+
+A Flatpak needs `--talk-name=art.calebstew.Strata.Permissions` in its `finish-args`.
+
+```xml
+<interface name="art.calebstew.Strata.Permissions1">
+  <property name="Version" type="u" access="read"/>           <!-- 1 -->
+  <method name="Known">
+    <arg name="ids"      type="as"        direction="out"/>
+  </method>
+  <method name="Request">
+    <arg name="app_id"   type="s"         direction="in"/>
+    <arg name="items"    type="as"        direction="in"/>
+    <arg name="options"  type="a{sv}"     direction="in"/>   <!-- none yet -->
+    <arg name="request"  type="u"         direction="out"/>  <!-- 0: no card -->
+    <arg name="results"  type="a{sa{sv}}" direction="out"/>
+  </method>
+  <signal name="Answered">                                     <!-- to the app's connection only -->
+    <arg name="request"  type="u"/>
+    <arg name="results"  type="a{sa{sv}}"/>
+  </signal>
+</interface>
+```
+
+The app calls strata, and strata answers with a signal sent to the app's connection only. strata never calls the app. Any peer on the bus can send the app a signal, so check that `Answered` comes from the owner of `art.calebstew.Strata.Permissions` (`GetNameOwner`).
+
+Errors are `art.calebstew.Strata.Permissions1.Error.` followed by:
+
+- `UnknownApp`: the app id is not the caller's.
+- `Invalid`: no items, more than 16, an id given twice, an id that is not `[a-z0-9-]` (at most 32 characters), or options over 4 KiB.
+- `InUse`: the app already has a card up.
+- `TooMany`: eight apps already have a card waiting.
+- `Unavailable`: strata-core could not reach the permission store.
+
+## The permissions
+
+`Known` returns the ids this strata can ask for:
+
+| Id | The grant | Its own card |
+|---|---|---|
+| `projects` | [Projects1](external-projects.md#approval) | "Let <App> see your projects?" |
+| `attention` | the urgent pulse of a [badge](external-badges.md#urgent-needs-your-approval-once) | "Let <App> ask for your attention?" |
+| `commands` | [palette commands](external-commands.md#approval) | "Add commands to the palette?" |
+
+An overlay tile's grant is one per tile, and its card names the tile, so tiles are not asked for here. The portals' own permissions (camera, notifications, …) are not either: xdg-desktop-portal asks for those itself.
+
+## Who the app is
+
+`app_id` is checked as `Register` checks it on the other services: a Flatpak names its own id, and anything else owns the well-known bus name equal to the app id, or runs in a systemd unit named for it. See [Who the app is](external-tiles.md#who-the-app-is). An item's id names no app, so an app can only ask for its own permissions.
+
+## The card
+
+`Request` shows one card, "Let <App> use these?", with a row for each item still to ask about. A row has the grant's name and its own card's lines word for word (a Flatpak's `projects` row leaves out the terminal, as its own card does). Every row starts ticked. The grants the app already has are listed below them, locked, as "Allowed" or "Set in Nix".
+
+- **Allow N** stores `yes` for the ticked rows. An unticked row stores nothing and stays pending: its own card asks when the app first uses that surface.
+- **Deny all** stores `no` for every row. A denied grant is never asked again, by this card or its own.
+- **Not now**, and Esc, store nothing. Until strata-core restarts, the app's next `Request` shows no card and answers `pending` (reason `dismissed`), so an app cannot keep putting the card back. The surfaces' own cards still ask as usual.
+
+Space ticks a row, Tab and the arrows move, and Enter allows only 500 ms after the card appears. Esc is Not now, not Deny as on the single cards: one key must not deny several things for good.
+
+A card that no shell showed stores nothing either (reason `unshown`), and the next `Request` asks again. A card goes, storing nothing, when the app leaves the bus. If another answer comes in while the card is up (the grant's own card, or Permissions mode), it stands: the card stores only what is still unanswered when you answer it.
+
+## The answer
+
+`Request` returns at once: `request` is the card's number, or 0 when there is no card (nothing left to ask, or the app was put off), and `results` holds each item as it is now. Once the card goes, `Answered(request, results)` brings every item again, final. Each item is a dictionary:
+
+| Key | Type | |
+|---|---|---|
+| `result` | s | `approved`, `denied`, `pending` or `unsupported` |
+| `reason` | s | When it says more: `nix`, `stored` (answered before, or elsewhere while the card was up), `asking` (on the card now), `dismissed`, `unshown`, `unticked`, `unknown` (an id this strata does not know), `sandboxed` (a grant a Flatpak may not have), `store` (the store did not answer). Absent for an answer given on the card. |
+| `omitted` | as | The lines of the grant this app does not get: `["terminal"]` for a Flatpak's `projects`. Absent when none. |
+
+The surfaces hear the store change as well. An app that has already registered with one gets its usual `Approval` signal there, and that surface's own card goes away. An app that registers later finds the answer at `Register`.
+
+**Set in Nix.** An answer in `programs.strata.permissions.projects`, `.attention` or `.commands` comes first ([App permissions](configuration.md#app-permissions)). `true` is listed locked as "Set in Nix", `false` is left off the card, and the card never writes either to the store.
+
+## Compatibility
+
+`Permissions1` only grows. A later strata can add ids, result keys, reasons and options. An app ignores keys it doesn't know, and an id this strata doesn't know comes back `unsupported` without failing the request. A change that would break an app ships as `Permissions2`, served beside `Permissions1` for at least one release.
+
+## From Python
+
+```python
+# pip install dbus-next
+import asyncio
+from dbus_next.aio import MessageBus
+from dbus_next import Message, MessageType, Variant
+
+NAME, PATH, IFACE = "art.calebstew.Strata.Permissions", "/art/calebstew/Strata/Permissions", "art.calebstew.Strata.Permissions1"
+APP = "org.example.Tracker"
+
+async def main():
+    bus = await MessageBus().connect()
+    await bus.request_name(APP)          # the app id is a name we own
+    owner = (await bus.call(Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
+                                    interface="org.freedesktop.DBus", member="GetNameOwner",
+                                    signature="s", body=[NAME]))).body[0]
+    done = asyncio.get_running_loop().create_future()
+
+    def show(results):
+        for item, r in results.items():
+            print(item, r["result"].value, r.get("reason", Variant("s", "")).value)
+
+    def handler(msg):
+        if msg.message_type == MessageType.SIGNAL and msg.sender == owner and msg.member == "Answered":
+            show(msg.body[1])
+            done.set_result(None)
+    bus.add_message_handler(handler)
+
+    reply = await bus.call(Message(destination=NAME, path=PATH, interface=IFACE, member="Request",
+                                   signature="sasa{sv}", body=[APP, ["projects", "attention"], {}]))
+    if reply.message_type == MessageType.ERROR:
+        raise RuntimeError(f"{reply.error_name}: {reply.body}")
+    request, results = reply.body
+    show(results)
+    if request:
+        await done                        # the card's answer
+
+asyncio.run(main())
+```

@@ -223,10 +223,7 @@ pub fn card_body(name: &str) -> Value {
     Dialog {
         title: format!("{CARD_TITLE_PREFIX}{name} ask for your attention?"),
         subtitle: String::new(),
-        body: format!(
-            "When {name} marks something urgent, the status line pulses and the lock \
-             counts it as needing you. Its count shows either way."
-        ),
+        body: crate::grants::ATTENTION.lines(name, false).0.join("\n"),
         grant_label: "Allow".into(),
         deny_label: "Deny".into(),
         icon: String::new(),

@@ -1,0 +1,239 @@
+//! The permissions strata's own surfaces ask for, in one place: what each
+//! grant is called, where its answer is kept in the XDG permission store,
+//! and the lines its card shows.
+//!
+//! Each surface's Access card ([`crate::project::bus::card_body`],
+//! [`crate::badges::card_body`], [`crate::commands::CARD_TITLE`]) builds its
+//! text from its entry here, and so does the one card of
+//! [`crate::permissions1`], which asks for several at once. The two cannot
+//! drift apart: an item on that card is the same grant, with the same words,
+//! as on the surface's own card.
+//!
+//! `name` is what the palette's Permissions mode calls the grant
+//! (shell/palette/permissions.js `names`, and "Palette commands").
+//!
+//! Only grants that are one per app are here. An overlay tile's is one per
+//! tile, and its card names the tile's label and kind, which are known only
+//! when it registers, so tiles are not (yet) asked for ahead.
+
+/// Where an app's answer is kept under the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreId {
+    /// One id every app has an entry under.
+    Fixed(&'static str),
+    /// An id of its own per app: the app id.
+    AppId,
+}
+
+/// One line of what a grant allows.
+#[derive(Debug, Clone, Copy)]
+pub struct Line {
+    /// Stable, for a reply's `omitted`.
+    pub key: &'static str,
+    /// The line, for the app named `name`.
+    pub text: fn(name: &str) -> String,
+    /// Left out for a Flatpak, which may not do it.
+    pub host_only: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Permission {
+    /// The id an app asks for, and the kind's name in
+    /// `programs.strata.permissions`.
+    pub id: &'static str,
+    /// What Permissions mode calls it: a row's heading.
+    pub name: &'static str,
+    pub table: &'static str,
+    pub store_id: StoreId,
+    /// The data's label is the app's name (the id is the app's own).
+    pub labelled: bool,
+    pub lines: &'static [Line],
+    /// A Flatpak may not have it at all.
+    pub host_only: bool,
+}
+
+impl Permission {
+    /// The store id `app`'s answer is under.
+    pub fn store_id(&self, app: &str) -> String {
+        match self.store_id {
+            StoreId::Fixed(id) => id.to_owned(),
+            StoreId::AppId => app.to_owned(),
+        }
+    }
+
+    /// The lines shown for the app `name`, and the keys of those left out.
+    pub fn lines(&self, name: &str, sandboxed: bool) -> (Vec<String>, Vec<&'static str>) {
+        let mut shown = Vec::new();
+        let mut omitted = Vec::new();
+        for line in self.lines {
+            if sandboxed && line.host_only {
+                omitted.push(line.key);
+            } else {
+                shown.push((line.text)(name));
+            }
+        }
+        (shown, omitted)
+    }
+}
+
+fn projects_names(_: &str) -> String {
+    "Names and folders of your projects, and which one is in front".to_owned()
+}
+
+fn projects_front(name: &str) -> String {
+    format!("Bring a project to the front when you click something of {name}\u{2019}s")
+}
+
+fn projects_windows(_: &str) -> String {
+    "Put its own windows in a project, and add its folders to the file chooser".to_owned()
+}
+
+fn projects_terminal(_: &str) -> String {
+    "Open a terminal in a project".to_owned()
+}
+
+fn attention_urgent(name: &str) -> String {
+    format!(
+        "When {name} marks something urgent, the status line pulses and the lock \
+         counts it as needing you. Its count shows either way."
+    )
+}
+
+/// The commands card's title and subtitle ([`crate::commands`]).
+pub const COMMANDS_TITLE: &str = "Add commands to the palette?";
+pub const COMMANDS_SUBTITLE: &str = "They show in the palette while the app runs.";
+
+fn commands_line(_: &str) -> String {
+    format!(
+        "{}. {COMMANDS_SUBTITLE}",
+        COMMANDS_TITLE.trim_end_matches('?')
+    )
+}
+
+/// Projects1 (#554, [`crate::project::bus`]).
+pub const PROJECTS: Permission = Permission {
+    id: "projects",
+    name: "Projects",
+    table: "strata-projects",
+    store_id: StoreId::Fixed("projects"),
+    labelled: false,
+    lines: &[
+        Line {
+            key: "names",
+            text: projects_names,
+            host_only: false,
+        },
+        Line {
+            key: "front",
+            text: projects_front,
+            host_only: false,
+        },
+        Line {
+            key: "windows",
+            text: projects_windows,
+            host_only: false,
+        },
+        Line {
+            key: "terminal",
+            text: projects_terminal,
+            host_only: true,
+        },
+    ],
+    host_only: false,
+};
+
+/// A badge's urgent pulse (#561, [`crate::badges`]).
+pub const ATTENTION: Permission = Permission {
+    id: "attention",
+    name: "Asking for your attention",
+    table: "strata-attention",
+    store_id: StoreId::Fixed("urgent"),
+    labelled: false,
+    lines: &[Line {
+        key: "urgent",
+        text: attention_urgent,
+        host_only: false,
+    }],
+    host_only: false,
+};
+
+/// Palette commands (#523, [`crate::commands`]).
+pub const COMMANDS: Permission = Permission {
+    id: "commands",
+    name: "Palette commands",
+    table: "strata-commands",
+    store_id: StoreId::AppId,
+    labelled: true,
+    lines: &[Line {
+        key: "commands",
+        text: commands_line,
+        host_only: false,
+    }],
+    host_only: false,
+};
+
+/// Every grant an app can ask for ahead, in the order a card lists them.
+pub const ALL: &[Permission] = &[PROJECTS, ATTENTION, COMMANDS];
+
+pub fn get(id: &str) -> Option<&'static Permission> {
+    ALL.iter().find(|p| p.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_entries_are_the_surfaces_own() {
+        assert_eq!(PROJECTS.table, crate::project::bus::TABLE);
+        assert_eq!(
+            PROJECTS.store_id,
+            StoreId::Fixed(crate::project::bus::GRANT_ID)
+        );
+        assert_eq!(ATTENTION.table, crate::badges::TABLE);
+        assert_eq!(ATTENTION.store_id, StoreId::Fixed(crate::badges::URGENT_ID));
+        assert_eq!(COMMANDS.table, crate::commands::TABLE);
+        assert_eq!(COMMANDS.store_id("a.b"), "a.b");
+        assert_eq!(PROJECTS.store_id("a.b"), "projects");
+    }
+
+    #[test]
+    fn ids_are_unique_and_plain() {
+        let mut seen = std::collections::HashSet::new();
+        for p in ALL {
+            assert!(crate::extapp::plain_id(p.id, 32), "{}", p.id);
+            assert!(seen.insert(p.id), "{} twice", p.id);
+            assert_eq!(get(p.id).map(|q| q.table), Some(p.table));
+        }
+        assert!(get("tiles").is_none());
+    }
+
+    #[test]
+    fn the_nix_kinds_are_the_ids() {
+        // programs.strata.permissions.<id>, and Config's nix_* readers.
+        let kinds = ["projects", "attention", "commands"];
+        assert_eq!(ALL.iter().map(|p| p.id).collect::<Vec<_>>(), kinds);
+    }
+
+    #[test]
+    fn a_flatpak_is_not_told_of_the_terminal() {
+        let (host, none) = PROJECTS.lines("Ed", false);
+        assert_eq!(host.len(), 4);
+        assert!(none.is_empty());
+        assert_eq!(
+            host[1],
+            "Bring a project to the front when you click something of Ed\u{2019}s"
+        );
+        let (sandboxed, omitted) = PROJECTS.lines("Ed", true);
+        assert_eq!(sandboxed, host[..3]);
+        assert_eq!(omitted, ["terminal"]);
+    }
+
+    #[test]
+    fn the_commands_line_says_what_its_card_says() {
+        assert_eq!(
+            COMMANDS.lines("X", false).0,
+            ["Add commands to the palette. They show in the palette while the app runs."]
+        );
+    }
+}

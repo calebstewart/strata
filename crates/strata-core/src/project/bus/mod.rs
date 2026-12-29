@@ -291,14 +291,7 @@ pub trait Signals: Send + Sync {
 /// The Access card's body for `name`. A sandboxed app is not told it may
 /// open terminals: it may not (Projects1's `OpenTerminal`).
 pub fn card_body(name: &str, sandboxed: bool) -> Value {
-    let mut lines = vec![
-        "Names and folders of your projects, and which one is in front".to_owned(),
-        format!("Bring a project to the front when you click something of {name}’s"),
-        "Put its own windows in a project, and add its folders to the file chooser".to_owned(),
-    ];
-    if !sandboxed {
-        lines.push("Open a terminal in a project".to_owned());
-    }
+    let (lines, _) = crate::grants::PROJECTS.lines(name, sandboxed);
     Dialog {
         title: format!("{CARD_TITLE_PREFIX}{name} see your projects?"),
         subtitle: String::new(),

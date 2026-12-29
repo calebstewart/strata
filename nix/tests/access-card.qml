@@ -113,6 +113,27 @@ Item {
         };
     }
 
+    // Permissions1: an app's permissions on one card.
+    function batch(id, granted) {
+        return {
+            id: id,
+            kind: "permissions",
+            appId: "org.chromium.Chromium",
+            parent: "",
+            monitor: "eDP-1",
+            since: 0,
+            body: {
+                title: "Let Chromium use these?",
+                subtitle: "You can change each one later in the palette’s Permissions.",
+                items: [
+                    { id: "projects", name: "Projects", lines: ["Names and folders of your projects, and which one is in front", "Open a terminal in a project"] },
+                    { id: "attention", name: "Asking for your attention", lines: ["When Chromium marks something urgent, the status line pulses."] }
+                ],
+                granted: granted ?? []
+            }
+        };
+    }
+
     readonly property var remember: ({ id: "remember", label: "Remember this choice", options: [], initial: "true" })
     readonly property var scope: ({ id: "scope", label: "Apply to", options: [{ id: "session", label: "This session" }, { id: "always", label: "Always" }], initial: "always" })
 
@@ -481,6 +502,54 @@ Item {
             show([permission(46)]);
             wait(100);
             grabImage(top).save(Out.dir + "/hyprland.png");
+        }
+
+        function test_batch_esc_is_not_now() {
+            show([batch(50)]);
+            compare(card.title, "Let Chromium use these?");
+            keyClick(Qt.Key_Escape);
+            compare(answers(), [{ id: 50, response: 1 }]);
+        }
+
+        function test_batch_enter_allows_the_ticked_rows_once_armed() {
+            show([batch(51)]);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            compare(card.focusIndex, 1);
+            keyClick(Qt.Key_Space);
+            compare(card.grantRows[1].on, false);
+            compare(card.batchButtons[0].label, "Allow 1");
+            keyClick(Qt.Key_Return);
+            compare(answers(), []);
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Return);
+            compare(answers(), [{ id: 51, response: 0, results: { answer: "allow", allowed: ["projects"] } }]);
+        }
+
+        function test_batch_deny_all_and_none_ticked() {
+            show([batch(52)]);
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Space);
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Space);
+            // Nothing ticked: Allow does nothing.
+            compare(card.batchButtons[0].label, "Allow none");
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Return);
+            compare(answers(), []);
+            // Deny all.
+            keyClick(Qt.Key_Tab);
+            keyClick(Qt.Key_Return);
+            compare(answers(), [{ id: 52, response: 0, results: { answer: "deny" } }]);
+        }
+
+        function test_the_batch_card_draws() {
+            show([batch(53, [{ id: "commands", name: "Palette commands", by: "nix" }])]);
+            compare(card.lockedRows, [{ id: "commands", name: "Palette commands", state: "Set in Nix" }]);
+            tryCompare(card, "armed", true, 2000);
+            wait(100);
+            grabImage(top).save(Out.dir + "/permissions.png");
         }
 
         function test_the_card_draws() {

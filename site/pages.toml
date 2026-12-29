@@ -98,6 +98,12 @@ title = "External projects"
 group = "Reference"
 description = "Reading strata's projects and the one in front from an app, over D-Bus."
 
+[[page]]
+source = "external-permissions.md"
+title = "External permissions"
+group = "Reference"
+description = "Asking for several of strata's permissions at once, on one card, over D-Bus."
+
 # ---------------------------------------------------------------- features
 
 [[feature]]
