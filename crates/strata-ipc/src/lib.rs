@@ -27,15 +27,27 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const SOCKET_ENV: &str = "STRATA_SOCKET";
 
 /// Where strata-core listens: `$STRATA_SOCKET`, or
-/// `$XDG_RUNTIME_DIR/strata/core.sock`.
+/// `$XDG_RUNTIME_DIR/strata/core.sock`. On macOS, which has no runtime
+/// directory, `core.sock` in [`data_dir`].
 pub fn socket_path() -> Result<PathBuf, ClientError> {
     if let Some(path) = env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(path));
+    }
+    if cfg!(target_os = "macos") {
+        return Ok(data_dir().ok_or(ClientError::NoHome)?.join("core.sock"));
     }
     let runtime = env::var_os("XDG_RUNTIME_DIR")
         .filter(|p| !p.is_empty())
         .ok_or(ClientError::NoRuntimeDir)?;
     Ok(Path::new(&runtime).join("strata").join("core.sock"))
+}
+
+/// Where strata keeps its files on macOS:
+/// `~/Library/Application Support/strata`.
+pub fn data_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| Path::new(&h).join("Library/Application Support/strata"))
 }
 
 /// A request or notification from a client. `id` is absent for
@@ -149,7 +161,8 @@ pub mod codes {
     pub const INTERNAL_ERROR: i64 = -32603;
     /// The thing named in the params (project, window, ...) does not exist.
     pub const NOT_FOUND: i64 = -32001;
-    /// Hyprland is not running, or its socket did not answer.
+    /// Hyprland is not running, or its socket did not answer. On macOS, the
+    /// same of AeroSpace.
     pub const HYPRLAND_UNAVAILABLE: i64 = -32002;
     /// Hyprland answered, but refused the request.
     pub const HYPRLAND_FAILED: i64 = -32003;
@@ -315,6 +328,7 @@ pub struct WindowInfo {
 #[derive(Debug)]
 pub enum ClientError {
     NoRuntimeDir,
+    NoHome,
     Connect(PathBuf, std::io::Error),
     Io(std::io::Error),
     Protocol(String),
@@ -328,10 +342,16 @@ impl fmt::Display for ClientError {
                 f,
                 "XDG_RUNTIME_DIR is not set (and neither is {SOCKET_ENV})"
             ),
+            Self::NoHome => write!(f, "HOME is not set (and neither is {SOCKET_ENV})"),
             Self::Connect(path, err) => write!(
                 f,
-                "cannot connect to strata-core at {}: {err} (is strata-core.service running?)",
-                path.display()
+                "cannot connect to strata-core at {}: {err} (is {} running?)",
+                path.display(),
+                if cfg!(target_os = "macos") {
+                    "strata-core-macos"
+                } else {
+                    "strata-core.service"
+                }
             ),
             Self::Io(err) => write!(f, "socket error: {err}"),
             Self::Protocol(msg) => write!(f, "protocol error: {msg}"),

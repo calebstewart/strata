@@ -16,3 +16,6 @@ strata-ipc.workspace = true
 futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1", features = ["rt", "io-std", "io-util", "macros", "sync", "time"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

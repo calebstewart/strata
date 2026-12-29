@@ -112,6 +112,29 @@ impl Registry {
     }
 }
 
+/// Methods that belong to the daemon itself rather than a feature.
+pub fn register_core(registry: &mut Registry, hub: Arc<crate::state::StateHub>) {
+    #[derive(serde::Deserialize)]
+    struct NoParams {}
+
+    registry.register("core.ping", |_: NoParams| async {
+        Ok::<_, RpcError>(serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol": strata_ipc::PROTOCOL_VERSION,
+        }))
+    });
+
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default, deny_unknown_fields)]
+    struct GetParams {
+        parts: Option<Vec<String>>,
+    }
+    registry.register("state.get", move |p: GetParams| {
+        let hub = hub.clone();
+        async move { Ok::<_, RpcError>(hub.snapshot().to_json(p.parts.as_deref())) }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

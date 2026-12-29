@@ -57,6 +57,12 @@
 #                    in the session (declares its own option)
 #   hm/media.nix     pausing media on unplug: the WirePlumber unplug guard
 #
+# All of these configure the Linux desktop, and on any other system only their
+# options exist (`onLinux`). The macOS desktop is ./macos, and shares
+# hm/options.nix: a configuration for both imports this one module. The options
+# it reads are `enable`, `package`, `modifier`, `binds`, `keymap.enable`,
+# `terminal.package`, and its own `aerospace.*` and `macos.*`.
+#
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
 #
@@ -64,12 +70,56 @@
 # flake.nix wraps the result with a `_file` so the options keep a source
 # position; the options file is a function too, so it gets its own.
 { self }:
+let
+  inherit (self.inputs.nixpkgs) lib;
+
+  # The module in `file`, with its `config` only on Linux. The condition is on
+  # what it defines, not on the import, which cannot depend on `pkgs`.
+  onLinux =
+    file:
+    let
+      module = import file;
+    in
+    {
+      _file = toString file;
+      key = toString file;
+      imports = [
+        (lib.setFunctionArgs (
+          args:
+          let
+            result = module args;
+          in
+          result
+          // lib.optionalAttrs (result ? config) {
+            config = lib.mkIf args.pkgs.stdenv.hostPlatform.isLinux result.config;
+          }
+        ) (lib.functionArgs module // { pkgs = false; }))
+      ];
+    };
+in
 {
   imports = [
     {
       _file = "${self}/nix/hm/options.nix";
       imports = [ (import ./hm/options.nix { inherit self; }) ];
     }
+    (
+      { config, pkgs, ... }:
+      {
+        assertions = [
+          {
+            assertion =
+              config.programs.strata.enable
+              -> (pkgs.stdenv.hostPlatform.isLinux || pkgs.stdenv.hostPlatform.isDarwin);
+            message = "programs.strata only runs on Linux and macOS.";
+          }
+        ];
+      }
+    )
+    ./macos/hm-module.nix
+    ./macos/aerospace.nix
+  ]
+  ++ map onLinux [
     ./hm/services.nix
     ./hm/hyprland.nix
     ./hm/spaces.nix

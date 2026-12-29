@@ -174,7 +174,7 @@ let
       key = lib.mkOption {
         type = lib.types.str;
         example = "C";
-        description = "Hyprland key name (`C`, `Space`, `Return`, `XF86AudioMute`, ...).";
+        description = "Key name, as Hyprland spells it (`C`, `Space`, `Return`, `XF86AudioMute`, ...). On macOS, as AeroSpace does (`c`, `tab`, `leftSquareBracket`, ...); capitals are taken as lower case for a single letter.";
       };
 
       mods = lib.mkOption {
@@ -185,7 +185,7 @@ let
           "ALT"
           "SHIFT"
         ];
-        description = "Modifiers, as Hyprland spells them (`SUPER`, `ALT`, `CTRL`, `SHIFT`). Empty for none.";
+        description = "Modifiers, as Hyprland spells them (`SUPER`, `ALT`, `CTRL`, `SHIFT`). Empty for none. On macOS, `SUPER` is Command.";
       };
 
       flags = lib.mkOption {
@@ -231,6 +231,13 @@ let
           (one `bind` line each, which Hyprland runs together), since
           hyprlang has no way to chain them.
         '';
+      };
+
+      aerospace = lib.mkOption {
+        type = lib.types.nullOr (lib.types.either lib.types.str (lib.types.listOf lib.types.str));
+        default = null;
+        example = "exec-and-forget strata project open ~/notes";
+        description = "On macOS, the AeroSpace command to run, or several in order.";
       };
     };
   };
@@ -1332,7 +1339,9 @@ in
         name (`programs.strata.binds.comms.key = "M"`, or
         `programs.strata.binds.comms.enable = false`). Written into home-manager's Hyprland config
         when {option}`hyprland.enable` is on; each binding must provide the
-        dispatcher for the config format in use.
+        dispatcher for the config format in use. On macOS, written into
+        {option}`programs.aerospace.settings` when {option}`aerospace.enable`
+        is on; each binding must provide `aerospace`.
       '';
     };
   };

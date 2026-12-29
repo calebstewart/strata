@@ -2,7 +2,8 @@
 
 A Hyprland desktop: `crates/` (Rust: strata-core, the `strata` CLI,
 strata-lockd, strata-remote, strata-ipc, and what other desktops can share:
-strata-agents and strata-base, which also build on macOS), `shell/` (Quickshell QML),
+strata-agents and strata-base, which also build on macOS; and
+strata-core-macos, the macOS daemon, tracked in #601), `shell/` (Quickshell QML),
 `sidecar/` (the Python agent host), `nix/` (packages, the home-manager and
 NixOS modules, the tests under `nix/tests/`), `docs/` and `site/` (the docs
 site).

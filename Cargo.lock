@@ -1718,6 +1718,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "futures-util",
+ "libc",
  "serde",
  "serde_json",
  "strata-ipc",
@@ -1785,6 +1786,21 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-hyprland",
  "zbus",
+]
+
+[[package]]
+name = "strata-core-macos"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "strata-agents",
+ "strata-base",
+ "strata-ipc",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

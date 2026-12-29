@@ -4,9 +4,11 @@ How clients (the `strata` CLI, the Quickshell UI, agent hooks, the agent host) t
 
 Protocol version: **1** (`core.ping` reports it). Adding methods, state parts or fields does not change the version; removing or changing the meaning of one does.
 
+strata-core-macos, the daemon on macOS, serves part of this protocol: see [On macOS](#on-macos).
+
 ## Transport
 
-- **Socket:** a unix stream socket at `$XDG_RUNTIME_DIR/strata/core.sock`. The `strata/` directory is mode `0700` and the socket `0600`, so only the owning user can connect. `$STRATA_SOCKET` overrides the path, for both the daemon and the CLI (tests, or a second daemon beside the real one).
+- **Socket:** a unix stream socket at `$XDG_RUNTIME_DIR/strata/core.sock`. The `strata/` directory is mode `0700` and the socket `0600`, so only the owning user can connect. On macOS it is `~/Library/Application Support/strata/core.sock`. `$STRATA_SOCKET` overrides the path, for both the daemon and the CLI (tests, or a second daemon beside the real one).
 - **Framing:** newline-delimited JSON. Every message, in both directions, is one JSON value on one line, terminated by `\n`. JSON escapes newlines inside strings, so a message never contains a raw one. Lines longer than 1 MiB are refused and the connection closed.
 - **Encoding:** UTF-8.
 - One connection may carry any number of requests and at most one state subscription. Connections are cheap; the CLI opens one per command.
@@ -50,7 +52,7 @@ Request (daemon → client): only to a client that asked for it, the [agent host
 | -32602 | Invalid params: wrong type, unknown field, missing field. |
 | -32603 | Internal error (database failure, ...). |
 | -32001 | Not found: the project or window named in the params does not exist. |
-| -32002 | Hyprland is unavailable: not running, or its socket did not answer. |
+| -32002 | Hyprland (on macOS, AeroSpace) is unavailable: not running, or it did not answer. |
 | -32003 | Hyprland refused a dispatcher. |
 | -32004 | No agent host is attached, so hosted agents cannot be spawned, prompted, interrupted, stopped or (in its first 30 seconds away) handed off. Also while strata-core restarts an out-of-date host (spawns, prompts and model and mode switches, until the new one attaches). |
 | -32005 | Merging or rebasing an agent's branch was refused: a checkout with uncommitted changes, a conflict, a checkout not on a branch, an agent still working. Nothing was changed; the message says why. |
@@ -1697,3 +1699,38 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 - **Events:** for moments rather than state (a toast), `StateHub::emit(method, params)` sends a notification to every subscriber. Document it under [Events](#events), and keep anything a late subscriber needs in a part as well.
 - **Tables:** add `crates/strata-base/src/store/migrations/NNNN_<name>.sql` with the next free number and one line in `store::MIGRATIONS`. Never edit a migration that has shipped.
 - Document every new method and part here in the same change.
+
+## On macOS
+
+`strata-core-macos` has these methods, with the params and results described above. Any other method answers -32601.
+
+- `core.ping`, `state.get`, `state.subscribe`
+- `project.open`, `project.close`, `project.previous`, `project.list`, `project.rename`, `project.forget`, `project.defaultMode`, `project.defaultModel`
+- `window.list`, `window.focus`
+
+What differs:
+
+- `project.open` takes only `path` or `project`, and `terminal`. Its result has no `hidden`.
+- `project.close` leaves the project's windows on its workspace, which nothing then shows. `terminals` is always 0, since terminals are not restored.
+- A window's `address` is AeroSpace's window id, and its `class` is the app's bundle identifier.
+- Home's `open` is true while it has windows.
+
+### `wm.changed`
+
+No params. Reads AeroSpace again and publishes the result. Returns `null`. AeroSpace's callbacks run it, as `strata call wm.changed`; changes it is not called for are seen within 5 seconds.
+
+### The `aerospace` part
+
+macOS has no `hyprland` part. It has this one:
+
+```json
+{
+  "connected": true,
+  "error": null,
+  "activeWorkspace": "strata",
+  "activeProject": 2,
+  "monitors": [{"id": 1, "name": "DELL U2723QE", "workspace": "strata", "focused": true}]
+}
+```
+
+While `connected` is false, `error` says why, and the rest is what was last read.

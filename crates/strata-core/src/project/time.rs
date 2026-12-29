@@ -11,7 +11,7 @@
 //!   one, so a deleted project's rows move to a negative id of their own
 //!   (a trigger in migration 0038), keeping its name; they show with
 //!   `project: null`. The old Home, deleted when the home directory moves,
-//!   hands its time to the new Home first ([`merge`]).
+//!   hands its time to the new Home first (`strata_base::store::projects`).
 //! - **Idle.** Hyprland's `ext_idle_notifier_v1` input-only notification
 //!   ([`idle`](super::idle)) says when there has been no input for
 //!   [`IDLE_AFTER_MS`]. Idle inhibitors are ignored: a video playing with
@@ -411,19 +411,6 @@ impl FocusTime {
             }
         }
     }
-}
-
-/// Hands project `from`'s time to project `into`, adding day by day, before
-/// `from` is deleted (the old Home, by [`super::store::ensure_home`]).
-pub fn merge(conn: &Connection, from: i64, into: i64) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO project_time (project, day, project_name, ms)
-         SELECT ?2, day, project_name, ms FROM project_time WHERE project = ?1
-         ON CONFLICT (project, day) DO UPDATE SET ms = ms + excluded.ms",
-        [from, into],
-    )?;
-    conn.execute("DELETE FROM project_time WHERE project = ?1", [from])?;
-    Ok(())
 }
 
 /// YYYY-MM-DD, digits where they should be.

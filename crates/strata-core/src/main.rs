@@ -859,7 +859,7 @@ async fn run(config: Config) -> Result<(), String> {
     }
 
     let mut registry = Registry::new();
-    register_core(&mut registry, hub.clone());
+    rpc::register_core(&mut registry, hub.clone());
     attention::register(&mut registry, hub.clone());
     project::rpc::register(&mut registry, projects.clone());
     palette::register(&mut registry, palette);
@@ -1730,29 +1730,6 @@ impl PortalPlacer {
         clients.sort_by_key(|c| (c.focus_history < 0, c.focus_history));
         clients.first().map(|c| c.workspace.key().to_owned())
     }
-}
-
-/// Methods that belong to the daemon itself rather than a feature.
-fn register_core(registry: &mut Registry, hub: Arc<StateHub>) {
-    #[derive(serde::Deserialize)]
-    struct NoParams {}
-
-    registry.register("core.ping", |_: NoParams| async {
-        Ok::<_, RpcError>(json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "protocol": strata_ipc::PROTOCOL_VERSION,
-        }))
-    });
-
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default, deny_unknown_fields)]
-    struct GetParams {
-        parts: Option<Vec<String>>,
-    }
-    registry.register("state.get", move |p: GetParams| {
-        let hub = hub.clone();
-        async move { Ok::<_, RpcError>(hub.snapshot().to_json(p.parts.as_deref())) }
-    });
 }
 
 /// Opens a hand-off's terminal the way projects open theirs.

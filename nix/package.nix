@@ -81,10 +81,7 @@ let
     # The notification server tests run against a private dbus-daemon (and
     # skip themselves without one); the worktree tests against scratch git
     # repositories.
-    nativeCheckInputs = [
-      dbus
-      git
-    ];
+    nativeCheckInputs = [ git ] ++ lib.optionals (!macos) [ dbus ];
 
     dontCargoInstall = true;
     installPhase = ''
@@ -106,39 +103,76 @@ let
     # and the bus activates it through strata-core's user unit, never a second
     # strata-core: dbus-broker uses SystemdService and ignores Exec.
     # `Interfaces` lists what the backend serves (crates/strata-core/src/portal).
-    postInstall = ''
-      install -Dm644 /dev/stdin $out/share/xdg-desktop-portal/portals/strata.portal <<EOF
-      [portal]
-      DBusName=org.freedesktop.impl.portal.desktop.strata
-      Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.GlobalShortcuts;org.freedesktop.impl.portal.Background;org.freedesktop.impl.portal.Notification;org.freedesktop.impl.portal.AppChooser;org.freedesktop.impl.portal.FileChooser
-      EOF
-      install -Dm644 /dev/stdin $out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service <<EOF
-      [D-BUS Service]
-      Name=org.freedesktop.impl.portal.desktop.strata
-      Exec=${coreutils}/bin/false
-      SystemdService=strata-core.service
-      EOF
-    ''
-    # Shell completions for the CLI (#256), from clap: `strata completions`.
-    # Made by running the binary just built, so only where it can run.
-    + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
-      installShellCompletion --cmd strata \
-        --bash <($out/bin/strata completions bash) \
-        --zsh <($out/bin/strata completions zsh) \
-        --fish <($out/bin/strata completions fish)
-    '';
+    postInstall =
+      lib.optionalString (!macos) ''
+        install -Dm644 /dev/stdin $out/share/xdg-desktop-portal/portals/strata.portal <<EOF
+        [portal]
+        DBusName=org.freedesktop.impl.portal.desktop.strata
+        Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.GlobalShortcuts;org.freedesktop.impl.portal.Background;org.freedesktop.impl.portal.Notification;org.freedesktop.impl.portal.AppChooser;org.freedesktop.impl.portal.FileChooser
+        EOF
+        install -Dm644 /dev/stdin $out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service <<EOF
+        [D-BUS Service]
+        Name=org.freedesktop.impl.portal.desktop.strata
+        Exec=${coreutils}/bin/false
+        SystemdService=strata-core.service
+        EOF
+      ''
+      # Shell completions for the CLI (#256), from clap: `strata completions`.
+      # Made by running the binary just built, so only where it can run.
+      + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+        installShellCompletion --cmd strata \
+          --bash <($out/bin/strata completions bash) \
+          --zsh <($out/bin/strata completions zsh) \
+          --fish <($out/bin/strata completions fish)
+      '';
 
     passthru = { inherit deps rev; };
 
     meta = {
-      description = "Daemon (strata-core) and CLI (strata) for the strata desktop";
+      description = "Daemon and CLI (strata) for the strata desktop";
       homepage = "https://github.com/calebstewart/strata";
-      platforms = lib.platforms.linux;
+      platforms = lib.platforms.linux ++ lib.platforms.darwin;
       mainProgram = "strata";
     };
   };
 
-  variant = common // (if testsOnly then tests else package);
+  # Each system has its own daemon. The macOS one is tested on Linux too, but
+  # not shipped there; the Linux crates do not build on macOS.
+  macos = stdenv.hostPlatform.isDarwin;
+  macosCrates =
+    lib.concatMap
+      (crate: [
+        "-p"
+        crate
+      ])
+      (
+        [
+          "strata"
+          "strata-core-macos"
+        ]
+        ++ lib.optionals testsOnly [
+          "strata-agents"
+          "strata-base"
+          "strata-ipc"
+        ]
+      );
+  crates =
+    if macos then
+      macosCrates
+    else
+      [ "--workspace" ]
+      ++ lib.optionals (!testsOnly) [
+        "--exclude"
+        "strata-core-macos"
+      ];
+
+  variant =
+    common
+    // (if testsOnly then tests else package)
+    // {
+      cargoBuildFlags = crates;
+      cargoTestFlags = crates;
+    };
 
   # The workspace's crates, by directory ("crates/strata-core") and by
   # package name.
@@ -184,7 +218,7 @@ let
 
       # The test binaries (of the stubs) are built, which builds the
       # dev-dependencies, and not run: there are no tests in them.
-      cargoTestFlags = [ "--no-run" ];
+      cargoTestFlags = crates ++ [ "--no-run" ];
       preBuild = null;
       preCheck = null;
       postInstall = null;
