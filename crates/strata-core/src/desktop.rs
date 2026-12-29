@@ -76,6 +76,16 @@ pub fn find_in(dirs: &[PathBuf], id: &str) -> Option<Entry> {
         .filter(|entry| !entry.hidden)
 }
 
+/// The entry `<id>.desktop` in data directory `dir`, hidden or not. Unlike
+/// [`find_in`], `id` is taken as it is: `org.telegram.desktop` names
+/// `org.telegram.desktop.desktop`.
+pub fn exact_in(dir: &Path, id: &str) -> Option<Entry> {
+    if !crate::portal::chooser::valid_id(id) {
+        return None;
+    }
+    read(&dir.join("applications").join(format!("{id}.desktop")))
+}
+
 /// Whether GLib's `g_desktop_app_info_new` finds an app for `id`, as
 /// xdg-desktop-portal needs before it takes a host app's id. Stricter than
 /// [`find`] (checked in GLib 2.90's `gdesktopappinfo.c`): an entry counts

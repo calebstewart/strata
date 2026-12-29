@@ -476,11 +476,14 @@ pub async fn claim_caller(
 
 /// Refuses a Snap: it is sandboxed, so what passes for a host app (a bus
 /// name, a unit) must not pass for it, and strata does not check its own id
-/// (`snap.<name>`).
+/// (`snap.<name>`). A classic Snap is not confined, but it and all it starts
+/// are in the same kind of unit, and the cgroup cannot tell them apart.
 pub fn not_a_snap(caller: &Caller) -> Result<(), ClaimError> {
     if caller.snap {
         return Err(ClaimError::Unknown(
-            "strata does not take Snaps: it cannot check which one is asking".into(),
+            "strata does not take Snaps: it cannot check which one is asking (a command run from \
+             a Snap's terminal counts as the Snap: start it with systemd-run --user --scope)"
+                .into(),
         ));
     }
     Ok(())

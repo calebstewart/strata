@@ -75,7 +75,7 @@ Each of these is deliberate.
 
 - **Owning the bus name is enough for strata's services**, though it says nothing to the portal. A script has no unit of its own, and requiring one would end the one-line `strata tile`. Only one process can hold a name, so it is a better claim than the portal's own Registry, where an app just states its id. It adds no security for a host app; neither does the portal's rule.
 - **No desktop entry is needed for strata's services.** A script's tile has none, and strata has its label from the app.
-- **Snaps are refused by strata's services.** Checking which Snap is asking takes `snap routine portal-info` and a system with snapd to test on. Taken for a host app, an approved Snap could open a terminal outside its sandbox. The portals serve Snaps as usual.
+- **Snaps are refused by strata's services.** Checking which Snap is asking takes `snap routine portal-info` and a system with snapd to test on. Taken for a host app, an approved Snap could open a terminal outside its sandbox. A script run from a classic Snap's terminal is refused with it, unless [started in its own unit](external-tiles.md#who-the-app-is). The portals serve Snaps as usual.
 - **Only host apps get Projects1's terminal.** A host app can start one anyway. For a Flatpak it would be a way out of the sandbox.
 - **A browser may badge its own web apps** ([how](external-badges.md#whose-badge-it-is)), matched by its program, because the web app has no process of its own.
 - **There is no wallpaper portal.** The gtk backend writes a GNOME setting nothing reads on Hyprland, so "Set as wallpaper" would seem to work and do nothing.

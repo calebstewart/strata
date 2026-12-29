@@ -83,7 +83,7 @@ pub fn sandbox_in(flatpaks: &[PathBuf], data: &[PathBuf], app: &str) -> Sandbox 
 /// Whether `dir` has a desktop entry for `app` that runs a host program: a
 /// user's own copy of a Flatpak's entry still runs the Flatpak.
 fn host_entry(dir: &Path, app: &str) -> bool {
-    let Some(entry) = desktop::find_in(&[dir.to_path_buf()], app) else {
+    let Some(entry) = desktop::exact_in(dir, app).filter(|e| !e.hidden) else {
         return false;
     };
     let runs = entry
@@ -137,6 +137,13 @@ mod tests {
         assert_eq!(of("snap.firefox"), Sandbox::Yes);
         assert_eq!(of("discord"), Sandbox::No);
         assert_eq!(of(""), Sandbox::No);
+        // An id that ends in .desktop is not cut.
+        std::fs::create_dir_all(flatpak.join("app/org.a.desktop")).unwrap();
+        assert_eq!(of("org.a.desktop"), Sandbox::Yes);
+        entry(&system, "org.a.desktop", "a");
+        assert_eq!(of("org.a.desktop"), Sandbox::Unknown);
+        entry(&system, "org.b.desktop", "b");
+        assert_eq!(of("org.b.desktop"), Sandbox::No);
         // Both answer to the id; neither is installed; no app id at all.
         assert_eq!(of("org.a.Both"), Sandbox::Unknown);
         assert_eq!(of("org.a.Gone"), Sandbox::Unknown);
