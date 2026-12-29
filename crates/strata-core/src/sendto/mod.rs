@@ -170,6 +170,8 @@ pub trait Tokens: Send + Sync {
         label: &str,
         share: &str,
     ) -> Result<String, RpcError>;
+    /// `app` is no longer allowed: its share views end.
+    fn end_shares_of(&self, app: &str);
 }
 
 impl Tokens for crate::commands::Commands {
@@ -182,6 +184,10 @@ impl Tokens for crate::commands::Commands {
         share: &str,
     ) -> Result<String, RpcError> {
         crate::commands::Commands::share_token(self, owner, app, app_name, label, share)
+    }
+
+    fn end_shares_of(&self, app: &str) {
+        crate::commands::Commands::end_shares_of(self, app);
     }
 }
 
@@ -270,6 +276,14 @@ pub enum Outcome {
     Failed(String),
     NoAnswer,
     Closed,
+}
+
+/// A target the user may pick now ([`Sharing::available`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Available {
+    pub app_name: String,
+    pub label: String,
+    pub opens: bool,
 }
 
 /// What [`Sharing::offer`] started.
@@ -810,6 +824,11 @@ impl Sharing {
         }
         if now != Approval::Approved {
             Self::end_app(inner, app, &Outcome::Closed);
+            // Commands never holds its lock while it calls in here, so
+            // taking it under this one cannot deadlock.
+            if let Some(tokens) = self.tokens.get() {
+                tokens.end_shares_of(app);
+            }
         }
         inner.dirty = true;
         changed.then_some((owner, now))
@@ -917,14 +936,18 @@ impl Sharing {
     /// The approved target `app`/`target`'s app name and label, if it takes
     /// items of `mimes`: what the palette and the toast's quick button may
     /// offer.
-    pub fn available(&self, app: &str, target: &str, mimes: &[&str]) -> Option<(String, String)> {
+    pub fn available(&self, app: &str, target: &str, mimes: &[&str]) -> Option<Available> {
         let inner = self.lock();
         let a = inner.apps.get(app)?;
         if a.approval != Approval::Approved {
             return None;
         }
         let t = a.targets.iter().find(|t| t.id == target)?;
-        (t.enabled && takes(t, mimes)).then(|| (a.name.clone(), t.label.clone()))
+        (t.enabled && takes(t, mimes)).then(|| Available {
+            app_name: a.name.clone(),
+            label: t.label.clone(),
+            opens: t.opens,
+        })
     }
 
     /// The user picked `app`'s target `target` for `items`: the app is

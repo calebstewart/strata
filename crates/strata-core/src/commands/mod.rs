@@ -1221,6 +1221,7 @@ impl Commands {
             .map(|h| format!("v{h}"))
             .map_err(|e| Refused::InvalidView(format!("no randomness for a view id: {e}")))?;
         let mut ends = Vec::new();
+        let mut late = None;
         let replaced = {
             let mut inner = self.lock();
             let bad =
@@ -1232,8 +1233,16 @@ impl Commands {
                 return Err(bad());
             }
             if Instant::now() - t.at >= TOKEN_TTL {
-                inner.token = None;
+                if let Some(t) = inner.token.take() {
+                    if let (Some(share), None) = (t.share, t.parent) {
+                        late = Some(share);
+                    }
+                }
                 inner.dirty = true;
+                drop(inner);
+                if let Some(share) = late {
+                    self.report(vec![(share, ShareEnd::NoView)]);
+                }
                 return Err(bad());
             }
             // Good: spent, whatever comes of the view.
@@ -1360,7 +1369,56 @@ impl Commands {
             inner.token = None;
         }
         inner.dirty = true;
+        // The app closed a share's first view: the share was not answered.
+        let ended = if inner.views.is_empty() {
+            Self::views_share(&removed)
+        } else {
+            None
+        };
+        drop(inner);
+        if let Some(share) = ended {
+            self.report(vec![(share, ShareEnd::Dismissed)]);
+        }
         Ok(())
+    }
+
+    /// Share1 no longer allows `app` (#574): its share views and the token
+    /// of its share end, as a revoked app's do here (`Dismissed` with
+    /// [`EXPIRED`]). Its shares are over already, so nothing is reported.
+    pub fn end_shares_of(&self, app: &str) {
+        let ended = {
+            let mut inner = self.lock();
+            let mut ended = Vec::new();
+            if let Some(at) = inner
+                .views
+                .iter()
+                .position(|v| v.app == app && v.share.is_some())
+            {
+                ended = inner.views.split_off(at);
+                ended.reverse();
+                ended.retain(|v| !v.gone);
+                inner.dirty = true;
+            }
+            if inner
+                .token
+                .as_ref()
+                .is_some_and(|t| t.app == app && t.share.is_some())
+            {
+                inner.token = None;
+                inner.dirty = true;
+            }
+            ended
+        };
+        if ended.is_empty() {
+            return;
+        }
+        if let Some(signals) = self.signals.get().cloned() {
+            tokio::spawn(async move {
+                for v in &ended {
+                    signals.dismissed(&v.owner, &v.id, EXPIRED).await;
+                }
+            });
+        }
     }
 
     /// The user chose `item` of the open view `view`; returns whether it

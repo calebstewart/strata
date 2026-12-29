@@ -309,11 +309,11 @@ impl Screenshots {
         let Last::Target(app, target) = self.last().clone() else {
             return None;
         };
-        let (name, _) = self
+        let available = self
             .sharing
             .get()?
             .available(&app, &target, &[media.mime()])?;
-        Some((app, target, name))
+        Some((app, target, available.app_name))
     }
 
     /// `$XDG_RUNTIME_DIR/strata/screenshots`.
@@ -865,20 +865,31 @@ impl Screenshots {
                 return Err(RpcError::invalid_params(err));
             }
         };
+        // A target that opens: the palette waits for the app's view from
+        // now, before the app hears of it, so it knows the views there were
+        // before the app's.
+        let opening = sharing
+            .available(app, target, &[media.mime()])
+            .filter(|a| a.opens);
+        if let Some(a) = &opening {
+            self.hub.emit(
+                "sendto.opened",
+                json!({"app": app, "appName": a.app_name, "label": a.label}),
+            );
+        }
         let offer = match sharing.offer(app, target, vec![item]).await {
             Ok(offer) => offer,
             Err(err) => {
+                if opening.is_some() {
+                    self.hub.emit(
+                        "sendto.failed",
+                        json!({"app": app, "message": err.message}),
+                    );
+                }
                 self.offer(path, project, media, &not_sent, &kept(&err.message), true);
                 return Err(err);
             }
         };
-        if offer.opens {
-            // The palette shows the app's view: it waits for it now.
-            self.hub.emit(
-                "sendto.opened",
-                json!({"app": app, "appName": offer.app_name, "label": offer.label}),
-            );
-        }
         tracing::info!(
             "{} offered to {app}/{target} (share {})",
             media.noun(),

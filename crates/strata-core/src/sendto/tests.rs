@@ -94,9 +94,9 @@ impl Signals for FakeSignals {
     }
 }
 
-/// Commands1's tokens, recorded.
+/// Commands1's tokens, recorded, and the apps whose share views it ended.
 #[derive(Default)]
-struct FakeTokens(Mutex<Vec<(String, String, String, String)>>);
+struct FakeTokens(Mutex<Vec<(String, String, String, String)>>, Mutex<Vec<String>>);
 
 impl Tokens for FakeTokens {
     fn share_token(
@@ -114,6 +114,10 @@ impl Tokens for FakeTokens {
             share.to_owned(),
         ));
         Ok(format!("token-{share}"))
+    }
+
+    fn end_shares_of(&self, app: &str) {
+        self.1.lock().unwrap().push(app.to_owned());
     }
 }
 
@@ -450,6 +454,8 @@ async fn a_revoke_hides_the_targets_and_ends_the_shares() {
     r.sharing.store_changed(GRANT_ID, Some(&apps)).await;
     assert!(r.keys().is_empty());
     assert_eq!(ended(&mut offer), Some(Outcome::Closed));
+    // Its views in the palette end too.
+    assert_eq!(*r.tokens.1.lock().unwrap(), [APP.to_owned()]);
 }
 
 #[tokio::test]
@@ -513,7 +519,11 @@ async fn the_part_lists_what_the_palette_draws() {
     assert_eq!(t["enabled"], true);
     assert_eq!(
         r.sharing.available(APP, "chat", &["image/png"]),
-        Some(("Chat".to_owned(), "Send to a chat".to_owned()))
+        Some(Available {
+            app_name: "Chat".to_owned(),
+            label: "Send to a chat".to_owned(),
+            opens: true
+        })
     );
     assert_eq!(r.sharing.available(APP, "chat", &["video/mp4"]), None);
 }

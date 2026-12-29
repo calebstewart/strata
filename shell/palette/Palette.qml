@@ -4429,6 +4429,8 @@ PanelWindow {
                 root.beginShare(params);
             else if (method === "sendto.opened")
                 root.beginShareView(params);
+            else if (method === "sendto.failed" && root.open && root.appView && root.appView.waiting && root.appView.app === params.app)
+                root.leaveAppView(params.message ?? "", false);
             else if (method === "share.closed")
                 root.endShare(params);
             else if (method === "shortcuts.configure")
