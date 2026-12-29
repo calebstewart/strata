@@ -190,11 +190,10 @@ nonisolated final class FakeBoard: Board {
         #expect(clipboard.clips.isEmpty)
     }
 
-    @Test func aCopyMadeInStepsIsReadOnceItIsDone() async throws {
+    @Test func aCopyMadeInStepsIsReadOnceItIsDone() async {
         board.hold([:])
         clipboard.look()
         // Same change, more on it: first the text, then that it is secret.
-        try await Task.sleep(for: .milliseconds(20))
         board.add(["public.html": Data()])
         board.add([ClipReader.text: Data("late".utf8)])
         await clipboard.reading?.value

@@ -19,6 +19,7 @@ pub struct Config {
     pub gh: String,
     pub claude: String,
     pub agent_host: AgentHost,
+    pub agents_keep_awake: AgentsKeepAwake,
     /// Default: `core.sqlite` in `~/Library/Application Support/strata`.
     pub database: Option<PathBuf>,
 }
@@ -46,6 +47,25 @@ impl Default for AgentHost {
                 "-k".into(),
                 format!("gui/{uid}/strata-sidecar"),
             ],
+        }
+    }
+}
+
+/// Working agent sessions keep the Mac from sleeping
+/// (strata_agents::keep_awake).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentsKeepAwake {
+    pub enable: bool,
+    /// How long one session may in a row, in hours; `None`: no cap.
+    pub max_hours: Option<u32>,
+}
+
+impl Default for AgentsKeepAwake {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            max_hours: Some(4),
         }
     }
 }
@@ -83,6 +103,7 @@ impl Default for Config {
             gh: "gh".into(),
             claude: "claude".into(),
             agent_host: AgentHost::default(),
+            agents_keep_awake: AgentsKeepAwake::default(),
             database: None,
         }
     }

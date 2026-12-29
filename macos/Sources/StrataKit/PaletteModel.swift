@@ -13,6 +13,7 @@ public protocol PaletteBackend: AnyObject {
     func focus(window address: String) async throws
     func start(_ timer: TimerRequest) async throws
     func cancel(timer id: Int) async throws
+    func keepAwake(_ which: AwakeSwitch) async throws
 }
 
 extension Daemon: PaletteBackend {
@@ -78,6 +79,16 @@ extension Daemon: PaletteBackend {
 
     public func cancel(timer id: Int) async throws {
         try await run("timer.cancel", ["id": id])
+    }
+
+    private nonisolated struct AwakeParams: Encodable {
+        var on: Bool
+        var minutes: Int?
+    }
+
+    public func keepAwake(_ which: AwakeSwitch) async throws {
+        try await run(
+            "awake.set", AwakeParams(on: which != .off, minutes: which == .hour ? 60 : nil))
     }
 
     private nonisolated struct AnswerParams: Encodable {
@@ -148,6 +159,8 @@ public final class PaletteModel {
     @ObservationIgnored private let actions: any ActionRunner
     @ObservationIgnored private let clipboard: any ClipSource
     @ObservationIgnored private var timers: [RunningTimer] = []
+    /// `nil` without a daemon to do it.
+    @ObservationIgnored private var awake: Awake?
     @ObservationIgnored private var projects: [Project] = []
     /// As they were when the palette last opened, until read again.
     @ObservationIgnored private var windows: [Window] = []
@@ -198,10 +211,16 @@ public final class PaletteModel {
         if isOpen { refresh() }
     }
 
+    public func update(awake: Awake) {
+        self.awake = awake
+        if isOpen { refresh() }
+    }
+
     public func update(connected: Bool) {
         // Also told of each try that fails.
         guard connected != self.connected else { return }
         self.connected = connected
+        if !connected { awake = nil }
         failure = nil
         guard isOpen else { return }
         refresh()
@@ -381,6 +400,7 @@ public final class PaletteModel {
         switch target {
         case .timer(let timer): try await backend.start(timer)
         case .cancelTimer(let timer): try await backend.cancel(timer: timer.id)
+        case .awake(let which): try await backend.keepAwake(which)
         case .project(let project): try await backend.open(project: project.id)
         case .window(let window): try await backend.focus(window: window.address)
         case .path(let path): try await backend.open(path: path)
@@ -417,10 +437,12 @@ public final class PaletteModel {
             + ownActions()
     }
 
-    /// Those that need nothing of the daemon, and the timers to cancel.
+    /// Those that need nothing of the daemon, the timers to cancel, and keep
+    /// awake.
     private func ownActions() -> [Entry] {
         timers.map { Entry($0, now: .now) }
             + (clipboard.isEnabled ? Entry.clipboard : [])
+            + (awake.map { Entry.awake($0, now: .now) } ?? [])
             + SystemAction.allCases.map { Entry($0) }
     }
 

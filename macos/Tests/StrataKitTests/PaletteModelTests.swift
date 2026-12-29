@@ -36,6 +36,8 @@ final class FakeBackend: PaletteBackend {
     var cancelled: [Int] = []
     func start(_ timer: TimerRequest) async throws { started.append(timer) }
     func cancel(timer id: Int) async throws { cancelled.append(id) }
+    var awake: [AwakeSwitch] = []
+    func keepAwake(_ which: AwakeSwitch) async throws { awake.append(which) }
     func open(project id: Int) async throws {
         if let openDelay { try await Task.sleep(for: openDelay) }
         if let failure { throw failure }
@@ -688,6 +690,50 @@ final class FakeClips: ClipSource {
         #expect(model.selected == "project 2")
         await model.choose("timer 4")
         #expect(backend.cancelled == [4])
+    }
+
+    private func awakeRows() async -> [Entry] {
+        await settle()
+        return model.rows.map(\.entry).filter { if case .awake = $0.target { true } else { false } }
+    }
+
+    @Test func keepAwakeCanBeTurnedOn() async {
+        model.open()
+        // Not before the daemon tells of it.
+        #expect(await awakeRows().isEmpty)
+        model.update(awake: Awake(on: false, until: nil, holders: []))
+        let rows = await awakeRows()
+        #expect(rows.map(\.label) == ["Keep awake", "Keep awake for 1 hour"])
+        #expect(rows[0].hint == "until turned off")
+        #expect(rows[1].hint.hasPrefix("until "))
+        #expect(model.selected == "project 2")
+        await model.choose("action awake-hour")
+        #expect(backend.awake == [.hour])
+        #expect(backend.recorded == ["action awake-hour"])
+        #expect(!model.isOpen)
+    }
+
+    @Test func keepAwakeSaysWhatHoldsAndCanBeTurnedOff() async {
+        let until = Date.now.addingTimeInterval(600)
+        let working = Awake.Holder(app: "fix the build", held: true)
+        let refused = Awake.Holder(app: "refused", held: false)
+        model.update(awake: Awake(on: false, until: nil, holders: [working, refused]))
+        model.open()
+        #expect(await awakeRows()[0].hint == "held by fix the build")
+        model.update(
+            awake: Awake(
+                on: true, until: Int64(until.timeIntervalSince1970 * 1000), holders: [working]))
+        let rows = await awakeRows()
+        #expect(rows.map(\.label) == ["Stop keeping awake"])
+        #expect(rows[0].hint == "on until \(TimerRequest.clock(until)) · held by fix the build")
+        model.update(awake: Awake(on: true, until: nil, holders: []))
+        #expect(await awakeRows()[0].hint == "on until turned off")
+        await model.choose("action awake-off")
+        #expect(backend.awake == [.off])
+        // Without the daemon nothing does it.
+        model.update(connected: false)
+        model.open()
+        #expect(await awakeRows().isEmpty)
     }
 
     @Test func opensEmptyEachTime() async {

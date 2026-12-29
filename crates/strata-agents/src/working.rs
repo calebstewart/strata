@@ -1,6 +1,6 @@
 //! Whether a session is really working, for keep awake's agent hold
-//! (`crate::awake::agents`): while one is, strata-core holds a logind
-//! `sleep` block, so the machine does not suspend mid-turn.
+//! ([`crate::keep_awake`]): while one is, the daemon holds suspend off, so
+//! the machine does not suspend mid-turn.
 //!
 //! A session works while it runs a turn (`running`: a tool call, a
 //! compaction, the model answering), or while a background task or

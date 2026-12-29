@@ -70,6 +70,7 @@ pub mod intake;
 pub mod intake_github;
 pub mod intake_message;
 pub mod issues;
+pub mod keep_awake;
 pub mod limits;
 mod link;
 pub mod live;

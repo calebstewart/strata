@@ -156,6 +156,7 @@ struct PaletteRow: View {
             }
         case .timer(let timer): symbol(timer.isAlarm ? "alarm" : "timer")
         case .cancelTimer(let timer): symbol(timer.isAlarm ? "alarm" : "timer")
+        case .awake(let which): symbol(which == .off ? "moon.zzz" : "cup.and.saucer")
         case .path:
             Image(systemName: "plus").foregroundStyle(Color(hex: theme.text2))
         }

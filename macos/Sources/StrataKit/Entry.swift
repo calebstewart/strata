@@ -14,6 +14,7 @@ public struct Entry: Equatable, Identifiable {
         /// What was typed, to start.
         case timer(TimerRequest)
         case cancelTimer(RunningTimer)
+        case awake(AwakeSwitch)
         /// A typed path, to open as a project.
         case path(String)
     }
@@ -36,6 +37,7 @@ public struct Entry: Equatable, Identifiable {
         case .clip(let clip): "clip \(clip.id)"
         case .timer: "timer"
         case .cancelTimer(let timer): "timer \(timer.id)"
+        case .awake(let which): "action \(which.rawValue)"
         case .path: "path"
         }
     }
@@ -49,6 +51,7 @@ public struct Entry: Equatable, Identifiable {
         case .action(let action): ("action", action.rawValue)
         case .clipboard: ("action", "clipboard-history")
         case .clearClipboard: ("action", "clipboard-clear")
+        case .awake(let which): ("action", which.rawValue)
         case .clip, .timer, .cancelTimer, .path: nil
         }
     }
@@ -83,7 +86,7 @@ public struct Entry: Equatable, Identifiable {
         hint = "system"
     }
 
-    private init(_ target: Target, _ label: String, extra: String, hint: String = "") {
+    init(_ target: Target, _ label: String, extra: String, hint: String = "") {
         self.target = target
         self.label = label
         self.extra = extra
@@ -116,7 +119,7 @@ public struct Entry: Equatable, Identifiable {
     /// It does something, rather than going somewhere.
     var isAction: Bool {
         switch target {
-        case .action, .clipboard, .clearClipboard, .cancelTimer: true
+        case .action, .clipboard, .clearClipboard, .cancelTimer, .awake: true
         case .project, .window, .app, .path, .clip, .timer: false
         }
     }

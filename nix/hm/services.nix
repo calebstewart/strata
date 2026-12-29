@@ -223,7 +223,7 @@ let
           inherit (cfg.weather) enable units;
         };
         # Working agent sessions hold off suspend
-        # (crates/strata-core/src/awake/agents.rs).
+        # (crates/strata-agents/src/keep_awake.rs).
         agentsKeepAwake = {
           inherit (cfg.agents.keepAwake) enable maxHours;
         };

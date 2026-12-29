@@ -1009,11 +1009,15 @@ async fn run(config: Config) -> Result<(), String> {
     // Working agent sessions hold suspend off (`agents.keepAwake`). Off, a
     // hold kept across the restart goes after its grace.
     if let Some((agents, max_hours)) = agents_keep_awake {
-        tokio::spawn(awake::agents::run(
+        let awake = awake.clone();
+        tokio::spawn(agents::keep_awake::follow(
             agents,
             hub.clone(),
-            awake.clone(),
             max_hours,
+            move |holders, attached| {
+                let awake = awake.clone();
+                async move { awake.set_agents(holders, attached).await }
+            },
         ));
     }
     // What else holds the machine up (logind's other block inhibitors:

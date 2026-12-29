@@ -164,6 +164,15 @@ fn projects_over_the_socket_and_across_a_restart() {
     let state = client.call("state.get", json!({"parts": ["timers"]}));
     assert_eq!(state.unwrap()["state"]["timers"][0]["snoozed"], true);
 
+    // Off a Mac there is nothing to hold it with.
+    if cfg!(target_os = "macos") {
+        let on = json!({"on": true, "minutes": 1});
+        let awake = client.call("awake.set", on).unwrap();
+        assert_eq!(awake["inhibiting"], true, "{awake}");
+        client.call("awake.set", json!({"on": false})).unwrap();
+    }
+    assert_eq!(client.call("awake.get", Value::Null).unwrap()["on"], false);
+
     let second = start(dir).output().unwrap();
     assert!(!second.status.success());
     let stderr = String::from_utf8_lossy(&second.stderr);

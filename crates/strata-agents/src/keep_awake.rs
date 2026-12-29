@@ -2,8 +2,8 @@
 //! (`programs.strata.agents.keepAwake`).
 //!
 //! Which sessions are working is the agents' to say
-//! ([`crate::agents::working`]); this follows them and hands them to
-//! [`Awake::set_agents`], which holds the `sleep` block. It looks again on
+//! ([`crate::working`]); this follows them and hands them to the daemon's
+//! keep awake, which holds the machine up for them. It looks again on
 //! every change to the `agents` part (a state, a tool, a background task)
 //! and once a [`TICK`], since a session going silent (the stall rule) and
 //! the cap are changes of time alone.
@@ -15,16 +15,16 @@
 //! bounds a background task that never ends, such as a dev server.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use strata_base::state::StateHub;
 use tokio::sync::broadcast;
 
-use super::Awake;
-use crate::agents::working::Working;
-use crate::agents::AgentService;
-use crate::state::StateHub;
+use crate::working::Working;
+use crate::AgentService;
 
 /// How often the sessions are looked at without a change.
 pub const TICK: Duration = Duration::from_secs(60);
@@ -40,8 +40,8 @@ pub struct Holder {
 }
 
 impl Holder {
-    /// `held`: an inhibitor holding suspend off is held for it now (not
-    /// while logind refuses it, nor while let go for a suspend).
+    /// `held`: suspend is held off for it now (on Linux, not while logind
+    /// refuses the inhibitor, nor while let go for a suspend).
     pub fn to_json(&self, held: bool) -> Value {
         json!({
             "id": format!("a:{}", self.id),
@@ -121,12 +121,14 @@ impl Tracker {
     }
 }
 
-/// Follows the sessions for the daemon's lifetime.
-pub async fn run(
+/// Follows the sessions for the daemon's lifetime, handing `hold` those that
+/// hold the machine up and whether the agent host is attached
+/// ([`AgentService::working`]).
+pub async fn follow<F: Future<Output = ()>>(
     agents: Arc<AgentService>,
     hub: Arc<StateHub>,
-    awake: Arc<Awake>,
     max_hours: Option<u32>,
+    hold: impl Fn(Vec<Holder>, bool) -> F,
 ) {
     let mut tracker = Tracker::new(max_hours);
     let (mut updates, _) = hub.subscribe();
@@ -141,10 +143,9 @@ pub async fn run(
             },
             _ = tick.tick() => {}
         }
-        let now = crate::agents::now_ms();
+        let now = crate::now_ms();
         let (working, attached) = agents.working(now);
-        let holders = tracker.holders(working, now);
-        awake.set_agents(holders, attached).await;
+        hold(tracker.holders(working, now), attached).await;
     }
 }
 
