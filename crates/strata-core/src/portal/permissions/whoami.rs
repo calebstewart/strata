@@ -3,7 +3,8 @@
 //! docs/permissions.md has the model.
 //!
 //! Looked up in the portal's order: a Flatpak's `.flatpak-info`, a Snap's
-//! cgroup, else the unit, whose id counts only with a desktop entry. Where the
+//! cgroup, else the unit, whose id counts only with a desktop entry. The
+//! process is read as the claim checks read it ([`crate::extapp`]): where the
 //! portal would fail (the process is gone, its root cannot be read) this
 //! fails too, rather than call the process a host app. An id the app
 //! registered itself (`org.freedesktop.host.portal.Registry`) cannot be seen.
@@ -16,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use strata_ipc::unit::{in_snap, portal_unit_id, user_unit};
 use strata_ipc::RpcError;
 
+use crate::extapp::{read_process, Process, Untold};
 use crate::hypr::{normalize_address, Hypr};
-use crate::portal::background::{flatpak_info, Sandbox};
+use crate::portal::background::Sandbox;
 use crate::rpc::Registry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -70,24 +72,20 @@ pub fn identify(
     pid: u32,
     has_entry: impl Fn(&str) -> bool,
 ) -> Result<Identity, RpcError> {
-    let dir = proc.join(pid.to_string());
-    let gone = || RpcError::not_found(format!("no process {pid}"));
-    let cgroup = std::fs::read_to_string(dir.join("cgroup")).map_err(|_| gone())?;
-    let flatpak = match std::fs::read_to_string(dir.join("root/.flatpak-info")) {
-        Ok(text) => Some(flatpak_info(&text).0.ok_or_else(|| {
+    // The claim checks' own lookup (#586).
+    let Process {
+        flatpak, cgroup, ..
+    } = read_process(proc, pid).map_err(|why| match why {
+        Untold::Io(err) if err.kind() == ErrorKind::NotFound => {
+            RpcError::not_found(format!("no process {pid}"))
+        }
+        Untold::Io(err) => RpcError::invalid_params(format!(
+            "cannot look into process {pid} ({err}): is it another user's?"
+        )),
+        Untold::NoAppId => {
             RpcError::invalid_params(format!("process {pid}'s .flatpak-info names no app"))
-        })?),
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            // Its root goes before its directory does.
-            std::fs::metadata(dir.join("root")).map_err(|_| gone())?;
-            None
         }
-        Err(err) => {
-            return Err(RpcError::invalid_params(format!(
-                "cannot look into process {pid} ({err}): is it another user's?"
-            )))
-        }
-    };
+    })?;
     let (kind, unit_id) = match &flatpak {
         Some(_) => (Kind::Flatpak, None),
         None if in_snap(&cgroup) => (Kind::Snap, None),
@@ -204,6 +202,7 @@ pub fn register(registry: &mut Registry, whoami: Whoami) {
 mod tests {
     use super::*;
     use crate::config::DispatchSyntax;
+    use crate::extapp::{read_caller, Caller};
     use crate::hypr::mock::MockHyprland;
     use crate::hypr::Locator;
     use serde_json::{json, Value};
@@ -292,6 +291,57 @@ mod tests {
         assert_eq!(code(2), codes::INVALID_PARAMS);
         process(d.path(), 3, "app-discord-3.scope", Some("[Runtime]\n"));
         assert_eq!(code(3), codes::INVALID_PARAMS);
+    }
+
+    /// What `whoami` names, the claim checks take for the same thing, and
+    /// what it refuses, they do not know.
+    #[test]
+    fn whoami_and_the_claim_checks_read_a_process_alike() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let agree = |pid| {
+            let caller = read_caller(d.path(), pid);
+            match identify(d.path(), pid, has_entry) {
+                Ok(id) => {
+                    assert!(!caller.unknown, "{pid}");
+                    assert_eq!(caller.snap, id.kind == Kind::Snap, "{pid}");
+                    let flatpak = id.app.filter(|_| id.kind == Kind::Flatpak);
+                    assert_eq!(caller.flatpak, flatpak, "{pid}");
+                    if id.kind == Kind::Host {
+                        assert_eq!(caller.unit, id.unit_id, "{pid}");
+                    }
+                    None
+                }
+                Err(err) => {
+                    assert_eq!(caller, Caller::unknown(), "{pid}");
+                    Some(err.code)
+                }
+            }
+        };
+        process(d.path(), 1, "app-discord-1.scope", None);
+        assert_eq!(agree(1), None);
+        let info = "[Application]\nname=org.gnome.Maps\n";
+        process(d.path(), 2, "app-discord-2.scope", Some(info));
+        assert_eq!(agree(2), None);
+        process(d.path(), 3, "snap.spotify.spotify-1a.scope", None);
+        assert_eq!(agree(3), None);
+        process(d.path(), 4, "app-discord-4.scope", Some("[Runtime]\n"));
+        assert_eq!(agree(4), Some(codes::INVALID_PARAMS));
+        process(d.path(), 5, "app-discord-5.scope", None);
+        std::fs::remove_file(d.path().join("5/cgroup")).unwrap();
+        assert_eq!(agree(5), Some(codes::NOT_FOUND));
+        assert_eq!(agree(9), Some(codes::NOT_FOUND));
+        // A root that can be passed through and not opened, which reading
+        // the whole path would miss. Root opens anything.
+        if !rustix::process::getuid().is_root() {
+            process(d.path(), 6, "app-discord-6.scope", None);
+            let root = d.path().join("6/root");
+            let mode = |m| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(m));
+            mode(0o100).unwrap();
+            let got = agree(6);
+            mode(0o700).unwrap();
+            assert_eq!(got, Some(codes::INVALID_PARAMS));
+        }
     }
 
     /// Pid 2 is a pid inside a Flatpak's sandbox.
