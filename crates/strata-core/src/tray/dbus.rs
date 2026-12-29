@@ -40,7 +40,7 @@ pub fn proc_app_of(sandbox: Arc<dyn crate::portal::background::Sandbox>) -> AppO
         }
         std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
             .ok()
-            .and_then(|c| super::scope_app_id(&c))
+            .and_then(|c| crate::extapp::portal_unit_id(&c))
             .unwrap_or_default()
     })
 }

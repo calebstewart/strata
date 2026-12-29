@@ -14,7 +14,7 @@
 //! and the claim is checked ([`crate::extapp::verify`]): a Flatpak must name its own id
 //! (`.flatpak-info`, as the Background portal reads it); a host process
 //! must own the claimed well-known name, or run in a systemd unit named for
-//! the app (`app-…-<id>-….scope`, [`crate::tray::scope_app_id`]). Host
+//! the app (`app-…-<id>-….scope`, [`crate::extapp::portal_unit_id`]). Host
 //! processes all run as the user, so the host checks keep honest apps
 //! apart; only Flatpaks are separated for real, as with the portals.
 //!

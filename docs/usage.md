@@ -104,7 +104,7 @@ Apps can ask for keys that work everywhere (Signal's push-to-talk, a media playe
 - `Space` ticks or unticks the selected shortcut; `Enter` on it takes a new key: press it, with its modifiers (`Esc` keeps the old one).
 - `Enter` elsewhere allows the ticked ones; `Esc` denies them all.
 
-Allowed shortcuts work in every project, even when the app is not focused. strata remembers them by app id, so the app is not asked again; an app with no id is asked each time it starts. They are bound in Hyprland at runtime, apart from the keymap above, and bound again after a config reload. A key you later give to a `binds.<name>` entry stays the keymap's: the app's shortcut is then shown as taken.
+Allowed shortcuts work in every project, even when the app is not focused. strata remembers them by app id, so the app is not asked again. An app the portal cannot identify can't ask for any: the portal refuses it ([how apps get their id](permissions.md#how-an-app-gets-its-id)). They are bound in Hyprland at runtime, apart from the keymap above, and bound again after a config reload. A key you later give to a `binds.<name>` entry stays the keymap's: the app's shortcut is then shown as taken.
 
 "App shortcuts…" in the palette lists them all, with their app and key (an app's own settings may open it too). `Enter` gives the selected one a new key, and `Shift+Delete` removes it: the key is unbound, and the app asks again next time it wants it. `strata shortcuts list` and `strata shortcuts remove <app> [<id>]` do the same from a shell. This needs Hyprland's Lua config; with hyprlang, apps' shortcuts go to xdg-desktop-portal-hyprland as before.
 
@@ -112,11 +112,13 @@ Allowed shortcuts work in every project, even when the app is not focused. strat
 
 When an app asks through a portal for something it needs your say on (the camera, or a screenshot taken without you choosing it), strata asks on a card: `Enter` allows, `Esc` denies. The portal remembers the answer, so the app is not asked again. The location portal asks on the same card ([Location](configuration.md#location)). Other portals remember answers too (notifications, running in the background), without a card from strata.
 
-"Permissions…" in the palette lists every answer it remembers, one row per app and permission: "Firefox · Camera", with allowed, denied or ask beside it. Apps outside a sandbox that the portal cannot identify (one started from a terminal, say) share one answer, listed as "Unsandboxed apps". A share you let an app repeat without asking ([sharing the screen](#sharing-the-screen)) is listed too: "Firefox · Window share, without asking", with the window, screen or workspace beside it ("Screen share, without asking" when strata can't tell what it shares); likewise "Remote desktop" and "Input capture".
+"Permissions…" in the palette lists every answer it remembers, one row per app and permission: "Firefox · Camera", with allowed, denied or ask beside it. Apps outside a sandbox that the portal cannot identify share one answer, listed as "Unidentified apps" ([App permissions](permissions.md) says which those are). A share you let an app repeat without asking ([sharing the screen](#sharing-the-screen)) is listed too: "Firefox · Window share, without asking", with the window, screen or workspace beside it ("Screen share, without asking" when strata can't tell what it shares); likewise "Remote desktop" and "Input capture".
 
-- `Shift+Delete` revokes the selected one: the app is asked again next time. On "Unsandboxed apps" that is every app sharing that answer.
+- `Shift+Delete` revokes the selected one: the app is asked again next time. On "Unidentified apps" that is every app sharing that answer.
 - `Tab` denies it, or sets a denied one to ask every time. Notifications have no "ask": the portal never asks about them, so `Tab` only denies. A share without asking can only be revoked: the app's next share brings the picker back. One that is running goes on until it ends; strata keeps it revoked when it does. While an app shares something it started without asking, that share is not listed: it comes back to the list when the share ends.
 - There is no key to allow: let the app ask, and allow it on the card.
+- **"not enforced"** beside a denied app: it runs outside a sandbox, so it is refused when it asks, but could use the camera (or whatever it is) without asking. See [What a "no" is worth](permissions.md#what-a-no-is-worth).
+- **"used", "never asked"** beside a location: apps outside a sandbox get the location without being asked, and the portal only notes that they did.
 
 An app's palette commands are listed as "Backup · Palette commands": `Tab` denies them, and `Shift+Delete` forgets the answer, so the app asks again. An app that reads your projects is listed as "Zed · Projects", and the same keys apply.
 

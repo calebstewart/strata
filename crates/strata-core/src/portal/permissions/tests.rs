@@ -221,7 +221,7 @@ async fn fixture_seeded(
         .await
         .unwrap();
     let hub = Arc::new(StateHub::new());
-    let permissions = Permissions::new();
+    let permissions = Permissions::new(sandboxes());
     permissions.set_nix(nix, ledger);
     let client = connect(&address).await;
     tokio::spawn(follow(permissions.clone(), hub.clone(), client));
@@ -242,25 +242,25 @@ async fn fixture_seeded(
 }
 
 #[tokio::test]
-async fn lists_the_known_tables_unsandboxed_apps_last() {
+async fn lists_the_known_tables_unidentified_apps_last() {
     let Some(f) = fixture().await else { return };
     let list = f.permissions.list().await.unwrap();
     assert_eq!(
         list,
         json!({ "grants": [
             { "table": "remote-desktop", "id": "rd-token", "app": "com.example.Remote",
-              "values": ["yes"], "settable": false, "ask": false },
+              "values": ["yes"], "settable": false, "ask": false, "sandbox": "unknown" },
             { "table": "location", "id": "location", "app": "org.gnome.Maps",
-              "values": ["EXACT", "1700000000"], "settable": false, "ask": false },
+              "values": ["EXACT", "1700000000"], "settable": false, "ask": false, "sandbox": "yes" },
             { "table": "devices", "id": "camera", "app": "org.mozilla.firefox",
-              "values": ["yes"], "settable": true, "ask": true },
+              "values": ["yes"], "settable": true, "ask": true, "sandbox": "yes" },
             { "table": "screencast", "id": "token", "app": "org.mozilla.firefox",
-              "values": ["yes"], "settable": false, "ask": false,
+              "values": ["yes"], "settable": false, "ask": false, "sandbox": "yes",
               "detail": { "kind": "window", "name": "firefox" } },
             { "table": "notifications", "id": "notification", "app": "org.signal.Signal",
-              "values": ["yes"], "settable": true, "ask": false },
+              "values": ["yes"], "settable": true, "ask": false, "sandbox": "no" },
             { "table": "devices", "id": "camera", "app": "",
-              "values": ["ask"], "settable": true, "ask": true },
+              "values": ["ask"], "settable": true, "ask": true, "sandbox": "no" },
         ]})
     );
 }
@@ -312,17 +312,17 @@ async fn external_tiles_are_listed_with_their_labels_and_nix_ones_fixed() {
         [
             &json!({ "table": "strata-tiles", "id": "org.example.Fan/off",
                      "app": "org.example.Fan", "values": ["no"], "settable": false,
-                     "ask": false, "nix": true }),
+                     "ask": false, "sandbox": "yes", "nix": true }),
             &json!({ "table": "strata-tiles", "id": "org.example.Fan/speed",
                      "app": "org.example.Fan", "values": ["yes"], "settable": false,
-                     "ask": false, "nix": true }),
+                     "ask": false, "sandbox": "yes", "nix": true }),
             &json!({ "table": "strata-tiles", "id": "org.gnome.World.PikaBackup/run",
                      "app": "org.gnome.World.PikaBackup", "values": ["yes"],
-                     "settable": true, "ask": false, "label": "Backup" }),
+                     "settable": true, "ask": false, "sandbox": "yes", "label": "Backup" }),
             // Named in Nix: in place of what the store says, label kept.
             &json!({ "table": "strata-tiles", "id": "org.syncthing.Syncthing/sync",
                      "app": "org.syncthing.Syncthing", "values": ["yes"],
-                     "settable": false, "ask": false, "label": "Backup", "nix": true }),
+                     "settable": false, "ask": false, "sandbox": "yes", "label": "Backup", "nix": true }),
         ]
     );
     // A Nix tile is held in memory: strata wrote nothing for it.
@@ -389,7 +389,7 @@ async fn external_commands_are_listed_with_the_apps_name() {
         [
             &json!({ "table": "strata-commands", "id": "org.example.Backup",
                   "app": "org.example.Backup", "values": ["yes"],
-                  "settable": true, "ask": false, "label": "Backup" })
+                  "settable": true, "ask": false, "sandbox": "yes", "label": "Backup" })
         ]
     );
 }
@@ -663,8 +663,18 @@ async fn changes_to_unlisted_tables_are_not_announced() {
 
 #[tokio::test]
 async fn without_a_bus_the_methods_say_so() {
-    let p = Permissions::new();
+    let p = Permissions::new(sandboxes());
     assert_eq!(p.list().await.unwrap_err().code, codes::INTERNAL_ERROR);
+}
+
+/// Which of the fixtures' apps are sandboxed: not by what this machine has
+/// installed.
+fn sandboxes() -> sandbox::SandboxOf {
+    Arc::new(|app| match app {
+        "" | "org.signal.Signal" => Sandbox::No,
+        "com.example.Remote" => Sandbox::Unknown,
+        _ => Sandbox::Yes,
+    })
 }
 
 fn grant(table: &str, id: &str, app: &str, v: &[&str]) -> NixGrant {
@@ -948,7 +958,7 @@ async fn nix_grants_are_listed_fixed_and_refused() {
         firefox,
         [
             &json!({ "table": "devices", "id": "camera", "app": "org.mozilla.firefox",
-                  "values": ["no"], "settable": false, "ask": true, "nix": true })
+                  "values": ["no"], "settable": false, "ask": true, "sandbox": "yes", "nix": true })
         ]
     );
     let p = &f.permissions;
@@ -1120,7 +1130,7 @@ async fn nix_command_grants_are_held_in_memory() {
     assert_eq!(
         ours,
         [&json!({ "table": "strata-commands", "id": app, "app": app,
-                  "values": ["no"], "settable": false, "ask": false, "nix": true })]
+                  "values": ["no"], "settable": false, "ask": false, "sandbox": "yes", "nix": true })]
     );
     let p = &f.permissions;
     assert_eq!(

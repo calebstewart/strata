@@ -75,6 +75,12 @@ group = "Reference"
 description = "The strata-core socket API: methods, the state stream and its parts."
 
 [[page]]
+source = "permissions.md"
+title = "App permissions"
+group = "Reference"
+description = "How apps are told apart, what each is asked, and when a denial holds."
+
+[[page]]
 source = "external-tiles.md"
 title = "External tiles"
 group = "Reference"

@@ -346,7 +346,8 @@ pub fn why(reason: &str) -> String {
 /// The app id in a systemd unit named by the desktop convention,
 /// `app[-<launcher>]-<id>-<random>.scope` or
 /// `app[-<launcher>]-<id>@<random>.service`, from a `/proc/<pid>/cgroup`.
-/// (The same reading as strata-core's `tray::scope_app_id`; palette
+/// (Looser than strata-core's `extapp::portal_unit_id`, which reads units as
+/// xdg-desktop-portal does; the id only labels an inhibitor here. Palette
 /// launches are `app-strata-<id>-<random>.scope`.)
 pub fn scope_app_id(cgroup: &str) -> Option<String> {
     let path = cgroup.lines().rev().find_map(|l| l.strip_prefix("0::"))?;

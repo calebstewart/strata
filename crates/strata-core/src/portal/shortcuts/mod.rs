@@ -24,10 +24,10 @@
 //! key-up, which become `Activated` and `Deactivated` to every live session
 //! of the app that bound the shortcut, so push-to-talk works.
 //!
-//! **Stored by app id** in `app_shortcuts`. An app with no app id (most
-//! unsandboxed ones, unless the frontend finds one) can still be approved,
-//! but only for its session: nothing is stored, and it is asked again next
-//! time.
+//! **Stored by app id** in `app_shortcuts`. The frontend refuses an
+//! app with no app id (1.22.1: "An app id is required"). From one that
+//! lets it through, it can be approved, but only for its session, as there is
+//! nothing to store it under.
 //!
 //! **Managed** through the `appShortcuts` part and `shortcuts.*` ([`rpc`]).
 //! Rebinding or removing one changes the bind and sends `ShortcutsChanged`

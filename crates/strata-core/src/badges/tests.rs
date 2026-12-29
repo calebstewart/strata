@@ -1175,4 +1175,60 @@ mod bus {
         .await;
         part_until(&hub, |p| p["badges"][0]["count"] == 2).await;
     }
+
+    /// A Snap passes neither as a host app (it owns the name and names its
+    /// unit) nor as a browser with web apps.
+    #[tokio::test]
+    async fn a_snap_is_refused() {
+        let Some((_dir, _bus, address)) = private_bus().await else {
+            eprintln!("no dbus-daemon, skipping");
+            return;
+        };
+        let hub = Arc::new(StateHub::new());
+        let badges = Badges::new(
+            hub.clone(),
+            Dialogs::new(hub.clone(), Arc::new(super::NoPlace)),
+            [],
+        );
+        tokio::spawn(badges.clone().run());
+        let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let _server = start(
+            builder,
+            badges.clone(),
+            Arc::new(|_| Caller {
+                snap: true,
+                unit: Some("org.example.Chat".into()),
+                ..Default::default()
+            }),
+            Arc::new(|id: &str| id.to_owned()),
+            super::web_apps(
+                &[("chrome-aaaa-Default", "chromium --app-id=aaaa")],
+                Some("/snap/chromium/1/usr/lib/chromium/chromium"),
+            ),
+        )
+        .await
+        .expect("a bus");
+        part_until(&hub, |p| p["server"] == "owned").await;
+        let app = connect(&address).await;
+        app.request_name("org.example.Chat").await.unwrap();
+        for uri in [
+            "application://org.example.Chat.desktop",
+            "application://chrome-aaaa-Default.desktop",
+        ] {
+            send(&app, None, uri, count(1)).await;
+        }
+        for _ in 0..300 {
+            if badges.list()["refused"].as_array().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let list = badges.list();
+        let refused = list["refused"].as_array().unwrap();
+        assert_eq!(refused.len(), 2, "{list}");
+        for r in refused {
+            let why = r["reason"].as_str().unwrap();
+            assert!(why.contains("does not take Snaps"), "{why}");
+        }
+    }
 }

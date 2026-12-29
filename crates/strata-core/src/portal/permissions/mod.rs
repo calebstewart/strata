@@ -39,6 +39,10 @@
 //! left alone. Every Nix grant is listed as `nix`, in place of the stored
 //! entry, and `permissions.set` and `permissions.remove` refuse it.
 //!
+//! **Whom a denial binds** (#582). Each grant is listed with whether its app
+//! runs in a sandbox ([`sandbox`]), so that Permissions mode does not say
+//! more than is true of a host app's. docs/permissions.md has the model.
+//!
 //! **Only [`TABLES`].** The store cannot list its tables, so strata names
 //! the ones xdg-desktop-portal 1.22.1 keeps answers in (checked in its
 //! source, `src/xdp-types.h` and each portal's `.c`). Left out: the document
@@ -67,6 +71,7 @@
 
 pub mod dbus;
 pub mod rpc;
+pub mod sandbox;
 #[cfg(test)]
 mod tests;
 
@@ -80,6 +85,7 @@ use strata_ipc::{codes, RpcError};
 use tokio::sync::OnceCell;
 use zbus::zvariant::Value as Variant;
 
+use self::sandbox::{Sandbox, SandboxOf};
 use super::dialog::BoxFuture;
 use crate::state::StateHub;
 
@@ -158,8 +164,8 @@ pub fn known(name: &str) -> Option<Table> {
 pub struct Grant {
     pub table: &'static str,
     pub id: String,
-    /// `""` is every unsandboxed app the frontend cannot identify: it
-    /// stores their answers under the empty id.
+    /// `""` is every host app the frontend cannot identify: it stores their
+    /// answers, all together, under the empty id.
     pub app: String,
     pub values: Vec<String>,
     /// What a restore token shares, when its data says.
@@ -254,7 +260,7 @@ fn unwrapped<'a, 'v>(mut v: &'a Variant<'v>) -> &'a Variant<'v> {
 }
 
 impl Grant {
-    pub fn json(&self) -> Value {
+    pub fn json(&self, sandbox: Sandbox) -> Value {
         let t = known(self.table);
         let mut v = json!({
             "table": self.table,
@@ -263,6 +269,7 @@ impl Grant {
             "values": self.values,
             "settable": !self.nix && t.is_some_and(|t| t.tristate),
             "ask": t.is_some_and(|t| t.ask),
+            "sandbox": sandbox.as_str(),
         });
         if let Some(d) = &self.detail {
             v["detail"] = json!({ "kind": d.kind, "name": d.name });
@@ -442,11 +449,13 @@ pub struct Permissions {
     ledger: Mutex<Option<PathBuf>>,
     /// What strata has written to the store for Nix: the ledger.
     written: Mutex<Vec<NixGrant>>,
+    sandbox_of: SandboxOf,
 }
 
 impl Permissions {
-    pub fn new() -> Arc<Self> {
+    pub fn new(sandbox_of: SandboxOf) -> Arc<Self> {
         Arc::new(Self {
+            sandbox_of,
             store: OnceCell::new(),
             revoked: Mutex::new(HashSet::new()),
             nix: Mutex::new(Vec::new()),
@@ -527,7 +536,21 @@ impl Permissions {
                 &b.id,
             ))
         });
-        Ok(json!({ "grants": grants.iter().map(Grant::json).collect::<Vec<_>>() }))
+        let sandbox_of = self.sandbox_of.clone();
+        // It reads the installed apps.
+        let grants = tokio::task::spawn_blocking(move || {
+            let mut known: HashMap<&str, Sandbox> = HashMap::new();
+            grants
+                .iter()
+                .map(|g| {
+                    let sandbox = *known.entry(&g.app).or_insert_with(|| sandbox_of(&g.app));
+                    g.json(sandbox)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|err| RpcError::new(codes::INTERNAL_ERROR, err.to_string()))?;
+        Ok(json!({ "grants": grants }))
     }
 
     /// Sets one app's answer to `no` or `ask`. Never `yes`: allowing is the

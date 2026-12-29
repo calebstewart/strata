@@ -5,7 +5,10 @@
 //! id, and the claim is checked. A Flatpak must name its own id
 //! (`.flatpak-info`, as the Background portal reads it); a host process must
 //! own the claimed well-known name, or run in a systemd unit named for the
-//! app (`app-…-<id>-….scope`, [`crate::tray::scope_app_id`]).
+//! app (`app-<id>.service`, `app-…-<id>-….scope`), read as
+//! xdg-desktop-portal reads it ([`portal_unit_id`]). A Snap is refused: it is
+//! sandboxed, and nothing here checks which Snap it is, so it must not pass
+//! as a host app. The whole model is in docs/permissions.md.
 //!
 //! **Untrusted dictionaries** ([`Val`], [`vals`], [`clip`] and the `want_*`
 //! helpers): what an app sends is plain data, cut to its limits.
@@ -221,13 +224,14 @@ pub trait Grants: Send + Sync {
 }
 
 /// What strata-core knows of a caller from its pid: the Flatpak it runs
-/// in, and the app id of its systemd unit.
+/// in, whether it is a Snap, and the app id of its systemd unit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Caller {
     pub flatpak: Option<String>,
+    /// As xdg-desktop-portal reads it ([`portal_unit_id`]).
     pub unit: Option<String>,
-    /// The id xdg-desktop-portal reads off its unit ([`portal_unit_id`]).
-    pub portal_id: Option<String>,
+    /// It runs in a Snap ([`in_snap`]).
+    pub snap: bool,
     /// A Flatpak with every device (`--device=all`).
     pub all_devices: bool,
 }
@@ -243,7 +247,7 @@ impl Caller {
         !app.is_empty()
             && match &self.flatpak {
                 Some(f) => f == app,
-                None => self.portal_id.as_deref() == Some(app) && has_entry(app),
+                None => !self.snap && self.unit.as_deref() == Some(app) && has_entry(app),
             }
     }
 }
@@ -251,12 +255,11 @@ impl Caller {
 /// The app id xdg-desktop-portal 1.22.1 reads for a host process from its
 /// `/proc/<pid>/cgroup` (`src/xdp-app-info-host.c`): of the outermost unit
 /// under the user's manager (`sd_pid_get_user_unit`), by systemd's names for
-/// apps. [`crate::tray::scope_app_id`] is looser (any unit, any random part,
-/// the id after the last dash), which will not do here: where the two differ,
-/// the portal would look elsewhere for the answer. None for a Snap, which
-/// the portal calls `snap.<name>`.
+/// apps. Everything in strata-core that names a host app by its unit reads it
+/// here, so that strata and the portal mean the same app by an id. None for
+/// a Snap, which the portal calls `snap.<name>`.
 pub fn portal_unit_id(cgroup: &str) -> Option<String> {
-    if cgroup.contains("/snap.") {
+    if in_snap(cgroup) {
         return None;
     }
     let path = cgroup.lines().rev().find_map(|l| l.strip_prefix("0::"))?;
@@ -298,7 +301,32 @@ pub fn portal_unit_id(cgroup: &str) -> Option<String> {
     } else {
         id
     };
-    crate::tray::unescape(id).filter(|id| !id.is_empty())
+    unescape(id).filter(|id| !id.is_empty())
+}
+
+/// Whether a `/proc/<pid>/cgroup` is a Snap's, told as xdg-desktop-portal
+/// tells it (`src/xdp-app-info-snap.c`): snapd names its units
+/// `snap.<name>.…`.
+pub fn in_snap(cgroup: &str) -> bool {
+    cgroup.contains("/snap.")
+}
+
+/// systemd's `\xNN` escapes undone.
+fn unescape(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'x') {
+            let hex = s.get(i + 2..i + 4)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 pub type CallerOf = Arc<dyn Fn(u32) -> Caller + Send + Sync>;
@@ -310,10 +338,12 @@ pub type AppName = Arc<dyn Fn(&str) -> String + Send + Sync>;
 pub fn proc_caller_of(sandbox: Arc<dyn crate::portal::background::Sandbox>) -> CallerOf {
     Arc::new(move |pid| {
         let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+        let flatpak = sandbox.app_of(i64::from(pid));
         Caller {
-            flatpak: sandbox.app_of(i64::from(pid)),
-            unit: crate::tray::scope_app_id(&cgroup),
-            portal_id: portal_unit_id(&cgroup),
+            // The portal looks for a Flatpak first.
+            snap: flatpak.is_none() && in_snap(&cgroup),
+            flatpak,
+            unit: portal_unit_id(&cgroup),
             all_devices: sandbox.all_devices(i64::from(pid)),
         }
     })
@@ -433,6 +463,7 @@ pub async fn claim_caller(
         _ => false,
     };
     let (caller, pid) = caller_with(&dbus, sender_name, caller_of).await;
+    not_a_snap(&caller)?;
     verify(
         app_id,
         caller.flatpak.as_deref(),
@@ -441,6 +472,21 @@ pub async fn claim_caller(
     )
     .map_err(ClaimError::Unknown)?;
     Ok((caller, pid))
+}
+
+/// Refuses a Snap: it is sandboxed, so what passes for a host app (a bus
+/// name, a unit) must not pass for it, and strata does not check its own id
+/// (`snap.<name>`). A classic Snap is not confined, but it and all it starts
+/// are in the same kind of unit, and the cgroup cannot tell them apart.
+pub fn not_a_snap(caller: &Caller) -> Result<(), ClaimError> {
+    if caller.snap {
+        return Err(ClaimError::Unknown(
+            "strata does not take Snaps: it cannot check which one is asking (a command run from \
+             a Snap's terminal counts as the Snap: start it with systemd-run --user --scope)"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// What is known of `sender` from its pid, and the pid (0 when the bus did
@@ -602,7 +648,7 @@ mod tests {
                 "app-gnome-org.example.Agents-autostart.service",
                 "org.example.Agents",
             ),
-            // Not as scope_app_id reads them.
+            // Read as the portal does, odd as it is.
             ("app-Hyprland-steam-launch-1.scope", "steam-launch"),
             ("app-firefox-autostart.service", "autostart"),
         ] {
@@ -645,9 +691,7 @@ mod tests {
     #[test]
     fn whom_the_portal_knows() {
         let host = |id: Option<&str>| Caller {
-            portal_id: id.map(str::to_owned),
-            // What the other services go by is not enough.
-            unit: Some("a.b".into()),
+            unit: id.map(str::to_owned),
             ..Caller::default()
         };
         assert!(host(Some("a.b")).portal_knows("a.b", |id| id == "a.b"));
@@ -662,5 +706,24 @@ mod tests {
         };
         assert!(flatpak.portal_knows("a.b", |_| false));
         assert!(!flatpak.portal_knows("c.d", |_| true));
+    }
+
+    #[test]
+    fn a_snap_is_told_by_its_cgroup_and_refused() {
+        let snap = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
+                    snap.firefox.firefox-1a2b.scope\n";
+        assert!(in_snap(snap));
+        assert!(!in_snap(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-firefox-17.scope\n"
+        ));
+        let caller = Caller {
+            snap: true,
+            // Even in a unit it named itself.
+            unit: Some("a.b".into()),
+            ..Caller::default()
+        };
+        assert!(matches!(not_a_snap(&caller), Err(ClaimError::Unknown(_))));
+        assert!(!caller.portal_knows("a.b", |_| true));
+        assert!(not_a_snap(&Caller::default()).is_ok());
     }
 }

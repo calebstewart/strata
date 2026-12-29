@@ -92,19 +92,19 @@ The answer is for the tile id: as with the tile's own card, a tile that register
 
 This is settled first, whatever Nix or the store say. An app that gets `unsupported` can still use the portal, which asks on its own card.
 
-- **The unit.** Owning a bus name is enough for strata's own permissions, but says nothing to the portal, which reads an unsandboxed app's id off its unit: `app-<launcher>-<app-id>-<random>.scope` or `app-<launcher>-<app-id>.service`, with `-` in the id written `\x2d` ([systemd's names](https://systemd.io/DESKTOP_ENVIRONMENTS/#xdg-standardization-for-applications)). strata's launcher starts apps in such a unit. From a terminal: `systemd-run --user --scope --unit=app-dev-org.example.Tracker-1.scope tracker`.
+- **The unit.** Owning a bus name is enough for strata's own permissions, but says nothing to the portal, which reads a host app's id off its unit: `app-<app-id>-<random>.scope` or `app-<app-id>.service`, with `-` in the id written `\x2d` ([How to name a service's unit](external-tiles.md#a-services-unit)). strata's launcher starts apps in such a unit. From a terminal: `systemd-run --user --scope --unit=app-org.example.Tracker-1.scope tracker`.
 - **`org.freedesktop.host.portal.Registry`.** strata cannot see an id an app registered with the portal itself. Such an app without a unit of its own gets `unidentified`, and one that registers another id than its unit's is asked about here, but the portal does not read the answer. The portal's documentation expects to deprecate that interface in favour of units.
 - **`--device=all`** gives a Flatpak the camera without the portal, so denying it here would stop nothing. One that has it on a condition (`--device-if=all:…`) is treated the same.
 - **Ask every time.** When you set one to ask in the palette's Permissions mode, it is left off the card (`pending`, reason `ask`), and the portal keeps asking.
 - **The portal's card.** If the portal is already asking for the same permission, its card stays up, and its answer replaces the one given here.
 
-This spares cards. It is not a security boundary for an app outside a sandbox, which can open the camera, name its own unit or write to the permission store itself.
+This spares cards. It is not a security boundary for an app outside a sandbox, which can open the camera, name its own unit or write to the permission store itself. [App permissions](permissions.md) has the whole model.
 
 The other portals' permissions are not asked for here. A Flatpak that asks to run in the background, for one, is allowed by the portal without a card unless you said otherwise, so there is nothing to spare.
 
 ## Who the app is
 
-`app_id` is checked as `Register` checks it on the other services: a Flatpak names its own id, and anything else owns the well-known bus name equal to the app id, or runs in a systemd unit named for it. See [Who the app is](external-tiles.md#who-the-app-is). An item's id names no app, so an app can only ask for its own permissions.
+`app_id` is checked as `Register` checks it on the other services: a Flatpak names its own id, and anything else owns the well-known bus name equal to the app id, or runs in a systemd unit named for it. A Snap is refused. See [Who the app is](external-tiles.md#who-the-app-is). An item's id names no app, so an app can only ask for its own permissions.
 
 ## The card
 
