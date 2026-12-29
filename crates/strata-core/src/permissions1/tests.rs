@@ -546,3 +546,23 @@ async fn the_commands_row_lists_the_commands_set() {
         json!(["New session", "Resume"])
     );
 }
+
+#[tokio::test]
+async fn an_answer_is_stored_whole_when_the_app_leaves_meanwhile() {
+    let r = rig();
+    r.ask(&["projects", "attention", "commands"]).await.unwrap();
+    r.card().await;
+    // Answered, and the app is gone before its task runs on.
+    r.batch.answering(APP, 1);
+    r.batch.owner_gone(OWNER);
+    r.answer(0, json!({"answer": "deny"})).await;
+    for _ in 0..200 {
+        if r.answers().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(r.answers().len(), 3);
+    // Nobody to tell.
+    assert!(r.signals.0.lock().unwrap().is_empty());
+}

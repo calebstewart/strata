@@ -388,6 +388,9 @@ impl Batch {
         let mut so_far = results.clone();
         let task = tokio::spawn(async move {
             let answer = me.dialogs.ask(dialog).await;
+            // Not aborted from here on: the answer is stored whole, even if
+            // the app leaves meanwhile.
+            me.answering(&id, request);
             me.answered(&id, &label, request, &asked, answer, &mut so_far)
                 .await;
         });
@@ -542,6 +545,16 @@ impl Batch {
         tracing::info!("permissions1: {app} answered ({})", unanswered.as_str());
         if let (Some(owner), Some(s)) = (owner, self.signals.get()) {
             s.answered(&owner, request, results).await;
+        }
+    }
+
+    /// Request `request` of `app` has its answer: its task may no longer
+    /// be aborted.
+    fn answering(&self, app: &str, request: u32) {
+        if let Some(card) = self.lock().cards.get_mut(app) {
+            if card.request == request {
+                card.task = None;
+            }
         }
     }
 
