@@ -20,8 +20,10 @@ pub enum PermissionsCommand {
         /// The app id (`""` for apps with no id).
         app: Option<String>,
     },
-    /// Forget an app's answer, or all of them: the app is asked again the
-    /// next time it wants it.
+    /// Forget an app's answer, or all of them. The app is asked again the
+    /// next time it wants it, except for what the portal allows without
+    /// asking (notifications, background, gamemode, realtime, inhibit):
+    /// deny those instead.
     Remove {
         /// The app id, as `list` shows it (`""` for apps with no id).
         app: String,
@@ -53,6 +55,17 @@ enum Change {
     Ask,
 }
 
+impl Change {
+    /// What it sets the answer to; `None` deletes it.
+    fn value(self) -> Option<&'static str> {
+        match self {
+            Change::Remove => None,
+            Change::Deny => Some("no"),
+            Change::Ask => Some("ask"),
+        }
+    }
+}
+
 pub fn run(client: &mut Client, command: PermissionsCommand, json_out: bool) -> Result<(), String> {
     let reply = call(client, "permissions.list", Value::Null)?;
     let grants = reply["grants"].as_array().cloned().unwrap_or_default();
@@ -74,17 +87,23 @@ pub fn run(client: &mut Client, command: PermissionsCommand, json_out: bool) -> 
     let (chosen, skipped) = choose(&grants, change, &app, permission.as_deref())?;
     let mut changed = Vec::new();
     let mut failed = Vec::new();
-    for g in chosen {
+    for mut g in chosen {
         let mut params = json!({ "table": g["table"], "id": g["id"], "app": g["app"] });
-        let method = match change {
-            Change::Remove => "permissions.remove",
-            Change::Deny | Change::Ask => {
-                params["value"] = json!(if change == Change::Deny { "no" } else { "ask" });
+        let method = match change.value() {
+            None => "permissions.remove",
+            Some(value) => {
+                params["value"] = json!(value);
                 "permissions.set"
             }
         };
         match call(client, method, params) {
-            Ok(_) => changed.push(g),
+            Ok(_) => {
+                // As it is now; a removed one, as it was.
+                if let Some(value) = change.value() {
+                    g["values"] = json!([value]);
+                }
+                changed.push(g);
+            }
             Err(err) => failed.push(clean(&format!("{}: {err}", name(&g)))),
         }
     }
@@ -123,13 +142,31 @@ fn app_text(app: &str) -> String {
     }
 }
 
-/// Whether `wanted` means this grant: its name, the kind before the name's
-/// `/`, or its `table/id`.
-fn named(g: &Value, wanted: &str) -> bool {
-    let name = name(g);
-    name == wanted
-        || raw(g) == wanted
-        || name.split_once('/').is_some_and(|(kind, _)| kind == wanted)
+/// The grants `wanted` means: those with that name or `table/id`, else every
+/// one of that kind, the part of a name before its `/`. A name goes first:
+/// `usb` is one, and the kind of `usb/1d6b:0002`.
+fn named<'a>(grants: &[&'a Value], wanted: &str) -> Vec<&'a Value> {
+    let pick = |is: &dyn Fn(&Value) -> bool| -> Vec<&'a Value> {
+        grants.iter().copied().filter(|g| is(g)).collect()
+    };
+    let exact = pick(&|g| name(g) == wanted || raw(g) == wanted);
+    if !exact.is_empty() {
+        return exact;
+    }
+    pick(&|g| {
+        name(g)
+            .split_once('/')
+            .is_some_and(|(kind, _)| kind == wanted)
+    })
+}
+
+/// Whether the portal allows it with no answer stored, asking nobody, so
+/// that forgetting a denial allows it.
+fn allowed_unanswered(g: &Value) -> bool {
+    matches!(
+        text(g, "table"),
+        "notifications" | "background" | "gamemode" | "realtime" | "inhibit"
+    )
 }
 
 /// The grants of `app` a change is for, and those left out as set in Nix
@@ -148,11 +185,10 @@ fn choose(
             "no permissions for {who} (see `strata permissions list`)"
         ));
     }
-    let matched: Vec<&Value> = own
-        .iter()
-        .copied()
-        .filter(|g| permission.is_none_or(|p| named(g, p)))
-        .collect();
+    let matched = match permission {
+        Some(p) => named(&own, p),
+        None => own.clone(),
+    };
     if matched.is_empty() {
         let has: Vec<String> = own.iter().map(|g| clean(&name(g))).collect();
         let (have, they) = if app.is_empty() {
@@ -202,6 +238,9 @@ fn done(g: &Value, change: Change) -> String {
         Change::Remove if unasked(g) => format!(
             "removed {name} from {app}\napps outside a sandbox aren't asked for the location; \
              `strata location off` turns it off for all"
+        ),
+        Change::Remove if allowed_unanswered(g) => format!(
+            "removed {name} from {app}\nallowed unless denied: the portal doesn't ask about it"
         ),
         Change::Remove => format!("removed {name} from {app}"),
         Change::Deny if advisory(g) => format!(
@@ -491,11 +530,19 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_is_also_a_kind_is_that_one() {
+        let one = grant("usb", "usb", "usb", "a", &["yes"]);
+        let other = grant("usb", "1d6b:0002", "usb/1d6b:0002", "a", &["yes"]);
+        assert_eq!(named(&[&other, &one], "usb"), [&one]);
+        assert_eq!(named(&[&other], "usb"), [&other]);
+    }
+
+    #[test]
     fn an_older_strata_core_sends_no_names() {
         let mut g = camera(&["yes"]);
         g.as_object_mut().unwrap().remove("name");
         assert_eq!(name(&g), "devices/camera");
-        assert!(named(&g, "devices/camera"));
+        assert_eq!(named(&[&g], "devices/camera"), [&g]);
     }
 
     #[test]
@@ -545,6 +592,11 @@ mod tests {
         assert_eq!(
             done(&camera(&["yes"]), Change::Remove),
             "removed camera from org.mozilla.firefox"
+        );
+        assert_eq!(
+            done(&notifications(&["no"]), Change::Remove),
+            "removed notifications from org.signal.Signal\n\
+             allowed unless denied: the portal doesn't ask about it"
         );
         assert_eq!(
             done(&camera(&["yes"]), Change::Deny),

@@ -128,10 +128,12 @@ The same from a shell:
 
 ```sh
 strata permissions list [<app>]                   # every answer, or one app's
-strata permissions remove <app> [<permission>]    # forget one, or all of the app's: it is asked again
+strata permissions remove <app> [<permission>]    # forget one, or all of the app's
 strata permissions deny <app> <permission>
 strata permissions ask <app> <permission>         # ask every time
 ```
+
+A forgotten app is asked again, except about notifications, running in the background, game mode, realtime and inhibit: the portal allows those without asking, so forgetting a denial allows them again.
 
 `<app>` is the app id and `<permission>` the name, both as `list` prints them: `strata permissions remove org.mozilla.firefox camera`. For unidentified apps, give `""`. A share without asking is named by the start of its token (`screen-share/3f2a91c0`); `screen-share` alone is all of the app's, and `tile` all of its overlay tiles. An answer set in Nix can't be changed here: `remove <app>` keeps it and says so.
 
