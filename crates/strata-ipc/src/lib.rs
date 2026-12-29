@@ -6,6 +6,7 @@
 //! spelling of it, shared so the daemon and the CLI cannot drift apart.
 
 pub mod fdstore;
+pub mod unit;
 
 use std::env;
 use std::fmt;

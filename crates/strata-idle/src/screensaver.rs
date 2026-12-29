@@ -324,10 +324,10 @@ fn new_cookie(inner: &mut Inner) -> u32 {
     }
 }
 
-/// `who` for a caller: the app id of its systemd scope, else the name it
+/// `who` for a caller: the app id of its systemd unit, else the name it
 /// gave, else [`UNKNOWN`].
-pub fn who(scope_app: Option<String>, app_name: &str) -> String {
-    if let Some(id) = scope_app.filter(|s| !s.is_empty()) {
+pub fn who(unit_app: Option<String>, app_name: &str) -> String {
+    if let Some(id) = unit_app.filter(|s| !s.is_empty()) {
         return id;
     }
     let name: String = app_name.trim().chars().take(MAX_APP).collect();
@@ -343,48 +343,13 @@ pub fn why(reason: &str) -> String {
     reason.trim().chars().take(MAX_REASON).collect()
 }
 
-/// The app id in a systemd unit named by the desktop convention,
-/// `app[-<launcher>]-<id>-<random>.scope` or
-/// `app[-<launcher>]-<id>@<random>.service`, from a `/proc/<pid>/cgroup`.
-/// (Looser than strata-core's `extapp::portal_unit_id`, which reads units as
-/// xdg-desktop-portal does; the id only labels an inhibitor here. Palette
-/// launches are `app-strata-<id>-<random>.scope`.)
-pub fn scope_app_id(cgroup: &str) -> Option<String> {
-    let path = cgroup.lines().rev().find_map(|l| l.strip_prefix("0::"))?;
-    let unit = path.trim().rsplit('/').next()?;
-    let parts: Vec<&str> = if let Some(base) = unit.strip_suffix(".scope") {
-        let parts: Vec<&str> = base.split('-').collect();
-        if parts.len() < 3 {
-            return None;
-        }
-        parts[..parts.len() - 1].to_vec()
-    } else {
-        let base = unit.strip_suffix(".service")?;
-        let base = base.split_once('@').map_or(base, |(b, _)| b);
-        base.split('-').collect()
-    };
-    if parts.first() != Some(&"app") || parts.len() < 2 {
-        return None;
-    }
-    let id = unescape(parts.last()?)?;
-    (!id.is_empty() && id != "app").then_some(id)
-}
-
-fn unescape(s: &str) -> Option<String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'x') {
-            let hex = s.get(i + 2..i + 4)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 4;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
+/// The app id of the caller's systemd unit, from its `/proc/<pid>/cgroup`,
+/// read as strata-core and the portal read it
+/// ([`strata_ipc::unit::portal_unit_id`]). None for `app`, what strata names
+/// a unit whose app has no id (strata-core's `launch::unit_name`): the name
+/// the caller gave says more.
+pub fn unit_app_id(cgroup: &str) -> Option<String> {
+    strata_ipc::unit::portal_unit_id(cgroup).filter(|id| id != "app")
 }
 
 /// `$XDG_RUNTIME_DIR/strata/screensaver.json`.
@@ -663,19 +628,48 @@ mod tests {
         assert_eq!(h.held().await, 1);
     }
 
+    fn unit(u: &str) -> Option<String> {
+        unit_app_id(&format!(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/{u}\n"
+        ))
+    }
+
     #[test]
-    fn named_by_scope_then_by_the_name_given() {
-        let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-strata-chromium\\x2dbrowser-ab12.scope\n";
-        let id = scope_app_id(cgroup);
+    fn named_by_unit_then_by_the_name_given() {
+        let id = unit("app-strata-chromium\\x2dbrowser-ab12.scope");
         assert_eq!(id.as_deref(), Some("chromium-browser"));
         assert_eq!(who(id, "Chromium"), "chromium-browser");
         assert_eq!(who(None, "  Chromium "), "Chromium");
         assert_eq!(who(None, ""), UNKNOWN);
-        assert_eq!(
-            scope_app_id("0::/user.slice/user@1000.service/app.slice/strata-core.service"),
-            None
-        );
+        assert_eq!(unit("strata-core.service"), None);
         assert_eq!(who(None, &"x".repeat(500)).len(), MAX_APP);
         assert_eq!(why(&"y".repeat(500)).len(), MAX_REASON);
+    }
+
+    /// strata-core and the portal mean the same app by the unit (#591).
+    #[test]
+    fn a_caller_is_named_as_the_portal_names_it() {
+        for (u, id) in [
+            ("app-Hyprland-steam-launch-1.scope", "steam-launch"),
+            (
+                "app-org.example.Agents-autostart.service",
+                "org.example.Agents",
+            ),
+            // A unit's own children, as with Delegate=.
+            ("app-strata-a.b-1.scope/sub", "a.b"),
+            ("app-strata-a.b-1.scope/app-strata-c.d-2.scope", "a.b"),
+        ] {
+            assert_eq!(unit(u).as_deref(), Some(id), "{u}");
+        }
+        // Not the user's manager's.
+        assert_eq!(unit_app_id("0::/system.slice/app-strata-a.b-1.scope"), None);
+    }
+
+    /// strata names a unit `app` when its app has no id.
+    #[test]
+    fn a_unit_with_no_id_leaves_the_name_given() {
+        let id = unit("app-strata-app-ab12.scope");
+        assert_eq!(id, None);
+        assert_eq!(who(id, "Chromium"), "Chromium");
     }
 }
