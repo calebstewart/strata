@@ -855,6 +855,7 @@ mod bus {
 
     use super::*;
     use crate::notifications::tests::{connect, private_bus};
+    use crate::portal::callers::Callers;
     use crate::portal::session::Sessions;
     use crate::portal::PATH;
 
@@ -862,13 +863,19 @@ mod bus {
     const REQUEST: &str = "org.freedesktop.impl.portal.Request";
 
     async fn served(address: &str) -> (Connection, Setup) {
+        let (server, s, _) = served_with_callers(address).await;
+        (server, s)
+    }
+
+    async fn served_with_callers(address: &str) -> (Connection, Setup, Arc<Callers>) {
+        let callers = Callers::new();
         let server = connect(address).await;
         let s = setup_bare(Duration::from_secs(1));
         let sessions = Sessions::new(server.clone());
-        dbus::serve(&server, s.core.clone(), sessions)
+        dbus::serve(&server, s.core.clone(), sessions, callers.clone())
             .await
             .unwrap();
-        (server, s)
+        (server, s, callers)
     }
 
     async fn inhibit(
@@ -944,13 +951,19 @@ mod bus {
             eprintln!("no dbus-daemon, skipping");
             return;
         };
-        let (server, s) = served(&address).await;
+        let (server, s, callers) = served_with_callers(&address).await;
         let frontend = connect(&address).await;
         let h = "/org/freedesktop/portal/desktop/request/1_42/a";
         inhibit(&frontend, &server, h, FLAG_SUSPEND, "Copying 3 files")
             .await
             .unwrap();
         assert_eq!(s.logind.held(Kind::Sleep), 1);
+        assert_eq!(
+            callers
+                .get(frontend.unique_name().unwrap().as_str(), ":1.42")
+                .as_deref(),
+            Some("org.gnome.Nautilus")
+        );
         assert_eq!(s.holders()[0]["reason"], "Copying 3 files");
 
         // Handles are predictable: only the frontend that asked closes it.
@@ -1012,7 +1025,7 @@ mod bus {
             eprintln!("no dbus-daemon, skipping");
             return;
         };
-        let (server, s) = served(&address).await;
+        let (server, s, callers) = served_with_callers(&address).await;
         let frontend = connect(&address).await;
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
@@ -1041,6 +1054,12 @@ mod bus {
             .await
             .unwrap();
         assert_eq!(reply.body().deserialize::<u32>().unwrap(), 0);
+        assert_eq!(
+            callers
+                .get(frontend.unique_name().unwrap().as_str(), ":1.42")
+                .as_deref(),
+            Some("org.gnome.Nautilus")
+        );
 
         // Told once it is made.
         assert_eq!(next(&mut signals, session).await, (false, 1));

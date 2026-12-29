@@ -34,8 +34,10 @@
 //! - [`files`]: `FileChooser`, apps' open and save dialogs in the palette
 //!   (#299).
 //!
-//! Not an interface: [`permissions`] reads and edits the frontend's
-//! permission store for the palette (#317), on a connection of its own.
+//! Not interfaces: [`callers`] keeps the app id the frontend gave each
+//! connection, learnt from the calls above (#587); [`permissions`] reads and
+//! edits the frontend's permission store for the palette (#317), on a
+//! connection of its own.
 //!
 //! **Owning the name.** As the notification server does: the objects are
 //! served before the name is requested (the frontend may already be waiting
@@ -45,6 +47,7 @@
 
 pub mod access;
 pub mod background;
+pub mod callers;
 pub mod chooser;
 pub mod dialog;
 pub mod files;
@@ -112,6 +115,7 @@ pub struct Backend {
     pub connection: Connection,
     pub dialogs: Arc<dialog::Dialogs>,
     pub sessions: Arc<session::Sessions>,
+    pub callers: Arc<callers::Callers>,
 }
 
 /// Connects with `builder` (the session bus, or a test bus), serves the
@@ -131,18 +135,20 @@ pub async fn start(
     defaults: Arc<chooser::Defaults>,
     files: Option<Arc<files::rpc::Files>>,
     sandbox_of: permissions::sandbox::SandboxOf,
+    callers: Arc<callers::Callers>,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
     // The interfaces, before the name.
     let built = builder
         .serve_at(PATH, settings::Interface(settings.clone()))
-        .and_then(|b| b.serve_at(PATH, screenshot::Interface(capture)))
+        .and_then(|b| b.serve_at(PATH, screenshot::Interface(capture, callers.clone())))
         .and_then(|b| {
             b.serve_at(
                 PATH,
                 access::Interface {
                     dialogs: dialogs.clone(),
                     sandbox_of,
+                    callers: callers.clone(),
                 },
             )
         })
@@ -153,7 +159,7 @@ pub async fn start(
         .and_then(|b| {
             b.serve_at(
                 PATH,
-                chooser::Interface::new(dialogs.clone(), defaults.clone()),
+                chooser::Interface::new(dialogs.clone(), defaults.clone(), callers.clone()),
             )
         })
         .and_then(|b| match &files {
@@ -161,6 +167,7 @@ pub async fn start(
                 PATH,
                 files::Interface {
                     files: files.clone(),
+                    callers: callers.clone(),
                 },
             ),
             None => Ok(b),
@@ -185,7 +192,9 @@ pub async fn start(
     // The interfaces, before the name: the frontend may already be waiting
     // on D-Bus activation.
     if let Some(core) = &inhibits {
-        if let Err(err) = inhibit::dbus::serve(&connection, core.clone(), sessions.clone()).await {
+        if let Err(err) =
+            inhibit::dbus::serve(&connection, core.clone(), sessions.clone(), callers.clone()).await
+        {
             // Nobody could close what was carried over from before a
             // restart: let it go rather than hold it unseen.
             tracing::warn!("portal: cannot serve Inhibit: {err}; apps' inhibitors are not held");
@@ -201,6 +210,7 @@ pub async fn start(
                     core: core.clone(),
                     dialogs: dialogs.clone(),
                     sessions: sessions.clone(),
+                    callers: callers.clone(),
                 },
             )
             .await;
@@ -221,6 +231,7 @@ pub async fn start(
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
             tracing::info!("portal: serving {NAME}");
             tokio::spawn(sessions.clone().follow_peers());
+            tokio::spawn(callers.clone().follow(connection.clone()));
             settings.attach(connection.clone());
             if let Some(core) = &shortcuts {
                 core.attach(Arc::new(shortcuts::dbus::Signals(connection.clone())));
@@ -260,5 +271,6 @@ pub async fn start(
         connection,
         dialogs,
         sessions,
+        callers,
     })
 }

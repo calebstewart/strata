@@ -22,6 +22,7 @@ use zbus::message::Header;
 use zbus::object_server::ObjectServer;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
+use super::callers::Callers;
 use super::dialog::{Answer, Ask, Dialogs};
 use super::permissions::sandbox::{Sandbox, SandboxOf};
 use super::request::{self, Response};
@@ -217,6 +218,7 @@ async fn advisory(sandbox_of: SandboxOf, app_id: String) -> bool {
 pub struct Interface {
     pub dialogs: Arc<Dialogs>,
     pub sandbox_of: SandboxOf,
+    pub callers: Arc<Callers>,
 }
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Access")]
@@ -234,6 +236,7 @@ impl Interface {
         body: String,
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        self.callers.learn(&header, &handle, &app_id);
         let owner = header.sender().map(|s| s.to_string());
         let mut dialog = Dialog::new(title, subtitle, body, &options);
         let dialogs = self.dialogs.clone();

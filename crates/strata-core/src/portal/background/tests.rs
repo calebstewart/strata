@@ -455,6 +455,7 @@ async fn backend(
         std::sync::Arc::new(crate::portal::chooser::Defaults { mimeapps: None }),
         None,
         crate::portal::tests::sandboxes(),
+        Default::default(),
     )
     .await
     .unwrap();

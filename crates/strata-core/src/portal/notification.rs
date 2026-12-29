@@ -1162,6 +1162,7 @@ mod tests {
             Arc::new(super::super::chooser::Defaults { mimeapps: None }),
             None,
             crate::portal::tests::sandboxes(),
+            Default::default(),
         )
         .await
         .unwrap();

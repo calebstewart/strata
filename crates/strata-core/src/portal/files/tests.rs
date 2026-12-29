@@ -913,6 +913,7 @@ async fn backend(address: &str, f: &Fixture) -> crate::portal::Backend {
         Arc::new(crate::portal::chooser::Defaults { mimeapps: None }),
         Some(f.files.clone()),
         crate::portal::tests::sandboxes(),
+        Default::default(),
     )
     .await
     .unwrap()
@@ -970,9 +971,10 @@ async fn an_upload_is_chosen_in_the_palette() {
         return;
     };
     let f = fixture();
-    let _backend = backend(&address, &f).await;
+    let backend = backend(&address, &f).await;
     let root = project(&f);
     let client = connect(&address).await;
+    let frontend = client.unique_name().unwrap().to_string();
     let o = options(vec![
         ("multiple", owned(Value::from(true))),
         ("accept_label", owned(Value::from("_Upload"))),
@@ -994,6 +996,10 @@ async fn an_upload_is_chosen_in_the_palette() {
     assert_eq!(view["body"]["method"], "open");
     assert_eq!(view["body"]["title"], "Upload file");
     assert_eq!(view["body"]["acceptLabel"], "Upload");
+    assert_eq!(
+        backend.callers.get(&frontend, ":1.1").as_deref(),
+        Some("org.chromium.Chromium")
+    );
     assert_eq!(view["body"]["multiple"], true);
     // Its methods work while it waits.
     let docs = f

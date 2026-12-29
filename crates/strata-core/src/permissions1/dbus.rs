@@ -15,6 +15,7 @@ use super::{
 };
 use crate::extapp::{self, AppName, BoxFuture, CallerOf, ClaimError, Grants};
 use crate::grants;
+use crate::portal::callers::Callers;
 use crate::portal::permissions::dbus::PermissionStoreProxy;
 
 #[derive(Debug, zbus::DBusError)]
@@ -90,6 +91,7 @@ pub struct Service {
     batch: Arc<Batch>,
     caller_of: CallerOf,
     app_name: AppName,
+    callers: Arc<Callers>,
 }
 
 #[zbus::interface(name = "art.calebstew.Strata.Permissions1")]
@@ -130,6 +132,7 @@ impl Service {
                     return Err(PermissionsError::UnknownApp(m));
                 }
             };
+        let learned = self.callers.id_of(connection, &sender).await;
         let sandboxed = caller.flatpak.is_some();
         let all_devices = caller.all_devices;
         let (name, portal) = {
@@ -138,7 +141,7 @@ impl Service {
             tokio::task::spawn_blocking(move || {
                 (
                     app_name(&id),
-                    caller.portal_knows(&id, crate::desktop::glib_finds),
+                    caller.portal_knows(&id, learned.as_deref(), crate::desktop::glib_finds),
                 )
             })
             .await
@@ -200,11 +203,13 @@ pub async fn start(
     batch: Arc<Batch>,
     caller_of: CallerOf,
     app_name: AppName,
+    callers: Arc<Callers>,
 ) -> Option<Connection> {
     let service = Service {
         batch: batch.clone(),
         caller_of,
         app_name,
+        callers,
     };
     let connection = match builder.serve_at(PATH, service).map(|b| b.build()) {
         Ok(fut) => fut.await,
