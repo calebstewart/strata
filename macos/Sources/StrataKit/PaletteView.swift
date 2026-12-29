@@ -19,7 +19,7 @@ public struct PaletteView: View {
         VStack(spacing: 0) {
             TextField(
                 "", text: $model.query,
-                prompt: Text("Search projects").foregroundStyle(Color(hex: theme.text3))
+                prompt: Text("Search projects, windows and apps").foregroundStyle(Color(hex: theme.text3))
             )
             .textFieldStyle(.plain)
             .font(.system(size: 18))
@@ -79,19 +79,17 @@ struct PaletteRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Circle()
-                .fill(theme.project(row.project.color))
-                .frame(width: 8, height: 8)
-            Text(name)
+            mark.frame(width: 20, height: 20)
+            Text(label)
                 .font(.system(size: 14))
                 .foregroundStyle(Color(hex: theme.foreground))
                 .layoutPriority(1)
-            Text((row.project.path as NSString).abbreviatingWithTildeInPath)
+            Text(detail)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(Color(hex: theme.text3))
                 .truncationMode(.middle)
             Spacer(minLength: 12)
-            Text(row.hint)
+            Text(row.entry.hint)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(Color(hex: theme.text2))
                 .layoutPriority(1)
@@ -106,27 +104,41 @@ struct PaletteRow: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// The name, with what matched in the accent. The daemon counts a name's
-    /// characters as Unicode scalars.
-    private var name: AttributedString {
-        var name = AttributedString()
-        for (at, scalar) in row.project.name.unicodeScalars.enumerated() {
+    /// A project's colour, or the app's icon.
+    @ViewBuilder private var mark: some View {
+        switch row.entry.target {
+        case .project(let project):
+            Circle().fill(theme.project(project.color)).frame(width: 8, height: 8)
+        case .window(let window): icon(window.app)
+        case .app(let app): icon(app.key)
+        case .path:
+            Image(systemName: "plus").foregroundStyle(Color(hex: theme.text2))
+        }
+    }
+
+    @ViewBuilder private func icon(_ app: String) -> some View {
+        if let icon = Icons.shared.of(app) { Image(decorative: icon, scale: 2) }
+    }
+
+    private var detail: String {
+        switch row.entry.target {
+        case .project(let project): (project.path as NSString).abbreviatingWithTildeInPath
+        case .app(let app): app.alias
+        case .window, .path: ""
+        }
+    }
+
+    /// The label, with what matched in the accent. The daemon counts a
+    /// label's characters as Unicode scalars.
+    private var label: AttributedString {
+        var label = AttributedString()
+        for (at, scalar) in row.entry.label.unicodeScalars.enumerated() {
             var part = AttributedString(String(scalar))
             if row.positions.contains(at) {
                 part.foregroundColor = Color(hex: theme.accent)
             }
-            name += part
+            label += part
         }
-        return name
-    }
-}
-
-extension PaletteModel.Row {
-    /// Where the project is: in front, on another monitor, or closed.
-    var hint: String {
-        if project.active { return "here" }
-        if let monitor = project.monitor { return "on \(monitor)" }
-        if project.open { return "" }
-        return project.windows > 0 ? "closed · \(project.windows) hidden" : "closed"
+        return label
     }
 }

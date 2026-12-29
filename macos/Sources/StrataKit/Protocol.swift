@@ -12,12 +12,13 @@ public nonisolated struct Project: Codable, Equatable, Sendable, Identifiable {
     /// The monitor showing it.
     public var monitor: String?
     public var windows: Int
+    public var home: Bool
     /// Which of the theme's project colours it has, while it is open.
     public var color: Int?
 
     public init(
         id: Int, name: String, path: String, open: Bool = true, active: Bool = false,
-        monitor: String? = nil, windows: Int = 0, color: Int? = nil
+        monitor: String? = nil, windows: Int = 0, home: Bool = false, color: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -26,7 +27,31 @@ public nonisolated struct Project: Codable, Equatable, Sendable, Identifiable {
         self.active = active
         self.monitor = monitor
         self.windows = windows
+        self.home = home
         self.color = color
+    }
+}
+
+public nonisolated struct Window: Codable, Equatable, Sendable {
+    public var address: String
+    /// Its app's bundle identifier.
+    public var app: String
+    public var title: String
+    public var workspace: String
+    /// The project whose workspace it is on.
+    public var project: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case address, title, workspace, project
+        case app = "class"
+    }
+
+    public init(address: String, app: String, title: String, workspace: String, project: Int? = nil) {
+        self.address = address
+        self.app = app
+        self.title = title
+        self.workspace = workspace
+        self.project = project
     }
 }
 

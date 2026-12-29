@@ -19,6 +19,12 @@ final class FakeBackend: PaletteBackend {
             .map { Ranked(index: $0) }
     }
     func record(kind: String, key: String) async throws { recorded.append("\(kind) \(key)") }
+    var open: [Window] = []
+    var focused: [String] = []
+    var paths: [String] = []
+    func windows() async throws -> [Window] { open }
+    func focus(window address: String) async throws { focused.append(address) }
+    func open(path: String) async throws { paths.append(path) }
     func open(project id: Int) async throws {
         if let openDelay { try await Task.sleep(for: openDelay) }
         if let failure { throw failure }
@@ -26,12 +32,20 @@ final class FakeBackend: PaletteBackend {
     }
 }
 
+final class FakeApps: AppSource {
+    var apps: [App] = []
+    var opened: [String] = []
+    func installed() async -> [App] { apps }
+    func open(_ app: App) async throws { opened.append(app.name) }
+}
+
 @Suite struct PaletteModelTests {
     let backend = FakeBackend()
+    let apps = FakeApps()
     let model: PaletteModel
 
     init() {
-        model = PaletteModel(backend: backend)
+        model = PaletteModel(backend: backend, apps: apps)
         model.update(connected: true)
         model.update(projects: [
             Project(id: 1, name: "alpha", path: "/a", active: true),
@@ -40,14 +54,16 @@ final class FakeBackend: PaletteBackend {
         ])
     }
 
-    private func settle() async { try? await Task.sleep(for: .milliseconds(20)) }
-    private var names: [String] { model.rows.map(\.project.name) }
+    private func settle() async { await model.settled() }
+    /// Lets what was started get under way.
+    private func pause() async { try? await Task.sleep(for: .milliseconds(20)) }
+    private var names: [String] { model.rows.map(\.entry.label) }
 
     @Test func opensOnTheProjectToGoToNext() async {
         model.open()
         await settle()
         #expect(names == ["beta", "gamma", "alpha"])
-        #expect(model.selected == 2)
+        #expect(model.selected == "project 2")
     }
 
     @Test func typingNarrowsAndSelectsTheBestMatch() async {
@@ -57,7 +73,7 @@ final class FakeBackend: PaletteBackend {
         model.query = "al"
         await settle()
         #expect(names == ["alpha"])
-        #expect(model.selected == 1)
+        #expect(model.selected == "project 1")
         model.query = "zzz"
         await settle()
         #expect(model.rows.isEmpty)
@@ -88,9 +104,9 @@ final class FakeBackend: PaletteBackend {
         model.open()
         await settle()
         model.move(.up)
-        #expect(model.selected == 1)
+        #expect(model.selected == "project 1")
         model.move(.down)
-        #expect(model.selected == 2)
+        #expect(model.selected == "project 2")
     }
 
     @Test func aFailureStaysOnScreenAndIsNotRecorded() async {
@@ -115,14 +131,16 @@ final class FakeBackend: PaletteBackend {
         await settle()
         model.move(.down)
         model.query = "a"
-        let projects = model.rows.map(\.project)
+        let projects = model.rows.compactMap {
+            if case .project(let project) = $0.entry.target { project } else { nil }
+        }
         model.update(projects: projects)
-        try? await Task.sleep(for: .milliseconds(80))
-        #expect(model.selected == 2)
+        await settle()
+        #expect(model.selected == "project 2")
 
         model.query = "gam"
         async let chosen: Void = model.choose()
-        await settle()
+        await pause()
         model.update(projects: projects)
         await chosen
         #expect(backend.opened == [3])
@@ -135,7 +153,7 @@ final class FakeBackend: PaletteBackend {
             model.open()
             await settle()
             async let chosen: Void = model.choose()
-            await settle()
+            await pause()
             model.close()
             model.open()
             await chosen
@@ -154,7 +172,7 @@ final class FakeBackend: PaletteBackend {
         ])
         await settle()
         #expect(names == ["delta", "gamma"])
-        #expect(model.selected == 3)
+        #expect(model.selected == "project 3")
     }
 
     @Test func saysWhenTheDaemonIsNotThereAndRecovers() async {
@@ -167,6 +185,70 @@ final class FakeBackend: PaletteBackend {
         await settle()
         #expect(model.message == nil)
         #expect(names.count == 3)
+    }
+
+    private static let notes = App(
+        name: "Notes", key: "com.apple.Notes", url: URL(filePath: "/System/Applications/Notes.app"))
+
+    @Test func offersWindowsAndApps() async {
+        backend.open = [
+            Window(address: "7", app: "com.mitchellh.ghostty", title: "vim", workspace: "beta", project: 2),
+            Window(address: "8", app: "com.apple.Notes", title: "", workspace: "3"),
+        ]
+        apps.apps = [Self.notes]
+        model.open()
+        await settle()
+        #expect(names == ["beta", "gamma", "vim", "com.apple.Notes", "Notes", "alpha"])
+        #expect(model.rows.map(\.entry.hint) == ["open", "closed", "beta", "workspace 3", "app", "here"])
+        await model.choose("window 7")
+        #expect(backend.focused == ["7"])
+        model.open()
+        await settle()
+        model.query = "Notes"
+        await settle()
+        model.move(.down)
+        await model.choose()
+        #expect(apps.opened == ["Notes"])
+        #expect(backend.recorded == ["window com.mitchellh.ghostty", "app com.apple.Notes"])
+    }
+
+    @Test func windowsThatComeLaterDoNotMoveASelectionMadeByHand() async {
+        model.open()
+        await settle()
+        model.move(.down)
+        model.close()
+        backend.open = [Window(address: "7", app: "a", title: "first", workspace: "1")]
+        model.open()
+        await settle()
+        #expect(model.selected == "project 2")
+        model.move(.down)
+        apps.apps = [Self.notes]
+        model.update(projects: [Project(id: 3, name: "gamma", path: "/c")])
+        await settle()
+        #expect(model.selected == "project 3")
+    }
+
+    @Test func aTypedPathOpensAsAProject() async {
+        model.open()
+        model.query = "~/src/new"
+        await settle()
+        #expect(names == ["Open project ~/src/new"])
+        await model.choose()
+        #expect(backend.paths == [NSHomeDirectory() + "/src/new"])
+        #expect(backend.recorded.isEmpty)
+    }
+
+    @Test func appsStartWithoutTheDaemon() async {
+        apps.apps = [Self.notes]
+        model.update(connected: false)
+        model.open()
+        model.query = "note"
+        await settle()
+        #expect(names == ["Notes"])
+        #expect(model.message == "strata is not running")
+        await model.choose()
+        #expect(apps.opened == ["Notes"])
+        #expect(!model.isOpen)
     }
 
     @Test func opensEmptyEachTime() async {

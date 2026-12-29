@@ -54,7 +54,7 @@ private func until(_ done: () -> Bool) async -> Bool {
     private static func snapshot(_ id: Int, _ name: String) -> String {
         """
         {"jsonrpc":"2.0","id":\(id),"result":{"seq":1,"state":{"projects":[{"id":1,"name":"\(name)",\
-        "path":"/a","open":true,"active":false,"windows":0,"terminals":0,"more":[1]}]}}}
+        "path":"/a","open":true,"active":false,"windows":0,"home":false,"terminals":0,"more":[1]}]}}}
         """
     }
 
@@ -100,11 +100,11 @@ private func until(_ done: () -> Bool) async -> Bool {
     @Test func updatesReadWithTheSnapshotAreNewer() async {
         let update = """
             {"jsonrpc":"2.0","method":"state.update","params":{"seq":2,"part":"projects","value":\
-            [{"id":1,"name":"new","path":"/a","open":true,"active":false,"windows":0}]}}
+            [{"id":1,"name":"new","path":"/a","open":true,"active":false,"windows":0,"home":false}]}}
             """
         let resync = """
             {"jsonrpc":"2.0","method":"state.snapshot","params":{"seq":9,"state":{"projects":\
-            [{"id":1,"name":"resynced","path":"/a","open":true,"active":false,"windows":0}]}}}
+            [{"id":1,"name":"resynced","path":"/a","open":true,"active":false,"windows":0,"home":false}]}}}
             """
         let server = FakeServer()
         server.serve([Self.snapshot(1, "old") + "\n" + update + "\n" + resync])
