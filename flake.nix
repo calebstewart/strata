@@ -153,6 +153,10 @@
           # package, which runs none.
           strata-tests = pkgs.callPackage ./nix/package.nix { testsOnly = true; };
 
+          # The deps derivation's stub removal (#575) over fixtures of
+          # cargo's two build-dir layouts, before and from 1.100.
+          deps-stubs = import ./nix/tests/deps-stubs.nix { inherit pkgs; };
+
           # The scratch panel's terminal item (scratch.backend = "panel"),
           # offscreen: it loads, runs a program and takes the theme.
           scratch-terminal = import ./nix/tests/scratch-terminal.nix {
