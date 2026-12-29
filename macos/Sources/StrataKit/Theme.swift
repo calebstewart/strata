@@ -4,12 +4,14 @@ import SwiftUI
 /// digits each. The defaults are its default palette's.
 public nonisolated struct Theme: Decodable, Equatable, Sendable {
     public var dark = true
+    public var background = "1e1e2e"
     public var surface = "181825"
     public var surfaceHigh = "313244"
     public var foreground = "cdd6f4"
     public var text2 = "a6adc8"
     public var text3 = "7f849c"
     public var accent = "89b4fa"
+    public var error = "f38ba8"
     /// In the order the daemon hands out projects' `color`.
     public var projects = ["89b4fa", "fab387", "a6e3a1", "f2cdcd", "b4befe"]
 

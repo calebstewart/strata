@@ -19,7 +19,7 @@ public struct PaletteView: View {
         VStack(spacing: 0) {
             TextField(
                 "", text: $model.query,
-                prompt: Text("Search projects, windows and apps").foregroundStyle(Color(hex: theme.text3))
+                prompt: Text("Search projects, windows, apps and actions").foregroundStyle(Color(hex: theme.text3))
             )
             .textFieldStyle(.plain)
             .font(.system(size: 18))
@@ -54,10 +54,17 @@ public struct PaletteView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(model.rows) { row in
-                        PaletteRow(row: row, selected: row.id == model.selected, theme: theme)
+                        PaletteRow(
+                            row: row, selected: row.id == model.selected,
+                            confirming: row.id == model.confirming, theme: theme
+                        )
                             .frame(height: Self.rowHeight)
                             .contentShape(.rect)
-                            .onTapGesture { Task { await model.choose(row.id) } }
+                            .onTapGesture {
+                                // A double click's second is no confirmation.
+                                guard NSApp.currentEvent?.clickCount ?? 1 < 2 else { return }
+                                Task { await model.choose(row.id) }
+                            }
                             .id(row.id)
                     }
                 }
@@ -76,6 +83,7 @@ public struct PaletteView: View {
 struct PaletteRow: View {
     let row: PaletteModel.Row
     let selected: Bool
+    let confirming: Bool
     let theme: Theme
 
     var body: some View {
@@ -83,26 +91,29 @@ struct PaletteRow: View {
             mark.frame(width: 20, height: 20)
             Text(label)
                 .font(.system(size: 14))
-                .foregroundStyle(Color(hex: theme.foreground))
+                .foregroundStyle(Color(hex: confirming ? theme.background : theme.foreground))
                 .layoutPriority(1)
             Text(detail)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(Color(hex: theme.text3))
                 .truncationMode(.middle)
             Spacer(minLength: 12)
-            Text(row.entry.hint)
+            Text(confirming ? "Enter again to confirm" : row.entry.hint)
                 .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Color(hex: theme.text2))
+                .foregroundStyle(Color(hex: confirming ? theme.background : theme.text2))
                 .layoutPriority(1)
         }
         .lineLimit(1)
         .padding(.horizontal, 12)
         .frame(maxHeight: .infinity)
-        .background(
-            selected ? Color(hex: theme.surfaceHigh) : .clear, in: .rect(cornerRadius: 8)
-        )
+        .background(fill, in: .rect(cornerRadius: 8))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var fill: Color {
+        if confirming { return Color(hex: theme.error) }
+        return selected ? Color(hex: theme.surfaceHigh) : .clear
     }
 
     /// A project's colour, or the app's icon.
@@ -112,6 +123,9 @@ struct PaletteRow: View {
             Circle().fill(theme.project(project.color)).frame(width: 8, height: 8)
         case .window(let window): icon(window.app)
         case .app(let app): icon(app.key)
+        case .action(let action):
+            Image(systemName: action.symbol)
+                .foregroundStyle(Color(hex: confirming ? theme.background : theme.text2))
         case .path:
             Image(systemName: "plus").foregroundStyle(Color(hex: theme.text2))
         }
@@ -128,7 +142,7 @@ struct PaletteRow: View {
     private var detail: String {
         switch row.entry.target {
         case .project(let project): (project.path as NSString).abbreviatingWithTildeInPath
-        case .window, .app, .path: ""
+        case .window, .app, .action, .path: ""
         }
     }
 
@@ -138,7 +152,7 @@ struct PaletteRow: View {
         var label = AttributedString()
         for (at, scalar) in row.entry.label.unicodeScalars.enumerated() {
             var part = AttributedString(String(scalar))
-            if row.positions.contains(at) {
+            if !confirming, row.positions.contains(at) {
                 part.foregroundColor = Color(hex: theme.accent)
             }
             label += part

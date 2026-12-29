@@ -6,6 +6,7 @@ public struct Entry: Equatable, Identifiable {
         case project(Project)
         case window(Window)
         case app(App)
+        case action(SystemAction)
         /// A typed path, to open as a project.
         case path(String)
     }
@@ -22,6 +23,7 @@ public struct Entry: Equatable, Identifiable {
         case .project(let project): "project \(project.id)"
         case .window(let window): "window \(window.address)"
         case .app(let app): "app \(app.url.path)"
+        case .action(let action): "action \(action.rawValue)"
         case .path: "path"
         }
     }
@@ -32,6 +34,7 @@ public struct Entry: Equatable, Identifiable {
         case .project(let project): ("project", project.path)
         case .window(let window): ("window", window.app)
         case .app(let app): ("app", app.key)
+        case .action(let action): ("action", action.rawValue)
         case .path: nil
         }
     }
@@ -57,6 +60,18 @@ public struct Entry: Equatable, Identifiable {
         label = app.name
         extra = app.alias
         hint = "app"
+    }
+
+    init(_ action: SystemAction) {
+        target = .action(action)
+        label = action.label
+        extra = action.extra
+        hint = "system"
+    }
+
+    /// It takes a second Enter.
+    var confirms: Bool {
+        if case .action(let action) = target { action.confirms } else { false }
     }
 
     /// Opens what was typed, if that is an absolute path.

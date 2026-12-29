@@ -74,6 +74,8 @@ public final class PaletteModel {
     /// What is taking its time to open.
     private var opening: String?
     private var status: String?
+    /// The entry that Enter again carries out.
+    public private(set) var confirming: String?
     public private(set) var isOpen = false
     public private(set) var connected = false
 
@@ -85,6 +87,7 @@ public final class PaletteModel {
 
     @ObservationIgnored private weak var backend: (any PaletteBackend)?
     @ObservationIgnored private let installed: any AppSource
+    @ObservationIgnored private let actions: any ActionRunner
     @ObservationIgnored private var projects: [Project] = []
     /// As they were when the palette last opened, until read again.
     @ObservationIgnored private var windows: [Window] = []
@@ -102,9 +105,10 @@ public final class PaletteModel {
     /// The window that was in front when it opened.
     @ObservationIgnored private var front: String?
 
-    public init(backend: any PaletteBackend, apps: any AppSource) {
+    public init(backend: any PaletteBackend, apps: any AppSource, actions: any ActionRunner) {
         self.backend = backend
         installed = apps
+        self.actions = actions
         reading = [Task { await readApps() }]
     }
 
@@ -114,6 +118,8 @@ public final class PaletteModel {
     }
 
     public func update(connected: Bool) {
+        // Also told of each try that fails.
+        guard connected != self.connected else { return }
         self.connected = connected
         failure = nil
         guard isOpen else { return }
@@ -127,6 +133,7 @@ public final class PaletteModel {
         choosing = false
         failure = nil
         opening = nil
+        confirming = nil
         picked = false
     }
 
@@ -176,22 +183,32 @@ public final class PaletteModel {
         let next = at + (move == .down ? 1 : -1)
         selected = rows[(next + rows.count) % rows.count].id
         picked = true
+        confirming = nil
     }
 
     /// Opens the selected entry. The palette closes once it is open, and stays
     /// to say why if it could not be.
     public func choose(_ id: String? = nil) async {
         let search = search
+        // As it was at the key press: two in a row, before the first one's
+        // answer is on screen, confirm nothing.
+        let confirmed = confirming
         if id == nil { await ranked() }
         guard isOpen, search == self.search, !choosing,
             let row = rows.first(where: { $0.id == id ?? selected })
         else { return }
         selected = row.id
         picked = true
+        failure = nil
+        guard !row.entry.confirms || confirmed == row.id else {
+            confirming = row.id
+            return
+        }
+        confirming = nil
         choosing = true
         let slow = Task {
             try await Task.sleep(for: .milliseconds(300))
-            if search == self.search { opening = "Opening \(row.entry.label)…" }
+            if search == self.search { opening = Self.progress(row.entry) }
         }
         defer {
             slow.cancel()
@@ -212,14 +229,21 @@ public final class PaletteModel {
         }
     }
 
+    private static func progress(_ entry: Entry) -> String {
+        // Most likely for its question whether Strata may.
+        if case .action = entry.target { return "Waiting for macOS…" }
+        return "Opening \(entry.label)…"
+    }
+
     private func open(_ target: Entry.Target) async throws {
         if case .app(let app) = target { return try await installed.open(app) }
+        if case .action(let action) = target { return try await actions.run(action) }
         guard let backend else { throw CallError.disconnected }
         switch target {
         case .project(let project): try await backend.open(project: project.id)
         case .window(let window): try await backend.focus(window: window.address)
         case .path(let path): try await backend.open(path: path)
-        case .app: break
+        case .app, .action: break
         }
     }
 
@@ -229,6 +253,7 @@ public final class PaletteModel {
         return projects.map { Entry($0) }
             + windows.map { Entry($0, of: $0.project.flatMap { byID[$0] }) }
             + apps.map { Entry($0) }
+            + SystemAction.allCases.map { Entry($0) }
     }
 
     private func refresh() {
@@ -267,18 +292,22 @@ public final class PaletteModel {
                 .filter { entries.indices.contains($0.index) }
                 .map { Row(entry: entries[$0.index], positions: Set($0.positions)) }
             if query.isEmpty {
-                // The project and window in front last, so that Enter alone
-                // goes somewhere else.
-                found = found.filter { !isInFront($0.entry) } + found.filter { isInFront($0.entry) }
+                // The project and window in front late, so that Enter alone
+                // goes somewhere else. The system's actions last, however
+                // often used: Enter alone must not lock the Mac.
+                let place = { [self] (row: Row) in
+                    if case .action = row.entry.target { 2 } else { isInFront(row.entry) ? 1 : 0 }
+                }
+                found = (0...2).flatMap { at in found.filter { place($0) == at } }
             }
             if let path = Entry(path: query) { found.insert(Row(entry: path), at: 0) }
         } catch {
-            // Apps start without the daemon.
+            // Apps and the system's actions do without the daemon.
             problem = text(of: error)
-            found = apps.filter {
-                query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
-                    || $0.alias.localizedCaseInsensitiveContains(query)
-            }.map { Row(entry: Entry($0)) }
+            found = (apps.map { Entry($0) } + SystemAction.allCases.map { Entry($0) }).filter {
+                query.isEmpty || $0.label.localizedCaseInsensitiveContains(query)
+                    || $0.extra.localizedCaseInsensitiveContains(query)
+            }.map { Row(entry: $0) }
         }
         guard !Task.isCancelled else { return }
         rows = found
@@ -287,13 +316,14 @@ public final class PaletteModel {
             selected = rows.first?.id
             picked = false
         }
+        if confirming != selected { confirming = nil }
     }
 
     private func isInFront(_ entry: Entry) -> Bool {
         switch entry.target {
         case .project(let project): project.active
         case .window(let window): window.address == front
-        case .app, .path: false
+        case .app, .action, .path: false
         }
     }
 

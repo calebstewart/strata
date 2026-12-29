@@ -11,11 +11,14 @@ final class FakeBackend: PaletteBackend {
     /// How long the answer to a query takes.
     var delays: [String: Duration] = [:]
     var openDelay: Duration?
+    /// The kind to rank first.
+    var first: String?
 
     func rank(_ query: String, _ items: [RankItem]) async throws -> [Ranked] {
         if let delay = delays[query] { try await Task.sleep(for: delay) }
         return items.indices
             .filter { query.isEmpty || items[$0].label.contains(query) }
+            .sorted { items[$0].kind == first && items[$1].kind != first }
             .map { Ranked(index: $0) }
     }
     func record(kind: String, key: String) async throws { recorded.append("\(kind) \(key)") }
@@ -47,13 +50,24 @@ final class FakeApps: AppSource {
     }
 }
 
+/// Only notes what it was to do.
+final class FakeActions: ActionRunner {
+    var ran: [SystemAction] = []
+    var failure: CallError?
+    func run(_ action: SystemAction) async throws {
+        if let failure { throw failure }
+        ran.append(action)
+    }
+}
+
 @Suite struct PaletteModelTests {
     let backend = FakeBackend()
     let apps = FakeApps()
+    let actions = FakeActions()
     let model: PaletteModel
 
     init() {
-        model = PaletteModel(backend: backend, apps: apps)
+        model = PaletteModel(backend: backend, apps: apps, actions: actions)
         model.update(connected: true)
         model.update(projects: [
             Project(id: 1, name: "alpha", path: "/a", active: true),
@@ -65,7 +79,11 @@ final class FakeApps: AppSource {
     private func settle() async { await model.settled() }
     /// Lets what was started get under way.
     private func pause() async { try? await Task.sleep(for: .milliseconds(20)) }
-    private var names: [String] { model.rows.map(\.entry.label) }
+    /// The rows but the system's actions, which are always there.
+    private var others: [Entry] {
+        model.rows.map(\.entry).filter { if case .action = $0.target { false } else { true } }
+    }
+    private var names: [String] { others.map(\.label) }
 
     @Test func opensOnTheProjectToGoToNext() async {
         model.open()
@@ -112,7 +130,7 @@ final class FakeApps: AppSource {
         model.open()
         await settle()
         model.move(.up)
-        #expect(model.selected == "project 1")
+        #expect(model.selected == "action logout")
         model.move(.down)
         #expect(model.selected == "project 2")
     }
@@ -188,7 +206,7 @@ final class FakeApps: AppSource {
         model.open()
         await settle()
         #expect(model.message == "strata is not running")
-        #expect(model.rows.isEmpty)
+        #expect(others.isEmpty)
         model.update(connected: true)
         await settle()
         #expect(model.message == nil)
@@ -207,7 +225,7 @@ final class FakeApps: AppSource {
         model.open()
         await settle()
         #expect(names == ["beta", "gamma", "vim", "com.apple.Notes", "Notes", "alpha"])
-        #expect(model.rows.map(\.entry.hint) == ["open", "closed", "beta", "workspace 3", "app", "here"])
+        #expect(others.map(\.hint) == ["open", "closed", "beta", "workspace 3", "app", "here"])
         await model.choose("window 7")
         #expect(backend.focused == ["7"])
         model.open()
@@ -315,6 +333,121 @@ final class FakeApps: AppSource {
         await model.choose()
         #expect(apps.opened == ["Notes"])
         #expect(!model.isOpen)
+    }
+
+    @Test func enterAloneIsNeverAnAction() async {
+        // As if they were what is used most.
+        backend.first = "action"
+        model.update(projects: [Project(id: 1, name: "alpha", path: "/a", active: true)])
+        model.open()
+        await settle()
+        #expect(model.selected == "project 1")
+    }
+
+    @Test func locksAndSleepsAtOnce() async {
+        for (query, action) in [("Lock", SystemAction.lock), ("Sleep", .sleep)] {
+            model.open()
+            model.query = query
+            await model.choose()
+            #expect(actions.ran.last == action)
+            #expect(!model.isOpen)
+        }
+        #expect(backend.recorded == ["action lock", "action suspend"])
+    }
+
+    @Test func whatEndsEveryAppTakesASecondEnter() async {
+        for (query, action) in [
+            ("Restart", SystemAction.restart), ("Shut", .shutDown), ("Log", .logOut),
+        ] {
+            model.open()
+            model.query = query
+            await model.choose()
+            #expect(actions.ran.last != action)
+            #expect(model.confirming == "action \(action.rawValue)")
+            await model.choose()
+            #expect(actions.ran.last == action)
+            #expect(!model.isOpen)
+        }
+    }
+
+    @Test func anythingElseTakesTheConfirmationBack() async {
+        let restart = "action reboot"
+        model.open()
+        await settle()
+        for other in [
+            { model.move(.down) },
+            { model.query += "t" },
+            {
+                model.close()
+                model.open()
+            },
+        ] {
+            await model.choose(restart)
+            #expect(model.confirming == restart)
+            other()
+            await settle()
+            #expect(model.confirming == nil)
+            model.query = ""
+            await settle()
+        }
+        await model.choose(restart)
+        await model.choose("action poweroff")
+        #expect(model.confirming == "action poweroff")
+        #expect(actions.ran.isEmpty)
+    }
+
+    @Test func aStateChangeKeepsTheConfirmation() async {
+        model.open()
+        await settle()
+        await model.choose("action reboot")
+        model.update(projects: [])
+        await settle()
+        #expect(model.confirming == "action reboot")
+    }
+
+    @Test func enterTwiceBeforeTheMatchesShowConfirmsNothing() async {
+        backend.delays = ["Restart": .milliseconds(40)]
+        model.open()
+        model.query = "Restart"
+        async let first: Void = model.choose()
+        async let second: Void = model.choose()
+        _ = await (first, second)
+        #expect(actions.ran.isEmpty)
+        #expect(model.confirming == "action reboot")
+    }
+
+    @Test func saysWhenMacOSRefuses() async {
+        actions.failure = CallError(message: "not allowed")
+        model.open()
+        model.query = "Restart"
+        await model.choose()
+        await model.choose()
+        #expect(model.isOpen)
+        #expect(model.message == "not allowed")
+        #expect(model.confirming == nil)
+        #expect(backend.recorded.isEmpty)
+    }
+
+    @Test func tryingToReachTheDaemonAgainKeepsAFailureOnScreen() async {
+        actions.failure = CallError(message: "not allowed")
+        model.update(connected: false)
+        model.open()
+        await settle()
+        await model.choose("action lock")
+        model.update(connected: false)
+        await settle()
+        #expect(model.message == "not allowed")
+    }
+
+    @Test func actionsWorkWithoutTheDaemon() async {
+        model.update(connected: false)
+        model.open()
+        model.query = "power off"
+        await settle()
+        #expect(model.rows.map(\.entry.label) == ["Shut down"])
+        await model.choose()
+        await model.choose()
+        #expect(actions.ran == [.shutDown])
     }
 
     @Test func opensEmptyEachTime() async {

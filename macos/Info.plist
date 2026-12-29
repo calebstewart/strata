@@ -20,6 +20,9 @@
 	     Agent windows will want one: AeroSpace tiles only such apps' windows. -->
 	<key>LSUIElement</key>
 	<true/>
+	<!-- For restart, shut down and log out. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Strata restarts, shuts down and logs out through loginwindow when you choose that in its palette.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
