@@ -124,6 +124,17 @@ An app's palette commands are listed as "Backup · Palette commands": `Tab` deni
 
 A change only reaches the app's next request: an app already using the camera keeps it until it asks again. The list updates as apps' answers change while it is open.
 
+The same from a shell:
+
+```sh
+strata permissions list [<app>]                   # every answer, or one app's
+strata permissions remove <app> [<permission>]    # forget one, or all of the app's: it is asked again
+strata permissions deny <app> <permission>
+strata permissions ask <app> <permission>         # ask every time
+```
+
+`<app>` is the app id and `<permission>` the name, both as `list` prints them: `strata permissions remove org.mozilla.firefox camera`. For unidentified apps, give `""`. A share without asking is named by the start of its token (`screen-share/3f2a91c0`); `screen-share` alone is all of the app's, and `tile` all of its overlay tiles. An answer set in Nix can't be changed here: `remove <app>` keeps it and says so.
+
 ### Apps in the background
 
 A sandboxed (Flatpak) app that keeps running after its last window closes is asked about once, on a card: **Always allow**, **This time** or **Stop it**. "Stop it" quits the app and stops it from running in the background again. `Enter` presses the selected button (starting on "This time"), `Tab` moves between them, and `Esc` lets it run this time. An app that asks the portal to run in the background itself is allowed without a card, unless you denied it or set it to ask every time in ["Permissions…"](#permissions): on ask, you get the usual "may this app…?" card.
@@ -771,6 +782,7 @@ The package installs completions for bash, zsh and fish, so `strata <Tab>` compl
 | `strata record [toggle \| start \| stop]` | [Screen recordings](#screen-recordings) |
 | `strata share-picker` | Run by the screen-share portal, not by hand: [Sharing the screen](#sharing-the-screen) |
 | `strata shortcuts list \| remove <app> [<id>]` | [App shortcuts](#app-shortcuts): list them, or take one (or all of an app's) back |
+| `strata permissions list [<app>] \| remove <app> [<permission>] \| deny <app> <permission> \| ask <app> <permission>` | [Permissions](#permissions): what apps were allowed or refused, and taking it back |
 | `strata sound [level 60 \| +5 \| -5]`, `strata sound mute [on \| off \| toggle]` | strata's own [sound level](#sounds) and mute |
 | `strata sound volume-changed` | Play the [volume keys' sound](#sounds), if it is on: for your own volume binds, after they change the volume |
 | `strata location [on \| off]` | [Location](configuration.md#location) for every app, and whether one reads it |
