@@ -20,6 +20,7 @@ mod badge;
 mod command;
 mod dialog;
 mod hook;
+mod permissions;
 mod share_picker;
 mod share_target;
 mod tile;
@@ -109,6 +110,11 @@ enum Command {
     /// portal), which work in every project.
     #[command(subcommand)]
     Shortcuts(ShortcutsCommand),
+    /// Apps' permissions: what each was allowed or refused (the camera,
+    /// notifications, overlay tiles…), as the palette's "Permissions…"
+    /// lists them.
+    #[command(subcommand)]
+    Permissions(permissions::PermissionsCommand),
     /// The system tray: the items apps put there (Discord, Steam,
     /// nm-applet…).
     #[command(subcommand)]
@@ -1988,6 +1994,7 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             print_or(json_out, &part, || describe_weather(&part, now_ms()));
         }
+        Command::Permissions(command) => permissions::run(&mut client, command, json_out)?,
         Command::Shortcuts(ShortcutsCommand::List) => {
             let reply = call(&mut client, "shortcuts.list", Value::Null)?;
             print_or(json_out, &reply, || describe_shortcuts(&reply));

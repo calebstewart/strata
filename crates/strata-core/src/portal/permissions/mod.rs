@@ -99,13 +99,57 @@ pub struct Table {
     /// The frontend asks the app's question again on `ask`. Elsewhere it
     /// treats `ask` as allowed (notifications) or as unset.
     pub ask: bool,
+    /// What `strata permissions` calls its entries ([`Table::short`]).
+    pub names: Names,
 }
 
-const fn table(name: &'static str, tristate: bool, ask: bool) -> Table {
+/// How a table's entries are named on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Names {
+    /// The table's one id, and its name.
+    One(&'static str, &'static str),
+    /// The id is the app's own: one entry per app.
+    App(&'static str),
+    /// `<app-id>/<rest>` ids: the name, `/` and the rest.
+    AppPart(&'static str),
+    /// The name alone for the id of that name, else the name, `/` and the id.
+    Each(&'static str),
+    /// Restore tokens: the name, `/` and the token's first [`TOKEN_SHOWN`]
+    /// characters.
+    Token(&'static str),
+}
+
+/// How much of a restore token its name holds: enough to tell an app's
+/// apart.
+const TOKEN_SHOWN: usize = 8;
+
+const fn table(name: &'static str, tristate: bool, ask: bool, names: Names) -> Table {
     Table {
         name,
         tristate,
         ask,
+        names,
+    }
+}
+
+impl Table {
+    /// The short name of `app`'s entry under `id`: `camera`, `tile/mug`,
+    /// `screen-share/3f2a91c0`. `None` for an id strata has no name for.
+    fn short(&self, id: &str, app: &str) -> Option<String> {
+        match self.names {
+            Names::One(only, name) => (id == only).then(|| name.to_owned()),
+            Names::App(name) => (id == app).then(|| name.to_owned()),
+            Names::AppPart(name) => id
+                .strip_prefix(app)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .map(|rest| format!("{name}/{rest}")),
+            Names::Each(name) if id == name => Some(name.to_owned()),
+            Names::Each(name) => Some(format!("{name}/{id}")),
+            Names::Token(name) => {
+                let start: String = id.chars().take(TOKEN_SHOWN).collect();
+                Some(format!("{name}/{start}"))
+            }
+        }
     }
 }
 
@@ -117,24 +161,64 @@ const RESAVED: [&str; 1] = ["screencast"];
 /// and a time, `inhibit` the kinds allowed (written by GNOME Settings):
 /// they can be revoked but not set, as can the restore tokens.
 pub const TABLES: [Table; 18] = [
-    table("devices", true, true),
-    table("screenshot", true, true),
-    table("background", true, true),
-    table("wallpaper", true, true),
-    table("notifications", true, false),
-    table("usb", true, false),
-    table("gamemode", true, false),
-    table("realtime", true, false),
-    table("location", false, false),
-    table("inhibit", false, false),
-    table("screencast", false, false),
-    table("remote-desktop", false, false),
-    table("input-capture", false, false),
-    table(crate::tiles::TABLE, true, false),
-    table(crate::commands::TABLE, true, false),
-    table(crate::badges::TABLE, true, false),
-    table(crate::project::bus::TABLE, true, false),
-    table(crate::sendto::TABLE, true, false),
+    table("devices", true, true, Names::One("camera", "camera")),
+    table(
+        "screenshot",
+        true,
+        true,
+        Names::One("screenshot", "screenshot"),
+    ),
+    table(
+        "background",
+        true,
+        true,
+        Names::One("background", "background"),
+    ),
+    table(
+        "wallpaper",
+        true,
+        true,
+        Names::One("wallpaper", "wallpaper"),
+    ),
+    table(
+        "notifications",
+        true,
+        false,
+        Names::One("notification", "notifications"),
+    ),
+    table("usb", true, false, Names::Each("usb")),
+    table("gamemode", true, false, Names::One("gamemode", "gamemode")),
+    table("realtime", true, false, Names::One("realtime", "realtime")),
+    table("location", false, false, Names::One("location", "location")),
+    table("inhibit", false, false, Names::One("inhibit", "inhibit")),
+    table("screencast", false, false, Names::Token("screen-share")),
+    table(
+        "remote-desktop",
+        false,
+        false,
+        Names::Token("remote-desktop"),
+    ),
+    table("input-capture", false, false, Names::Token("input-capture")),
+    table(crate::tiles::TABLE, true, false, Names::AppPart("tile")),
+    table(crate::commands::TABLE, true, false, Names::App("commands")),
+    table(
+        crate::badges::TABLE,
+        true,
+        false,
+        Names::One(crate::badges::URGENT_ID, "attention"),
+    ),
+    table(
+        crate::project::bus::TABLE,
+        true,
+        false,
+        Names::One(crate::project::bus::GRANT_ID, "projects"),
+    ),
+    table(
+        crate::sendto::TABLE,
+        true,
+        false,
+        Names::One(crate::sendto::GRANT_ID, "share-targets"),
+    ),
 ];
 
 /// The tables `programs.strata.permissions` sets. Not `location`, `inhibit`,
@@ -262,7 +346,11 @@ fn unwrapped<'a, 'v>(mut v: &'a Variant<'v>) -> &'a Variant<'v> {
 impl Grant {
     pub fn json(&self, sandbox: Sandbox) -> Value {
         let t = known(self.table);
+        let name = t
+            .and_then(|t| t.short(&self.id, &self.app))
+            .unwrap_or_else(|| format!("{}/{}", self.table, self.id));
         let mut v = json!({
+            "name": name,
             "table": self.table,
             "id": self.id,
             "app": self.app,

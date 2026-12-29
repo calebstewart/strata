@@ -88,7 +88,7 @@ Each of these is deliberate.
 
 Answers are kept by app id, and nothing here rewrites, moves or deletes one.
 
-- **An app that changes its id is asked again.** The old answer stays listed under the old id until you forget it, and is not carried over, so nothing is allowed that you weren't asked about.
+- **An app that changes its id is asked again.** The old answer stays listed under the old id until you forget it (in the palette, or with [`strata permissions remove`](usage.md#permissions)), and is not carried over, so nothing is allowed that you weren't asked about.
 - **Renaming a service's unit keeps its strata answers**, as they are kept under the id the app states.
 - **A Snap's old answers to strata's services** stay listed and are not used.
 

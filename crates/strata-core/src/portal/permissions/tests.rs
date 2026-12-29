@@ -248,18 +248,18 @@ async fn lists_the_known_tables_unidentified_apps_last() {
     assert_eq!(
         list,
         json!({ "grants": [
-            { "table": "remote-desktop", "id": "rd-token", "app": "com.example.Remote",
+            { "name": "remote-desktop/rd-token", "table": "remote-desktop", "id": "rd-token", "app": "com.example.Remote",
               "values": ["yes"], "settable": false, "ask": false, "sandbox": "unknown" },
-            { "table": "location", "id": "location", "app": "org.gnome.Maps",
+            { "name": "location", "table": "location", "id": "location", "app": "org.gnome.Maps",
               "values": ["EXACT", "1700000000"], "settable": false, "ask": false, "sandbox": "yes" },
-            { "table": "devices", "id": "camera", "app": "org.mozilla.firefox",
+            { "name": "camera", "table": "devices", "id": "camera", "app": "org.mozilla.firefox",
               "values": ["yes"], "settable": true, "ask": true, "sandbox": "yes" },
-            { "table": "screencast", "id": "token", "app": "org.mozilla.firefox",
+            { "name": "screen-share/token", "table": "screencast", "id": "token", "app": "org.mozilla.firefox",
               "values": ["yes"], "settable": false, "ask": false, "sandbox": "yes",
               "detail": { "kind": "window", "name": "firefox" } },
-            { "table": "notifications", "id": "notification", "app": "org.signal.Signal",
+            { "name": "notifications", "table": "notifications", "id": "notification", "app": "org.signal.Signal",
               "values": ["yes"], "settable": true, "ask": false, "sandbox": "no" },
-            { "table": "devices", "id": "camera", "app": "",
+            { "name": "camera", "table": "devices", "id": "camera", "app": "",
               "values": ["ask"], "settable": true, "ask": true, "sandbox": "no" },
         ]})
     );
@@ -310,17 +310,17 @@ async fn external_tiles_are_listed_with_their_labels_and_nix_ones_fixed() {
     assert_eq!(
         tiles,
         [
-            &json!({ "table": "strata-tiles", "id": "org.example.Fan/off",
+            &json!({ "name": "tile/off", "table": "strata-tiles", "id": "org.example.Fan/off",
                      "app": "org.example.Fan", "values": ["no"], "settable": false,
                      "ask": false, "sandbox": "yes", "nix": true }),
-            &json!({ "table": "strata-tiles", "id": "org.example.Fan/speed",
+            &json!({ "name": "tile/speed", "table": "strata-tiles", "id": "org.example.Fan/speed",
                      "app": "org.example.Fan", "values": ["yes"], "settable": false,
                      "ask": false, "sandbox": "yes", "nix": true }),
-            &json!({ "table": "strata-tiles", "id": "org.gnome.World.PikaBackup/run",
+            &json!({ "name": "tile/run", "table": "strata-tiles", "id": "org.gnome.World.PikaBackup/run",
                      "app": "org.gnome.World.PikaBackup", "values": ["yes"],
                      "settable": true, "ask": false, "sandbox": "yes", "label": "Backup" }),
             // Named in Nix: in place of what the store says, label kept.
-            &json!({ "table": "strata-tiles", "id": "org.syncthing.Syncthing/sync",
+            &json!({ "name": "tile/sync", "table": "strata-tiles", "id": "org.syncthing.Syncthing/sync",
                      "app": "org.syncthing.Syncthing", "values": ["yes"],
                      "settable": false, "ask": false, "sandbox": "yes", "label": "Backup", "nix": true }),
         ]
@@ -361,9 +361,57 @@ fn strata_commands_is_listed_and_settable() {
         Some(Table {
             name: "strata-commands",
             tristate: true,
-            ask: false
+            ask: false,
+            names: Names::App("commands"),
         })
     );
+}
+
+#[test]
+fn short_names() {
+    let short = |table, id| known(table).unwrap().short(id, "org.example.App");
+    for (table, id, name) in [
+        ("devices", "camera", Some("camera")),
+        // The palette has no name for it either.
+        ("devices", "speakers", None),
+        ("notifications", "notification", Some("notifications")),
+        ("usb", "usb", Some("usb")),
+        ("usb", "1d6b:0002", Some("usb/1d6b:0002")),
+        (
+            "screencast",
+            "3f2a91c0-5b1e-4c55-9d55-1f2e3d4c5b6a",
+            Some("screen-share/3f2a91c0"),
+        ),
+        ("input-capture", "é", Some("input-capture/é")),
+        ("strata-tiles", "org.example.App/mug", Some("tile/mug")),
+        ("strata-tiles", "org.example.Application/mug", None),
+        ("strata-commands", "org.example.App", Some("commands")),
+        ("strata-commands", "org.example.Other", None),
+        ("strata-attention", "urgent", Some("attention")),
+        ("strata-projects", "projects", Some("projects")),
+        ("strata-share", "share", Some("share-targets")),
+    ] {
+        assert_eq!(short(table, id).as_deref(), name, "{table}/{id}");
+    }
+}
+
+/// `strata permissions` takes the part of a name before its `/` as every
+/// entry of that kind, so no two tables may share one.
+#[test]
+fn no_two_tables_share_a_name() {
+    let mut names: Vec<&str> = TABLES
+        .iter()
+        .map(|t| match t.names {
+            Names::One(_, n)
+            | Names::App(n)
+            | Names::AppPart(n)
+            | Names::Each(n)
+            | Names::Token(n) => n,
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), TABLES.len());
 }
 
 #[tokio::test]
@@ -387,7 +435,7 @@ async fn external_commands_are_listed_with_the_apps_name() {
     assert_eq!(
         ours,
         [
-            &json!({ "table": "strata-commands", "id": "org.example.Backup",
+            &json!({ "name": "commands", "table": "strata-commands", "id": "org.example.Backup",
                   "app": "org.example.Backup", "values": ["yes"],
                   "settable": true, "ask": false, "sandbox": "yes", "label": "Backup" })
         ]
@@ -957,7 +1005,7 @@ async fn nix_grants_are_listed_fixed_and_refused() {
     assert_eq!(
         firefox,
         [
-            &json!({ "table": "devices", "id": "camera", "app": "org.mozilla.firefox",
+            &json!({ "name": "camera", "table": "devices", "id": "camera", "app": "org.mozilla.firefox",
                   "values": ["no"], "settable": false, "ask": true, "sandbox": "yes", "nix": true })
         ]
     );
@@ -1129,8 +1177,10 @@ async fn nix_command_grants_are_held_in_memory() {
         .collect();
     assert_eq!(
         ours,
-        [&json!({ "table": "strata-commands", "id": app, "app": app,
-                  "values": ["no"], "settable": false, "ask": false, "sandbox": "yes", "nix": true })]
+        [
+            &json!({ "name": "commands", "table": "strata-commands", "id": app, "app": app,
+                  "values": ["no"], "settable": false, "ask": false, "sandbox": "yes", "nix": true })
+        ]
     );
     let p = &f.permissions;
     assert_eq!(
