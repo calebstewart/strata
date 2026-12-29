@@ -49,9 +49,30 @@ The app calls strata, and strata answers with signals sent to the app's connecti
 `Register` names the app id, and strata checks it against the calling connection:
 
 - **A Flatpak** must name its own Flatpak id (from `/proc/<pid>/root/.flatpak-info`).
-- **Anything else** must own the well-known bus name equal to the app id when it registers (`org.example.Backup`), or run in a systemd unit named for it, as desktop launchers do (`app-<launcher>-<id>-<n>.scope`, `app-<id>@.service`).
+- **Anything else** must own the well-known bus name equal to the app id when it registers (`org.example.Backup`), or run in a systemd unit named for it, as desktop launchers do (`app-<id>-<n>.scope`, `app-<id>.service`). strata reads the unit as xdg-desktop-portal does.
+- **A Snap** is refused with `UnknownApp`: strata cannot check which one is calling.
 
-A tile's identity is `<app-id>/<tile-id>`. That is the key for its approval and its name in Nix. Every process outside a sandbox runs as you, so these checks keep honest apps from colliding with each other, not a hostile one from posing as another. Only Flatpaks are kept apart for real, as with the portals.
+A tile's identity is `<app-id>/<tile-id>`. That is the key for its approval and its name in Nix. Every process outside a sandbox runs as you, so these checks keep honest apps from colliding with each other, not a hostile one from posing as another. Only Flatpaks are kept apart for real, as with the portals. [App permissions](permissions.md) has the whole model.
+
+### A service's unit
+
+An app that runs as a systemd user service should be named for its app id, as [systemd's convention](https://systemd.io/DESKTOP_ENVIRONMENTS/#xdg-standardization-for-applications) has it: `app-<app-id>.service`, not `backup-tray.service`. The bus name is enough for strata, but the portals go by the unit, and need a desktop entry too. Hide it from menus with `NoDisplay=true`. With home-manager:
+
+```nix
+systemd.user.services."app-org.example.Backup" = { /* … */ };
+xdg.desktopEntries."org.example.Backup" = {
+  name = "Backup";
+  exec = "${backup}/bin/backup-tray";
+  noDisplay = true;
+};
+```
+
+- The unit's real name must follow the convention; an alias that does is not enough. The old name can stay as an alias.
+- `-` separates the parts, so one inside the id is written `\x2d`.
+- systemd allows a launcher's name before the id (`app-<launcher>-<app-id>.service`), but says new code should not set one.
+- Renaming the unit loses no answer: strata keeps them by app id.
+
+A script needs none of this: `strata tile` owns the bus name for it.
 
 ## Approval
 

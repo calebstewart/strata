@@ -744,6 +744,7 @@ programs.strata.permissions = {
 | `commands` | `<app-id>` | `strata-commands` | the key |
 | `attention` | `<app-id>` | `strata-attention` | `urgent` |
 | `projects` | `<app-id>` | `strata-projects` | `projects` |
+| `share` | `<app-id>` | `strata-share` | `share` |
 | `camera` | `<app-id>` | `devices` | `camera` |
 | `microphone` | `<app-id>` | `devices` | `microphone` |
 | `speakers` | `<app-id>` | `devices` | `speakers` |
@@ -759,7 +760,9 @@ programs.strata.permissions = {
 - **`tiles`, `commands`, `attention`, `projects` and `share` are held in memory and never written to the store.** `true` approves an [external tile](external-tiles.md) without placing it. `false` denies it, even when `overlay.tiles` or `overlay.sliders` names it. For `commands`, `true` shows an app's [palette commands](external-commands.md) without the card, and `false` denies them. For `attention`, `true` lets an app's urgent [badge](external-badges.md) pulse without the card, and `false` denies it (its count still shows). For `projects`, `true` gives an app the [Projects1](external-projects.md) grant without the card, and `false` denies it. The grant covers everything the card lists, including what later versions add under it (bringing a project to the front on your click, placing the app's own windows, adding chooser folders, and opening a terminal for an app outside a sandbox). For `share`, `true` lists an app's [share targets](external-share.md) in a capture's Send to… without the card, and `false` denies them.
 - **An app that asks for several at once** ([External permissions](external-permissions.md)) sees a `projects`, `attention`, `commands`, `share`, `camera`, `screenshot` or `tiles` answer from Nix (a placed tile's too) on the card as "Set in Nix" (`true`) or not at all (`false`). The card never stores either. For `camera` and `screenshot` that is where the portal can [identify the app](external-permissions.md#the-portals-permissions).
 - **The palette's Permissions mode lists them as "set in Nix".** Tab and Shift+Delete do nothing for them.
-- **A key is an app id** (A-Z, a-z, 0-9, `_`, `.` and `-`, at most 255 characters). The empty id, which the store uses for every unsandboxed app the portal cannot identify, is refused: Nix does not answer for all of those at once. A tile's key adds `/<tile-id>` (a-z, 0-9 and `-`, at most 32).
+- **A key is an app id** (A-Z, a-z, 0-9, `_`, `.` and `-`, at most 255 characters). The empty id, which the store uses for every app outside a sandbox that the portal cannot identify, is refused: Nix does not answer for all of those at once. A tile's key adds `/<tile-id>` (a-z, 0-9 and `-`, at most 32).
+- **For an app outside a sandbox, a portal's key works only if it is the id the portal finds** ([how](permissions.md#how-an-app-gets-its-id)), which may not be the one you expect: Spotify, built on Chromium, has none. And a `false` holds only while the app asks ([What a "no" is worth](permissions.md#what-a-no-is-worth)).
+- **Some answers do nothing.** No portal reads `microphone` or `speakers`, and strata offers apps no wallpaper portal, so `wallpaper` counts only if you route `org.freedesktop.impl.portal.Wallpaper` in `portals.routes`. Setting one of these warns when the configuration is evaluated. `background` is read for Flatpaks and Snaps only.
 - **Left out:** `location` and `inhibit` hold an accuracy and kinds, not yes or no. `usb` and the restore tokens (`screencast`, `remote-desktop`, `input-capture`) are not answers to set ahead.
 
 ## Electron and Chromium apps

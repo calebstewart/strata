@@ -30,7 +30,8 @@
 //! app comes from the owner's pid instead: the Flatpak it runs in (as the
 //! portal frontend names apps, so it matches the `background` part's
 //! `appId`), else the systemd scope strata launched it in
-//! (`app-strata-<id>-<n>.scope`, see [`scope_app_id`]). Else `appId` is ""
+//! (`app-strata-<id>-<n>.scope`), read as the portal frontend reads it
+//! ([`crate::extapp::portal_unit_id`]). Else `appId` is ""
 //! and the shell guesses from the item's `Id` and title.
 //!
 //! **Untrusted.** Every string comes from the app: titles, tooltips and menu
@@ -245,53 +246,6 @@ pub fn tooltip(title: &str, body: &str) -> String {
         (false, false) if title == body => title,
         (false, false) => text(&format!("{title} · {body}")),
     }
-}
-
-/// The app id in a systemd unit named by the desktop convention,
-/// `app[-<launcher>]-<id>-<random>.scope` or
-/// `app[-<launcher>]-<id>@<random>.service`, from a `/proc/<pid>/cgroup`
-/// (its last `0::` path's last component). The id has its dashes escaped
-/// (`\x2d`), so the parts split on `-`.
-pub fn scope_app_id(cgroup: &str) -> Option<String> {
-    let path = cgroup.lines().rev().find_map(|l| l.strip_prefix("0::"))?;
-    let unit = path.trim().rsplit('/').next()?;
-    let parts: Vec<&str> = if let Some(base) = unit.strip_suffix(".scope") {
-        // app[-launcher]-id-random
-        let parts: Vec<&str> = base.split('-').collect();
-        if parts.len() < 3 {
-            return None;
-        }
-        parts[..parts.len() - 1].to_vec()
-    } else {
-        // app[-launcher]-id[@random]
-        let base = unit.strip_suffix(".service")?;
-        let base = base.split_once('@').map_or(base, |(b, _)| b);
-        base.split('-').collect()
-    };
-    if parts.first() != Some(&"app") || parts.len() < 2 {
-        return None;
-    }
-    // The id is the last part; a launcher, when there is one, before it.
-    let id = unescape(parts.last()?)?;
-    (!id.is_empty() && id != "app").then_some(id)
-}
-
-/// systemd's `\xNN` escapes undone.
-pub(crate) fn unescape(s: &str) -> Option<String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'x') {
-            let hex = s.get(i + 2..i + 4)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 4;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 /// What strata-core asks of the bus about items: implemented over the

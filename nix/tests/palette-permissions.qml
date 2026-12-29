@@ -21,10 +21,10 @@ TestCase {
     readonly property var odd: grant("devices", "speakers", "com.example.Odd", ["yes"])
     readonly property var names: ({ "org.mozilla.firefox": "Firefox", "org.signal.Signal": "Signal", "org.gnome.Maps": "" })
 
-    // One row per app and permission, by app name; unsandboxed apps last.
+    // One row per app and permission, by app name; unidentified apps last.
     function test_rows() {
         const list = Permissions.entries([hostCamera, location, notifications, camera, odd], names, { "org.mozilla.firefox": "file:///ff.png" });
-        compare(list.map(e => e.label), ["com.example.Odd · devices/speakers", "Firefox · Camera", "org.gnome.Maps · Location", "Signal · Notifications", "Unsandboxed apps · Camera"]);
+        compare(list.map(e => e.label), ["com.example.Odd · devices/speakers", "Firefox · Camera", "org.gnome.Maps · Location", "Signal · Notifications", "Unidentified apps · Camera"]);
         compare(list.map(e => e.kind), ["allowed", "allowed", "allowed", "denied", "ask"]);
         compare(list[1].key, "permission:devices/camera/org.mozilla.firefox");
         compare(list[1].icon, "file:///ff.png");
@@ -33,9 +33,9 @@ TestCase {
         // A location's accuracy is its detail.
         compare(list[2].hint, "exact");
         compare(list[1].hint, "");
-        // The empty id says, when selected, that it is every unsandboxed app.
+        // The empty id says, when selected, that it is shared.
         compare(list[4].glyph, "◇");
-        compare(list[4].selectedHint, "every app not in a sandbox");
+        compare(list[4].selectedHint, "shared by apps with no id");
         compare(list[1].selectedHint, "");
         compare(Permissions.entries(null, names, {}), []);
     }
@@ -62,7 +62,7 @@ TestCase {
     function test_footer() {
         compare(Permissions.footer(camera), "↑↓ choose  -  Tab deny  -  Shift+Del revoke  -  Esc back");
         compare(Permissions.footer(grant("devices", "camera", "a", ["no"])), "↑↓ choose  -  Tab ask every time  -  Shift+Del revoke  -  Esc back");
-        compare(Permissions.footer(hostCamera), "↑↓ choose  -  Tab deny  -  Shift+Del revoke for every unsandboxed app  -  Esc back");
+        compare(Permissions.footer(hostCamera), "↑↓ choose  -  Tab deny  -  Shift+Del revoke for every unidentified app  -  Esc back");
         compare(Permissions.footer(location), "↑↓ choose  -  Shift+Del revoke  -  Esc back");
         compare(Permissions.footer(null), "↑↓ choose  -  Esc back");
     }
@@ -71,7 +71,7 @@ TestCase {
     function test_notes() {
         compare(Permissions.note(camera, "no", names), "Denied. Firefox keeps what it already has open until it asks again.");
         compare(Permissions.note(camera, "remove", names), "Revoked. Firefox keeps what it already has open until it asks again.");
-        compare(Permissions.note(grant("devices", "camera", "", ["yes"]), "remove", names), "Revoked. An unsandboxed app keeps what it already has open until it asks again.");
+        compare(Permissions.note(grant("devices", "camera", "", ["yes"]), "remove", names), "Revoked. An unidentified app keeps what it already has open until it asks again.");
         compare(Permissions.note(hostCamera, "no", names), "");
         compare(Permissions.note(notifications, "remove", names), "");
     }
@@ -210,16 +210,65 @@ TestCase {
         compare(Permissions.next(window), null);
         compare(Permissions.footer(window), "↑↓ choose  -  Shift+Del revoke  -  Esc back");
         compare(Permissions.note(window, "remove", names), "Revoked. Firefox keeps what it already has open until it asks again.");
-        // An unsandboxed app's token is that one app's, not every one's.
+        // An unidentified app's token is that one app's, not every one's.
         const host = grant("screencast", "i9j0", "", ["yes"], { detail: { kind: "screen", name: "DP-1" } });
         const row = Permissions.entries([host], names, {})[0];
-        compare(row.label, "Unsandboxed app · Screen share, without asking");
+        compare(row.label, "Unidentified app · Screen share, without asking");
         compare(row.selectedHint, "");
         compare(row.glyph, "◇");
         compare(Permissions.footer(host), "↑↓ choose  -  Shift+Del revoke  -  Esc back");
-        compare(Permissions.note(host, "remove", names), "Revoked. An unsandboxed app keeps what it already has open until it asks again.");
+        compare(Permissions.note(host, "remove", names), "Revoked. An unidentified app keeps what it already has open until it asks again.");
         // A window with no class: no name beside it.
         compare(Permissions.detail(grant("screencast", "k1", "a", ["yes"], { detail: { kind: "window", name: "" } })), "");
+    }
+
+    // A denial binds a sandboxed app. A host app can go round it, so its row
+    // says so, but not on what is strata's own to withhold.
+    function test_denied_host_apps_are_not_enforced() {
+        const hint = g => Permissions.entries([g], { "discord": "Discord" }, {})[0].hint;
+        const of = (table, id, values, sandbox, extra) => grant(table, id, "discord", values, Object.assign({ sandbox: sandbox }, extra ?? {}));
+        compare(hint(of("devices", "camera", ["no"], "no")), "not enforced");
+        compare(hint(of("devices", "camera", ["no"], "unknown")), "not enforced");
+        compare(hint(of("devices", "camera", ["no"], "yes")), "");
+        compare(hint(of("devices", "camera", ["yes"], "no")), "");
+        compare(hint(of("devices", "camera", ["ask"], "no")), "");
+        compare(hint(of("strata-projects", "projects", ["no"], "no")), "not enforced");
+        for (const [table, id] of [["strata-tiles", "discord/a"], ["strata-commands", "discord"], ["strata-attention", "urgent"], ["strata-share", "share"]])
+            compare(hint(of(table, id, ["no"], "no")), "");
+        const nix = { settable: false, nix: true };
+        compare(hint(of("devices", "camera", ["no"], "no", nix)), "set in Nix · not enforced");
+        compare(hint(of("devices", "camera", ["yes"], "no", nix)), "set in Nix");
+        const all = grant("devices", "camera", "", ["no"], { sandbox: "no" });
+        compare(Permissions.entries([all], {}, {})[0].selectedHint, "not enforced · shared by apps with no id");
+    }
+
+    // Denying a host app says what the denial is worth.
+    function test_notes_for_host_apps() {
+        const n = (table, id, app, sandbox, change) => Permissions.note(grant(table, id, app, ["yes"], { sandbox: sandbox }), change, { "discord": "Discord" });
+        compare(n("devices", "camera", "discord", "no", "no"), "Denied when it asks. Discord isn’t sandboxed, so it could still use the camera directly.");
+        compare(n("strata-projects", "projects", "discord", "no", "no"), "Denied when it asks. Discord isn’t sandboxed, so it could still find your projects itself.");
+        compare(n("gamemode", "gamemode", "discord", "no", "no"), "Denied when it asks. Discord isn’t sandboxed, so it could still go around this.");
+        compare(n("devices", "camera", "", "no", "no"), "Denied when it asks. Unidentified apps aren’t sandboxed, so they could still use the camera directly.");
+        // Not known to be a host app: nothing is claimed of it.
+        compare(n("devices", "camera", "discord", "unknown", "no"), "Denied. Discord keeps what it already has open until it asks again.");
+        compare(n("devices", "camera", "discord", "yes", "no"), "Denied. Discord keeps what it already has open until it asks again.");
+        compare(n("devices", "camera", "discord", "no", "remove"), "Revoked. Discord keeps what it already has open until it asks again.");
+        compare(n("strata-share", "share", "discord", "no", "no"), "Denied. Discord leaves Send to….");
+    }
+
+    // The portal records a host app's use of the location as an answer.
+    function test_host_location_was_never_asked() {
+        const g = (values, sandbox) => grant("location", "location", "firefox", values, { sandbox: sandbox });
+        const row = v => Permissions.entries([v], { "firefox": "Firefox" }, {})[0];
+        const host = row(g(["EXACT", "1700000000"], "no"));
+        compare([host.kind, host.hint], ["used", "never asked"]);
+        const flatpak = row(g(["EXACT", "1700000000"], "yes"));
+        compare([flatpak.kind, flatpak.hint], ["allowed", "exact"]);
+        const gone = row(g(["EXACT", "1700000000"], "unknown"));
+        compare([gone.kind, gone.hint], ["allowed", "exact"]);
+        const none = row(g(["NONE", "0"], "no"));
+        compare([none.kind, none.hint], ["denied", "not enforced"]);
+        verify(Permissions.note(g(["EXACT", "1"], "no"), "remove", {}).startsWith("Forgotten. Apps outside a sandbox aren’t asked"));
     }
 
     function test_empty_text() {

@@ -86,10 +86,18 @@ let
     microphone = {
       what = "Microphone access (the `devices` table, `microphone`)";
       example."com.example.App" = true;
+      note = ''
+        No portal reads it: apps record through PipeWire or PulseAudio
+        without asking. strata writes it and warns that it does nothing.
+      '';
     };
     speakers = {
       what = "Speaker access (the `devices` table, `speakers`)";
       example."com.example.App" = true;
+      note = ''
+        No portal reads it: apps play sound without asking. strata writes it
+        and warns that it does nothing.
+      '';
     };
     screenshot = {
       what = "Taking screenshots (the `screenshot` table)";
@@ -98,10 +106,19 @@ let
     background = {
       what = "Running in the background (the `background` table)";
       example."com.example.App" = false;
+      note = ''
+        For Flatpaks and Snaps only: the portal lets a host app run in the
+        background without reading this.
+      '';
     };
     wallpaper = {
       what = "Setting the wallpaper (the `wallpaper` table)";
       example."com.example.App" = true;
+      note = ''
+        strata offers apps no wallpaper portal, so this does nothing, and
+        warns, unless {option}`portals.routes` sends
+        `org.freedesktop.impl.portal.Wallpaper` to a backend.
+      '';
     };
     notifications = {
       what = "Sending notifications (the `notifications` table)";
@@ -782,14 +799,17 @@ in
           0-9, `_`, `.` and `-`, at most 255 characters), or
           `<app-id>/<tile-id>` for a tile; the empty id is refused.
 
-          ${o.effect or ''
-            `true` allows and `false` denies. strata-core writes it to the
-            permission store when it starts, writes it back if it is changed
-            there, and deletes it when it is dropped here (unless it was
-            changed since). The palette's Permissions mode lists it as set in
-            Nix.
-          ''
-          }'';
+          ${
+            o.effect or ''
+              `true` allows and `false` denies. strata-core writes it to the
+              permission store when it starts, writes it back if it is changed
+              there, and deletes it when it is dropped here (unless it was
+              changed since). The palette's Permissions mode lists it as set in
+              Nix. The key is the id the portal finds for the app, and a host
+              app can go around a `false`: see "Permissions" in strata's docs
+              (docs/permissions.md).
+            ''
+          }${lib.optionalString (o ? note) "\n${o.note}"}'';
       }
     ) permissionKinds;
 

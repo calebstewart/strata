@@ -9,6 +9,8 @@
 //! `location` table (revoked from the palette's Permissions mode). An
 //! unsandboxed app goes to GeoClue directly, and GeoClue lets it through
 //! without asking anyone: it has no reliable way to tell host apps apart.
+//! One that uses the portal instead is not asked either, but the frontend
+//! records its use there as an answer (docs/permissions.md).
 //!
 //! **strata-core is GeoClue's agent** (`strata`, [`dbus`]), which GeoClue
 //! needs before it serves anyone when agents are whitelisted. The agent

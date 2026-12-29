@@ -948,7 +948,7 @@ async fn run(config: Config) -> Result<(), String> {
     }
     // What apps were allowed through the portals (#317), external tiles
     // (#367), and the grants set in Nix (#521).
-    let permissions = portal::permissions::Permissions::new();
+    let permissions = portal::permissions::Permissions::new(portal::permissions::sandbox::system());
     permissions.set_nix(nix_grants, nix_ledger_path());
     portal::permissions::rpc::register(&mut registry, permissions.clone());
     portal::background::rpc::register(&mut registry, background.clone());

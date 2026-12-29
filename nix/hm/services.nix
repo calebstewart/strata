@@ -78,7 +78,7 @@ let
 
   # Keys of programs.strata.permissions that are not ids strata-core takes:
   # an app id for each kind, `<app-id>/<tile-id>` for tiles. Not "", the
-  # store's "every unsandboxed app".
+  # store's "every host app the portal cannot identify".
   badPermissionKeys = lib.concatLists (
     lib.mapAttrsToList (
       kind: _:
@@ -92,6 +92,20 @@ let
       )
     ) permissionTables
   );
+
+  # Kinds set here that nothing reads (#582): kept, as a later portal may.
+  deadPermissionKinds = lib.filter (kind: cfg.permissions.${kind} != { }) [
+    "microphone"
+    "speakers"
+  ];
+  # portals.nix sends the Wallpaper portal to `none` unless routed; with
+  # portals.enable off the routing is not strata's.
+  wallpaperRouted =
+    !cfg.portals.enable
+    || !(lib.elem (cfg.portals.routes."org.freedesktop.impl.portal.Wallpaper" or [ "none" ]) [
+      [ ]
+      [ "none" ]
+    ]);
 
   # The shell config with this home's colours, scale and fonts baked into
   # Theme.qml.
@@ -416,10 +430,22 @@ in
     { _module.args.strataShellConfig = shellConfig; }
     (lib.mkIf cfg.enable {
       # The weather widget needs somewhere to forecast for (#406).
-      warnings = lib.optional (cfg.weather.enable && cfg.location == null) ''
-        programs.strata.weather.enable is on but programs.strata.location is
-        not set, so the weather widget stays hidden and nothing is fetched.
-      '';
+      warnings =
+        lib.optional (cfg.weather.enable && cfg.location == null) ''
+          programs.strata.weather.enable is on but programs.strata.location is
+          not set, so the weather widget stays hidden and nothing is fetched.
+        ''
+        # Answers nothing reads (#582, docs/permissions.md).
+        ++ lib.optional (deadPermissionKinds != [ ]) ''
+          programs.strata.permissions.${lib.concatStringsSep ", " deadPermissionKinds}: no portal reads
+          these answers, so they do nothing. Apps use the microphone and the
+          speakers without asking.
+        ''
+        ++ lib.optional (cfg.permissions.wallpaper != { } && !wallpaperRouted) ''
+          programs.strata.permissions.wallpaper does nothing: strata offers apps
+          no wallpaper portal. Route org.freedesktop.impl.portal.Wallpaper to a
+          backend in programs.strata.portals.routes, or remove it.
+        '';
       assertions = [
         {
           assertion = pkgs.stdenv.hostPlatform.isLinux;

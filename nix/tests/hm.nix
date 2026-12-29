@@ -526,6 +526,32 @@ let
         }
       ];
     }).config.home-files;
+  # Kinds nothing reads warn (#582), wallpaper only while it has no backend.
+  permissionWarnings =
+    module:
+    builtins.filter (pkgs.lib.hasInfix "programs.strata.permissions")
+      (hm.extendModules { modules = [ module ]; }).config.warnings;
+  deadPermissionsWarn =
+    let
+      wallpaper.programs.strata.permissions.wallpaper."com.example.App" = true;
+      microphone = permissionWarnings {
+        programs.strata.permissions.microphone."com.example.App" = false;
+      };
+    in
+    builtins.length microphone == 1
+    && pkgs.lib.hasInfix "programs.strata.permissions.microphone:" (builtins.head microphone)
+    && builtins.length (permissionWarnings wallpaper) == 1
+    &&
+      permissionWarnings {
+        imports = [ wallpaper ];
+        programs.strata.portals.routes."org.freedesktop.impl.portal.Wallpaper" = [ "gtk" ];
+      } == [ ]
+    &&
+      permissionWarnings {
+        imports = [ wallpaper ];
+        programs.strata.portals.enable = false;
+      } == [ ]
+    && permissionWarnings { programs.strata.permissions.camera."com.example.App" = false; } == [ ];
   permissionsRefused = map evaluatesWith [
     { programs.strata.permissions.camera."not an id" = true; }
     { programs.strata.permissions.camera."" = true; }
@@ -1457,6 +1483,12 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
     {"table":"wallpaper","id":"wallpaper","app":"com.example.App","values":["yes"]}
   ]' "$permCore" >/dev/null \
     || { echo "programs.strata.permissions is not in strata-core's config as set:"; cat "$permCore"; exit 1; }
+  ${
+    if deadPermissionsWarn then
+      ""
+    else
+      ''echo "programs.strata.permissions does not warn of the kinds nothing reads"; exit 1''
+  }
   ${
     if permissionsPoint then
       ""

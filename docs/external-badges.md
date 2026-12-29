@@ -52,10 +52,10 @@ Anyone on the bus can send the signal, so `app_uri` is a claim. strata checks it
 
 - **It runs in that app's Flatpak.** The id comes from `.flatpak-info`.
 - **It owns the well-known bus name** that is the app's id.
-- **It runs in that app's systemd unit** (`app-…-<id>-….scope`). strata gives that unit to everything it starts.
+- **It runs in that app's systemd unit** (`app-<id>-<random>.scope`, `app-<id>.service`). strata gives such a unit to everything it starts.
 - **It is the browser that runs the app** (a Chromium web app). The app's desktop entry, `<id>.desktop` in the data directories or the Flatpak export directories, has an `Exec` that runs the sender's own program. strata compares program names only. It ignores `env` and its assignments and takes an absolute path by its last part. It then checks that name against the program the kernel says the sender runs (`/proc/<pid>/exe`), never the rest of the command line. The program must be Chromium (`chromium`, `chromium-browser`) or Google Chrome (`google-chrome`, `google-chrome-stable`, run as `chrome`). A Flatpak browser matches an `Exec` of `flatpak run <its id>`. No entry means no badge.
 
-Only badges take the last rule. Tiles, commands and projects don't.
+Only badges take the last rule. Tiles, commands and projects don't. A Snap is refused whichever rule it meets.
 
 Every process outside a sandbox runs as you. It could take a free bus name, or start itself in a unit named for another app with `systemd-run`. So, as with tiles, these checks keep honest apps from colliding with each other, not a hostile host process from posing as another app. A program named `chromium` could likewise badge Chromium's web apps. Only Flatpaks are kept apart for real. A Flatpak can claim only its own id, so it can't badge another app or borrow another app's urgent approval.
 

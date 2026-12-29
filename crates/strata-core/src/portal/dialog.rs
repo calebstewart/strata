@@ -21,7 +21,7 @@
 //! it, and the handle leads back to no Hyprland window. So a dialog is
 //! centred on a monitor instead, picked here ([`Placer`]): the one showing
 //! the most recently focused window whose class is the app's id, else the
-//! focused monitor (unsandboxed apps mostly have no app id).
+//! focused monitor (a host app the frontend cannot identify has no app id).
 
 #![allow(dead_code)] // The interfaces to come ask; the tests do now.
 
@@ -57,8 +57,8 @@ pub trait Placer: Send + Sync {
 pub struct Ask {
     /// Which dialog: the interface's own name for it (`access`, ...).
     pub kind: String,
-    /// The app's id as the frontend passes it; empty for most unsandboxed
-    /// apps.
+    /// The app's id as the frontend passes it; empty for a host app it
+    /// cannot identify.
     pub app_id: String,
     /// The frontend's `parent_window`, `wayland:<handle>` or empty.
     pub parent: String,

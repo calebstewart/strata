@@ -5,7 +5,9 @@
 // `permissions.list` (docs/protocol.md): each is one app's entry under one
 // id of one table of the frontend's permission store, with `settable`
 // (yes/no/ask values, so it can be denied) and `ask` (the portal asks
-// again on "ask"). `app` "" is every unsandboxed app. A restore token
+// again on "ask"). `app` "" is every host app the portal cannot identify.
+// `sandbox` is "yes" for an app in a sandbox, whose denial holds, "no" for a
+// host app, which can go round it, and "unknown" (docs/permissions.md). A restore token
 // (#340: a share made with "don't ask again") is an id of its own in
 // `screencast`, `remote-desktop` or `input-capture`, with `detail`
 // `{kind, name}` when strata-core could read what it shares. An external
@@ -36,6 +38,15 @@ const names = {
     "strata-attention/urgent": "Asking for your attention",
     "strata-projects/projects": "Projects",
     "strata-share/share": "Share targets"
+};
+
+// What a denied host app could still do without asking.
+const direct = {
+    "devices/camera": "use the camera directly",
+    "screenshot/screenshot": "take screenshots directly",
+    "background/background": "run in the background",
+    "notifications/notification": "send notifications directly",
+    "strata-projects/projects": "find your projects itself"
 };
 
 // The restore tokens' tables, and what a screen-cast token shares.
@@ -110,9 +121,25 @@ function allows(g) {
     return v[0] === "yes" || (v[0] === "ask" && !g.ask);
 }
 
-// The value, as the kind column says it: allowed, denied or ask. "ask"
+// Whether a denial holds only while the app asks: a host app can open the
+// camera or read the projects itself. A tile, a palette command, a pulse or
+// a share target is strata's own to withhold, whoever asked. An app that is
+// not installed as either ("unknown") is not promised to be held.
+function advisory(g) {
+    return (g.sandbox === "no" || g.sandbox === "unknown") && !tile(g) && !command(g) && !attention(g) && !share(g);
+}
+
+// A host app's location: GeoClue lets it through unasked, and the portal
+// records a use of it as an answer nobody gave.
+function unasked(g) {
+    return g.table === "location" && g.sandbox === "no" && allows(g);
+}
+
+// The value, as the kind column says it: allowed, denied, ask or used. "ask"
 // where the portal asks nobody again (notifications) is allowed.
 function state(g) {
+    if (unasked(g))
+        return "used";
     if ((g.settable || g.nix) && (g.values ?? []).length === 1) {
         switch (g.values[0]) {
         case "no":
@@ -126,10 +153,18 @@ function state(g) {
     return allows(g) ? "allowed" : "denied";
 }
 
-// What more there is to say than allowed or denied: a location's accuracy
-// ("exact", "city"), an inhibit's kinds, what a restore token shares (the
-// output, window class or workspace), a value strata does not know.
+// What more there is to say than allowed or denied: that a denial is not
+// enforced, or as `about`.
 function detail(g) {
+    if (unasked(g))
+        return "never asked";
+    return [about(g), state(g) === "denied" && advisory(g) ? "not enforced" : ""].filter(s => s).join(" · ");
+}
+
+// A location's accuracy ("exact", "city"), an inhibit's kinds, what a
+// restore token shares (the output, window class or workspace), a value
+// strata does not know, or that it is set in Nix.
+function about(g) {
     const v = g.values ?? [];
     if (g.nix)
         return "set in Nix";
@@ -159,22 +194,22 @@ function key(g) {
     return "permission:" + g.table + "/" + g.id + "/" + g.app;
 }
 
-// "" is every unsandboxed app, but a restore token is one app's: the one
+// "" is every unidentified app, but a restore token is one app's: the one
 // it was given to.
 function appName(g, appNames) {
     if (g.app === "")
-        return token(g) ? "Unsandboxed app" : "Unsandboxed apps";
+        return token(g) ? "Unidentified app" : "Unidentified apps";
     return (appNames && appNames[g.app]) || (command(g) && g.label) || g.app;
 }
 
-// Whether the grant is every unsandboxed app's.
-function everyHostApp(g) {
+// Whether the grant is every unidentified app's.
+function everyUnidentified(g) {
     return g.app === "" && !token(g);
 }
 
-// The rows: "Firefox · Camera", with allowed, denied or ask in the kind
+// The rows: "Firefox · Camera", with allowed, denied, ask or used in the kind
 // column. `appNames` maps an app id to its desktop entry's name ("" when
-// none), `icons` to an image source. Sorted by app, unsandboxed apps last,
+// none), `icons` to an image source. Sorted by app, unidentified apps last,
 // then by what it is. Their keys are never recorded.
 function entries(grants, appNames, icons) {
     const rows = (grants ?? []).map(g => {
@@ -188,7 +223,7 @@ function entries(grants, appNames, icons) {
             label: app + " · " + what(g),
             extra: [g.app, state(g), d, token(g) ? g.table + " restore token" : "", tile(g) ? "overlay tile" : "", command(g) ? "palette commands" : "", "permission access portal"].filter(s => s).join(" "),
             hint: d,
-            selectedHint: everyHostApp(g) ? [d, "every app not in a sandbox"].filter(s => s).join(" · ") : "",
+            selectedHint: everyUnidentified(g) ? [d, "shared by apps with no id"].filter(s => s).join(" · ") : "",
             grant: g,
             appName: app,
             sortApp: g.app === "" ? "" : app.toLowerCase(),
@@ -206,7 +241,7 @@ function footer(g) {
         const n = next(g);
         if (n)
             keys.push("Tab " + (n === "no" ? "deny" : "ask every time"));
-        keys.push((tile(g) || command(g) || attention(g) || projects(g) || share(g) ? "Shift+Del forget" : "Shift+Del revoke") + (everyHostApp(g) ? " for every unsandboxed app" : ""));
+        keys.push((tile(g) || command(g) || attention(g) || projects(g) || share(g) ? "Shift+Del forget" : "Shift+Del revoke") + (everyUnidentified(g) ? " for every unidentified app" : ""));
     }
     keys.push("Esc back");
     return keys.join("  -  ");
@@ -216,6 +251,9 @@ function footer(g) {
 // away from an app that may be using it now, since that app keeps it until
 // it asks again.
 function note(g, change, appNames) {
+    // Revoking it stops nothing: the app is never asked.
+    if (unasked(g))
+        return "Forgotten. Apps outside a sandbox aren’t asked for the location. The overlay’s Location tile turns it off for all.";
     if (!allows(g))
         return "";
     // A tile leaves the overlay at once.
@@ -225,11 +263,13 @@ function note(g, change, appNames) {
         return change === "remove" ? "Forgotten. " + appName(g, appNames) + " asks again the next time it adds commands." : "Denied. " + appName(g, appNames) + "’s commands leave the palette.";
     if (attention(g))
         return change === "remove" ? "Forgotten. " + appName(g, appNames) + " asks again the next time it is urgent." : "Denied. " + appName(g, appNames) + "’s badge stops pulsing.";
+    if (change === "no" && g.sandbox === "no" && advisory(g))
+        return "Denied when it asks. " + (g.app === "" ? "Unidentified apps aren’t" : appName(g, appNames) + " isn’t") + " sandboxed, so " + (g.app === "" ? "they" : "it") + " could still " + (direct[g.table + "/" + g.id] ?? "go around this") + ".";
     if (projects(g))
         return change === "remove" ? "Forgotten. " + appName(g, appNames) + " asks again the next time it looks." : "Denied. " + appName(g, appNames) + " no longer sees your projects.";
     if (share(g))
         return change === "remove" ? "Forgotten. " + appName(g, appNames) + " asks again the next time it offers targets." : "Denied. " + appName(g, appNames) + " leaves Send to….";
-    const who = g.app === "" ? "An unsandboxed app" : appName(g, appNames);
+    const who = g.app === "" ? "An unidentified app" : appName(g, appNames);
     const done = change === "remove" ? "Revoked" : change === "no" ? "Denied" : "Set to ask";
     return done + ". " + who + " keeps what it already has open until it asks again.";
 }

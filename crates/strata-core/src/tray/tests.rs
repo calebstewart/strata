@@ -197,31 +197,6 @@ fn text_is_folded_and_bounded() {
     assert_eq!(tooltip("Same", "Same"), "Same");
 }
 
-// ---- app ids ----
-
-#[test]
-fn an_app_from_its_systemd_scope() {
-    let cg = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-strata-com.discordapp.Discord-a1b2.scope\n";
-    assert_eq!(scope_app_id(cg).as_deref(), Some("com.discordapp.Discord"));
-    let dashed = "0::/user.slice/app.slice/app-strata-org.gnome.Nautilus\\x2dPreview-3.scope";
-    assert_eq!(
-        scope_app_id(dashed).as_deref(),
-        Some("org.gnome.Nautilus-Preview")
-    );
-    let service = "0::/app.slice/app-Hyprland-steam@9f3.service";
-    assert_eq!(scope_app_id(service).as_deref(), Some("steam"));
-    let no_launcher = "0::/app.slice/app-nm\\x2dapplet-17.scope";
-    assert_eq!(scope_app_id(no_launcher).as_deref(), Some("nm-applet"));
-    for none in [
-        "0::/user.slice/user-1000.slice/session-2.scope",
-        "0::/user.slice/user@1000.service/app.slice/dbus.service",
-        "0::/app.slice/app-x.scope",
-        "",
-    ] {
-        assert_eq!(scope_app_id(none), None, "{none}");
-    }
-}
-
 // ---- icons ----
 
 fn pixmap(side: i32, argb: [u8; 4]) -> Pixmap {

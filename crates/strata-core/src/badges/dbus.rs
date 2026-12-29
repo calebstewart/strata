@@ -185,6 +185,7 @@ async fn web_app(
     web: &WebApps,
 ) -> Result<(), ClaimError> {
     let (caller, pid) = extapp::sender_caller(connection, sender, caller_of).await?;
+    extapp::not_a_snap(&caller)?;
     let web = web.clone();
     let app = app.to_owned();
     tokio::task::spawn_blocking(move || {
