@@ -2689,3 +2689,184 @@ mod bus {
         .await;
     }
 }
+
+// Share views (#574).
+
+const SHARER: &str = "org.example.Chat";
+
+impl Rig {
+    /// Records how share sessions end.
+    fn watch(&self) -> Arc<Mutex<Vec<(String, ShareEnd)>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        self.commands.watch_shares(Arc::new(move |share, end| {
+            s.lock().unwrap().push((share.to_owned(), end));
+        }));
+        seen
+    }
+
+    /// The token for share `share` of an app with no commands at all.
+    fn share_token(&self, share: &str) -> String {
+        self.commands
+            .share_token(":1.2", SHARER, "Chat", "Send to a chat", share)
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_share_view_needs_no_commands_approval_and_a_leaf_pick_ends_it() {
+    let r = rig();
+    let seen = r.watch();
+    let token = r.share_token("s1");
+    let waiting = r.part().await["waiting"].clone();
+    assert_eq!(waiting["app"], SHARER);
+    assert_eq!(waiting["appName"], "Chat");
+    // Only the connection that set the targets may use it.
+    assert!(matches!(
+        r.commands.open_view(":1.9", &token, &view(vec![])).await,
+        Err(Refused::Expired(_))
+    ));
+    let root = r
+        .commands
+        .open_view(
+            ":1.2",
+            &token,
+            &view(vec![opener_item("project", "strata"), it("new", "New")]),
+        )
+        .await
+        .unwrap();
+    // An item that opens keeps the session, and its share, going.
+    assert!(r.commands.choose(&root, "project", "").await.unwrap());
+    let t2 = r
+        .signals
+        .take()
+        .last()
+        .unwrap()
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .to_owned();
+    let child = r
+        .commands
+        .open_view(":1.2", &t2, &view(vec![it("fix-login", "fix-login")]))
+        .await
+        .unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(!r.commands.choose(&child, "fix-login", "").await.unwrap());
+    assert_eq!(*seen.lock().unwrap(), [("s1".to_owned(), ShareEnd::Picked)]);
+}
+
+#[tokio::test]
+async fn a_share_view_left_or_replaced_is_dismissed() {
+    // Esc from its first view.
+    let r = rig();
+    let seen = r.watch();
+    let t = r.share_token("s1");
+    let root = r
+        .commands
+        .open_view(":1.2", &t, &view(vec![]))
+        .await
+        .unwrap();
+    r.commands.back(&root).await.unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("s1".to_owned(), ShareEnd::Dismissed)]
+    );
+
+    // The palette closed, before the view came or after.
+    let r = rig();
+    let seen = r.watch();
+    r.share_token("s2");
+    r.commands.dismiss().await;
+    let t = r.share_token("s3");
+    r.commands
+        .open_view(":1.2", &t, &view(vec![]))
+        .await
+        .unwrap();
+    r.commands.dismiss().await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("s2".to_owned(), ShareEnd::Dismissed),
+            ("s3".to_owned(), ShareEnd::Dismissed)
+        ]
+    );
+
+    // Another command picked meanwhile.
+    let r = rig();
+    let seen = r.watch();
+    r.share_token("s4");
+    r.allow(APP);
+    r.set(":1.1", APP, &[opener("view", "Open view")])
+        .await
+        .unwrap();
+    r.pick(&format!("{APP}/view")).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("s4".to_owned(), ShareEnd::Dismissed)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_share_with_no_view_in_time_is_unanswered() {
+    let r = rig();
+    let seen = r.watch();
+    let t = r.share_token("s1");
+    tokio::time::advance(TOKEN_TTL).await;
+    r.commands.tick().await;
+    assert_eq!(*seen.lock().unwrap(), [("s1".to_owned(), ShareEnd::NoView)]);
+    assert!(matches!(
+        r.commands.open_view(":1.2", &t, &view(vec![])).await,
+        Err(Refused::Expired(_))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_open_view_ends_the_share() {
+    let r = rig();
+    let seen = r.watch();
+    let t = r.share_token("s1");
+    tokio::time::advance(TOKEN_TTL).await;
+    // Before any tick: the late call itself ends it.
+    assert!(matches!(
+        r.commands.open_view(":1.2", &t, &view(vec![])).await,
+        Err(Refused::Expired(_))
+    ));
+    assert_eq!(*seen.lock().unwrap(), [("s1".to_owned(), ShareEnd::NoView)]);
+    r.commands.tick().await;
+    assert_eq!(seen.lock().unwrap().len(), 1, "once");
+}
+
+#[tokio::test]
+async fn an_app_closing_its_share_view_dismisses_the_share() {
+    let r = rig();
+    let seen = r.watch();
+    let t = r.share_token("s1");
+    let root = r
+        .commands
+        .open_view(":1.2", &t, &view(vec![]))
+        .await
+        .unwrap();
+    r.commands.close_view(":1.2", &root).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("s1".to_owned(), ShareEnd::Dismissed)]
+    );
+}
+
+#[tokio::test]
+async fn share_views_end_when_share1_revokes_the_app() {
+    let r = rig();
+    let t = r.share_token("s1");
+    let root = r
+        .commands
+        .open_view(":1.2", &t, &view(vec![it("a", "A")]))
+        .await
+        .unwrap();
+    r.signals.take();
+    r.commands.end_shares_of(SHARER);
+    assert_eq!(r.part().await["views"], serde_json::json!([]));
+    until(|| !r.signals.0.lock().unwrap().is_empty()).await;
+    assert_eq!(r.signals.take(), [format!(":1.2 dismissed {root} expired")]);
+    assert!(r.commands.choose(&root, "a", "").await.is_err());
+}

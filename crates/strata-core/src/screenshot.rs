@@ -27,6 +27,15 @@
 //! - **Copy**: puts it on the clipboard (`wl-copy`) and removes the
 //!   temporary file, so nothing stays on disk.
 //!
+//! - **Send to <App>** (#574): an app's share target ([`crate::sendto`])
+//!   last used, when it is still there and takes the capture, in place of
+//!   Send to agent. The Send to… picker lists the share targets too
+//!   (`screenshot.share`). The app is offered the file (`Offered`, then a
+//!   read-only descriptor on `Take`), and the shot is done with once it says
+//!   it was sent; cancelled, failed, unanswered or closed, the toast is
+//!   offered again, saying why. A target that `opens` shows the app's own
+//!   view: the `sendto.opened` event opens the palette on it.
+//!
 //! A toast left alone (or dismissed) leaves the file until logout. Each
 //! toast carries the project focused when it is shown, so focus mode lets
 //! it through like the project's own (`notifications::route`): it answers
@@ -119,6 +128,14 @@ impl Media {
         match self {
             Self::Screenshot => "Screenshot",
             Self::Recording => "Recording",
+        }
+    }
+
+    /// Its type, as share targets are matched against it.
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Screenshot => "image/png",
+            Self::Recording => "video/mp4",
         }
     }
 
@@ -232,6 +249,20 @@ pub struct Screenshots {
     shots: Mutex<HashMap<u32, Shot>>,
     /// A capture is under way (grimblast takes one at a time).
     busy: AtomicBool,
+    /// Share targets (#574), once set ([`Screenshots::use_sharing`]).
+    sharing: std::sync::OnceLock<Arc<crate::sendto::Sharing>>,
+    /// Where the last capture went: the toast's quick button sends there.
+    last: Mutex<Last>,
+}
+
+/// Where the last capture sent went.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Last {
+    /// The agent window (or none sent yet): Send to agent.
+    #[default]
+    Agent,
+    /// An app's share target: its app id and target id.
+    Target(String, String),
 }
 
 impl Screenshots {
@@ -257,8 +288,32 @@ impl Screenshots {
             sink,
             shots: Mutex::new(HashMap::new()),
             busy: AtomicBool::new(false),
+            sharing: std::sync::OnceLock::new(),
+            last: Mutex::new(Last::Agent),
         });
         (this, outcomes)
+    }
+
+    /// Where Send to… finds apps' share targets (#574).
+    pub fn use_sharing(&self, sharing: Arc<crate::sendto::Sharing>) {
+        let _ = self.sharing.set(sharing);
+    }
+
+    fn last(&self) -> std::sync::MutexGuard<'_, Last> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The share target last used, with its app's name, while it is there
+    /// and takes `media`.
+    fn quick_target(&self, media: Media) -> Option<(String, String, String)> {
+        let Last::Target(app, target) = self.last().clone() else {
+            return None;
+        };
+        let available = self
+            .sharing
+            .get()?
+            .available(&app, &target, &[media.mime()])?;
+        Some((app, target, available.app_name))
     }
 
     /// `$XDG_RUNTIME_DIR/strata/screenshots`.
@@ -436,8 +491,17 @@ impl Screenshots {
         sound: sound::Hint,
     ) {
         let mut actions = Vec::new();
-        if agent && project.is_some() {
-            actions.push(action("agent", "Send to agent"));
+        // The quick button: where the last capture went (#574).
+        match self.quick_target(media) {
+            Some((_, _, name)) if agent => {
+                actions.push(action("share-last", &format!("Send to {name}")));
+            }
+            // Else Send to agent, as before share targets: also when the
+            // target last used has gone.
+            _ if agent && project.is_some() => {
+                actions.push(action("agent", "Send to agent"));
+            }
+            _ => {}
         }
         actions.push(action("pick", "Send to…"));
         actions.push(action("save", "Save"));
@@ -605,6 +669,29 @@ impl Screenshots {
                 },
                 "pick",
             ) => self.pick(id, path, project, media),
+            (
+                Shot::Taken {
+                    path,
+                    project,
+                    media,
+                },
+                "share-last",
+            ) => match self.quick_target(media) {
+                Some((app, target, _)) => {
+                    let _ = self.share_to(path, project, media, &app, &target).await;
+                }
+                None => {
+                    let summary = format!("{} not sent", media.noun());
+                    self.offer(
+                        path,
+                        project,
+                        media,
+                        &summary,
+                        &kept("That app is gone"),
+                        true,
+                    );
+                }
+            },
             (Shot::Saved { path, media }, "open") => {
                 if let Err(err) = self.tools.open(&path) {
                     let what = media.noun().to_lowercase();
@@ -642,6 +729,7 @@ impl Screenshots {
             // sent yet.
             Ok(()) => {
                 tracing::info!("{} sent to {to:?}", media.noun());
+                *self.last() = Last::Agent;
                 Ok(())
             }
             Err(err) => {
@@ -697,6 +785,7 @@ impl Screenshots {
                 "project": focused,
                 "image": image,
                 "recording": media == Media::Recording,
+                "mimes": [media.mime()],
             }),
         );
     }
@@ -733,6 +822,103 @@ impl Screenshots {
         let (path, project, media) = self.picked(id)?;
         self.offer_again(path, project, media);
         Ok(())
+    }
+
+    /// `screenshot.share`: the picker chose an app's share target (#574).
+    pub async fn share(
+        self: &Arc<Self>,
+        id: u32,
+        app: &str,
+        target: &str,
+    ) -> Result<Value, RpcError> {
+        let (path, project, media) = self.picked(id)?;
+        self.share_to(path, project, media, app, target).await
+    }
+
+    /// Offers the shot to `app`'s target `target`. A refusal comes back in
+    /// a toast that still offers the file (and is returned); how the share
+    /// ends is heard later, and offers the toast again unless it was sent.
+    async fn share_to(
+        self: &Arc<Self>,
+        path: PathBuf,
+        project: Option<String>,
+        media: Media,
+        app: &str,
+        target: &str,
+    ) -> Result<Value, RpcError> {
+        let not_sent = format!("{} not sent", media.noun());
+        let Some(sharing) = self.sharing.get().cloned() else {
+            let err = "Sharing with apps is not running.";
+            self.offer(path, project, media, &not_sent, &kept(err), true);
+            return Err(RpcError::invalid_params(err));
+        };
+        let src = path.clone();
+        let item =
+            tokio::task::spawn_blocking(move || crate::sendto::Item::file(src, media.mime()))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+        let item = match item {
+            Ok(item) => item,
+            Err(err) => {
+                self.offer(path, project, media, &not_sent, &kept(&err), true);
+                return Err(RpcError::invalid_params(err));
+            }
+        };
+        // A target that opens: the palette waits for the app's view from
+        // now, before the app hears of it, so it knows the views there were
+        // before the app's.
+        let opening = sharing
+            .available(app, target, &[media.mime()])
+            .filter(|a| a.opens);
+        if let Some(a) = &opening {
+            self.hub.emit(
+                "sendto.opened",
+                json!({"app": app, "appName": a.app_name, "label": a.label}),
+            );
+        }
+        let offer = match sharing.offer(app, target, vec![item]).await {
+            Ok(offer) => offer,
+            Err(err) => {
+                if opening.is_some() {
+                    self.hub
+                        .emit("sendto.failed", json!({"app": app, "message": err.message}));
+                }
+                self.offer(path, project, media, &not_sent, &kept(&err.message), true);
+                return Err(err);
+            }
+        };
+        tracing::info!(
+            "{} offered to {app}/{target} (share {})",
+            media.noun(),
+            offer.share
+        );
+        let reply = json!({"opens": offer.opens, "appName": offer.app_name, "label": offer.label});
+        let this = self.clone();
+        let (app, target, name) = (app.to_owned(), target.to_owned(), offer.app_name.clone());
+        tokio::spawn(async move {
+            let outcome = offer.ended.await.unwrap_or(crate::sendto::Outcome::Closed);
+            let why = match outcome {
+                crate::sendto::Outcome::Sent => {
+                    tracing::info!("{} sent to {app}/{target}", media.noun());
+                    *this.last() = Last::Target(app, target);
+                    return;
+                }
+                crate::sendto::Outcome::Cancelled => {
+                    this.offer_again(path, project, media);
+                    return;
+                }
+                crate::sendto::Outcome::Failed(m) if m.is_empty() => {
+                    format!("{name} could not take it")
+                }
+                crate::sendto::Outcome::Failed(m) => format!("{name}: {m}"),
+                crate::sendto::Outcome::NoAnswer => format!("{name} did not answer"),
+                crate::sendto::Outcome::Closed => format!("{name} closed"),
+            };
+            let summary = format!("{} not sent", media.noun());
+            this.offer(path, project, media, &summary, &kept(&why), true);
+        });
+        Ok(reply)
     }
 
     fn offer_again(&self, path: PathBuf, project: Option<String>, media: Media) {
@@ -1176,6 +1362,14 @@ struct CancelParams {
     shot: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShareParams {
+    shot: u32,
+    app: String,
+    target: String,
+}
+
 pub fn register(registry: &mut Registry, service: Arc<Screenshots>) {
     let s = service.clone();
     registry.register("screenshot.take", move |p: TakeParams| {
@@ -1201,6 +1395,11 @@ pub fn register(registry: &mut Registry, service: Arc<Screenshots>) {
             s.send(p.shot, to).await?;
             Ok::<Value, RpcError>(Value::Null)
         }
+    });
+    let s = service.clone();
+    registry.register("screenshot.share", move |p: ShareParams| {
+        let s = s.clone();
+        async move { s.share(p.shot, &p.app, &p.target).await }
     });
     registry.register("screenshot.cancel", move |p: CancelParams| {
         let s = service.clone();

@@ -70,6 +70,15 @@ let
         never written to the permission store.
       '';
     };
+    share = {
+      what = "Share targets apps register over D-Bus (Share1, the `strata-share` table, `share`)";
+      example."org.signal.Signal" = true;
+      effect = ''
+        `true` lists the app's share targets in a capture's Send to… without
+        asking (no card), and `false` denies them. The app gets only what you
+        pick it for. Held in memory, never written to the permission store.
+      '';
+    };
     camera = {
       what = "Camera access (the `devices` table, `camera`)";
       example."com.example.App" = false;

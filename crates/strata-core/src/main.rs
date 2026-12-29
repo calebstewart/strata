@@ -46,6 +46,8 @@
 //!   entries and card lines, in one place.
 //! - `permissions1`: an app asks for several of those at once, on one card
 //!   (Permissions1).
+//! - `sendto`: share targets apps register over D-Bus (Share1, #574), where a
+//!   capture's Send to… goes, once the user allows the app on the Access card.
 //! - `extapp`: what the external-app services (tiles, commands) share: who the
 //!   caller is, and untrusted dictionaries.
 //! - `tiles`: external overlay tiles, asked for over D-Bus by apps and
@@ -112,6 +114,7 @@ mod recording;
 mod rpc;
 mod screenshot;
 mod secrets;
+mod sendto;
 mod share;
 mod spawn;
 mod state;
@@ -542,11 +545,13 @@ async fn run(config: Config) -> Result<(), String> {
     let nix_commands = config.nix_commands();
     let nix_attention = config.nix_attention();
     let nix_projects = config.nix_projects();
+    let nix_share = config.nix_share();
     // Permissions1 (one card for several): the same Nix answers.
     let nix_batch: Vec<(String, String, bool)> = [
         (grants::PROJECTS.id, &nix_projects),
         (grants::ATTENTION.id, &nix_attention),
         (grants::COMMANDS.id, &nix_commands),
+        (grants::SHARE.id, &nix_share),
     ]
     .into_iter()
     .flat_map(|(id, apps)| {
@@ -856,7 +861,7 @@ async fn run(config: Config) -> Result<(), String> {
     notifications::volume::register(&mut registry, volume_sound);
     let remote_lock = logind::remote(agents.clone());
     agents::rpc::register(&mut registry, agents);
-    if let Some(screenshots) = screenshots {
+    if let Some(screenshots) = screenshots.clone() {
         screenshot::register(&mut registry, screenshots);
     }
     if let Some(recorder) = recorder {
@@ -953,6 +958,17 @@ async fn run(config: Config) -> Result<(), String> {
     // App badges (#561).
     let app_badges = badges::Badges::new(hub.clone(), portal_dialogs.clone(), nix_attention);
     badges::rpc::register(&mut registry, app_badges.clone());
+    // Share targets for any app (#574, Share1): a share target that opens
+    // shows its own view, through Commands1.
+    let sharing = sendto::Sharing::new(hub.clone(), portal_dialogs.clone(), nix_share);
+    sharing.use_tokens(app_commands.clone());
+    {
+        let sharing = sharing.clone();
+        app_commands.watch_shares(Arc::new(move |share, end| sharing.view_ended(share, end)));
+    }
+    if let Some(screenshots) = &screenshots {
+        screenshots.use_sharing(sharing.clone());
+    }
     // Projects for any app (#554, Projects1).
     let projects_bus =
         project::bus::Projects::new(portal_dialogs.clone(), nix_projects, theme_path);
@@ -961,6 +977,8 @@ async fn run(config: Config) -> Result<(), String> {
     {
         let commands = app_commands.clone();
         permission_batch.use_command_labels(Arc::new(move |app: &str| commands.labels(app)));
+        let sharing = sharing.clone();
+        permission_batch.use_share_labels(Arc::new(move |app: &str| sharing.labels(app)));
     }
 
     let listener = rpc::server::bind(&socket)
@@ -1070,6 +1088,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(start_tiles(external_tiles));
     tokio::spawn(start_commands(app_commands));
     tokio::spawn(start_permissions1(permission_batch));
+    tokio::spawn(start_sharing(sharing));
     tokio::spawn(start_badges(app_badges));
     tokio::spawn(start_projects_bus(
         projects_bus,
@@ -1613,6 +1632,28 @@ async fn start_permissions1(batch: Arc<permissions1::Batch>) {
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = permissions1::dbus::start(builder, batch, caller_of, app_name).await {
+        // The connection holds the name: keep it.
+        std::future::pending::<()>().await;
+        drop(connection);
+    }
+}
+
+/// Serves Share1 on a session bus connection of its own, for as long as
+/// strata-core runs (see sendto).
+async fn start_sharing(sharing: Arc<sendto::Sharing>) {
+    tokio::spawn(sharing.clone().run());
+    let builder = match zbus::connection::Builder::session() {
+        Ok(builder) => builder,
+        Err(err) => {
+            tracing::warn!("sendto: no session bus ({err})");
+            sharing.set_status(extapp::ServerStatus::Unavailable);
+            return;
+        }
+    };
+    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let app_name: extapp::AppName =
+        Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
+    if let Some(connection) = sendto::dbus::start(builder, sharing, caller_of, app_name).await {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(connection);

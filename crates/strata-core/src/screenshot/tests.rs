@@ -418,7 +418,9 @@ async fn send_to_waits_for_the_picker_then_sends_to_the_agent_chosen() {
     assert!(f.history().is_empty());
     assert_eq!(
         picks(&mut events),
-        vec![json!({"shot": n["id"], "project": 1, "image": n["image"], "recording": false})]
+        vec![
+            json!({"shot": n["id"], "project": 1, "image": n["image"], "recording": false, "mimes": ["image/png"]})
+        ]
     );
     f.service
         .send(id_of(&n), SendTo::Agent("claude-code:a".into()))
@@ -448,7 +450,9 @@ async fn send_to_is_offered_outside_a_project_and_can_name_one() {
     f.invoke(&n, "pick").await;
     assert_eq!(
         picks(&mut events),
-        vec![json!({"shot": n["id"], "project": null, "image": n["image"], "recording": false})]
+        vec![
+            json!({"shot": n["id"], "project": null, "image": n["image"], "recording": false, "mimes": ["image/png"]})
+        ]
     );
     f.service.send(id_of(&n), SendTo::Project(1)).await.unwrap();
     assert_eq!(f.agents.sent.lock().unwrap()[0].0, SendTo::Project(1));
@@ -809,7 +813,9 @@ async fn a_recording_goes_to_the_agent_as_a_recording() {
     f.invoke(&n, "pick").await;
     assert_eq!(
         picks(&mut events),
-        vec![json!({"shot": n["id"], "project": 1, "image": null, "recording": true})]
+        vec![
+            json!({"shot": n["id"], "project": 1, "image": null, "recording": true, "mimes": ["video/mp4"]})
+        ]
     );
     f.service.send(id_of(&n), SendTo::Project(1)).await.unwrap();
     assert_eq!(*f.agents.media.lock().unwrap(), vec![Media::Recording]);
@@ -822,4 +828,196 @@ fn recordings_dir_defaults_to_videos() {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     assert_eq!(recordings_dir(None), home.join("Videos/Recordings"));
     assert_eq!(recordings_dir(Some("~/Clips")), home.join("Clips"));
+}
+
+// Share targets (#574).
+
+mod sharing {
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use serde_json::Value;
+
+    use super::*;
+    use crate::extapp::{Approval, BoxFuture as ExtFuture, Grants, Val};
+    use crate::portal::dialog::{BoxFuture as DialogFuture, Dialogs, Placer};
+    use crate::sendto::{Item, Sharing, Signals};
+
+    const APP: &str = "org.example.Chat";
+    const OWNER: &str = ":1.10";
+
+    struct NoGrants;
+
+    impl Grants for NoGrants {
+        fn lookup<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+        ) -> ExtFuture<'a, zbus::Result<Option<Vec<String>>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn answer<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: bool,
+            _: &'a str,
+        ) -> ExtFuture<'a, zbus::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// The share ids offered to the app.
+    #[derive(Default)]
+    struct Offers(StdMutex<Vec<String>>);
+
+    impl Signals for Offers {
+        fn approval<'a>(&'a self, _: &'a str, _: Approval) -> ExtFuture<'a, ()> {
+            Box::pin(async {})
+        }
+
+        fn offered<'a>(
+            &'a self,
+            _: &'a str,
+            share: &'a str,
+            _: &'a str,
+            _: &'a [Item],
+            _: &'a str,
+        ) -> ExtFuture<'a, ()> {
+            Box::pin(async move { self.0.lock().unwrap().push(share.to_owned()) })
+        }
+    }
+
+    struct NoPlace;
+
+    impl Placer for NoPlace {
+        fn monitor<'a>(&'a self, _: &'a str) -> DialogFuture<'a, Option<String>> {
+            Box::pin(async { None })
+        }
+    }
+
+    struct Rig {
+        f: Fixture,
+        sharing: Arc<Sharing>,
+        offers: Arc<Offers>,
+    }
+
+    /// A fixture whose screenshots can go to Chat's `image` target, which
+    /// Nix approved.
+    async fn rig() -> Rig {
+        let f = Fixture::new();
+        let dialogs = Dialogs::new(f.hub.clone(), Arc::new(NoPlace));
+        let sharing = Sharing::new(f.hub.clone(), dialogs, [(APP.to_owned(), true)]);
+        let offers = Arc::new(Offers::default());
+        sharing.attach(Arc::new(NoGrants), offers.clone());
+        let target = [
+            ("id", Val::Str("image".into())),
+            ("label", Val::Str("Send to a chat".into())),
+            ("accepts", Val::Strs(vec!["image/*".into()])),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+        sharing.set(OWNER, APP, "Chat", &[target]).await.unwrap();
+        f.service.use_sharing(sharing.clone());
+        Rig { f, sharing, offers }
+    }
+
+    impl Rig {
+        /// Takes a shot, picks Send to…, and sends it to Chat; returns the
+        /// share and the shot's first toast.
+        async fn shared(&self) -> (String, Value) {
+            let n = self.f.take().await;
+            self.f.invoke(&n, "pick").await;
+            let reply = self.f.service.share(id_of(&n), APP, "image").await.unwrap();
+            assert_eq!(reply["opens"], false);
+            assert_eq!(reply["appName"], "Chat");
+            let share = self.offers.0.lock().unwrap().last().cloned().unwrap();
+            (share, n)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shot_sent_is_done_with_and_its_target_gets_the_quick_button() {
+        let r = rig().await;
+        r.f.focus_project(Some(1));
+        let (share, _) = r.shared().await;
+        let handed = r.sharing.take(OWNER, &share).await.unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::fs::File::from(handed.into_iter().next().unwrap().1),
+            &mut bytes,
+        )
+        .unwrap();
+        assert_eq!(bytes, PNG);
+        r.sharing.done(OWNER, &share, "sent", "").unwrap();
+        settle().await;
+        assert!(r.f.history().is_empty(), "no toast again");
+        // The next shot offers Chat first, in place of Send to agent.
+        let n = r.f.take().await;
+        assert_eq!(
+            Fixture::action_keys(&n),
+            ["share-last", "pick", "save", "copy"]
+        );
+        assert_eq!(n["actions"][0]["label"], "Send to Chat");
+        r.f.invoke(&n, "share-last").await;
+        assert_eq!(r.offers.0.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_quick_button_falls_back_when_the_app_has_gone() {
+        let r = rig().await;
+        r.f.focus_project(Some(1));
+        let (share, _) = r.shared().await;
+        r.sharing.done(OWNER, &share, "sent", "").unwrap();
+        settle().await;
+        r.sharing.owner_gone(OWNER);
+        let n = r.f.take().await;
+        assert_eq!(Fixture::action_keys(&n), ["agent", "pick", "save", "copy"]);
+    }
+
+    #[tokio::test]
+    async fn cancelled_failed_or_unanswered_offers_the_toast_again() {
+        for (outcome, message, body) in [
+            ("cancelled", "", crate::screenshot::TAKEN_BODY.to_owned()),
+            (
+                "failed",
+                "Not signed in",
+                "Chat: Not signed in. It is kept until you log out.".to_owned(),
+            ),
+        ] {
+            let r = rig().await;
+            let (share, _) = r.shared().await;
+            r.sharing.done(OWNER, &share, outcome, message).unwrap();
+            settle().await;
+            let n = r.f.newest();
+            assert_eq!(n["body"], body, "{outcome}");
+            assert!(Fixture::action_keys(&n).contains(&"pick".to_owned()));
+            assert_eq!(r.f.temp_files().len(), 1, "the file stays");
+        }
+        let r = rig().await;
+        let (_, _) = r.shared().await;
+        r.sharing.owner_gone(OWNER);
+        settle().await;
+        assert_eq!(
+            r.f.newest()["body"],
+            "Chat closed. It is kept until you log out."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_target_that_does_not_take_it_says_so_in_a_toast() {
+        let r = rig().await;
+        let (_, n) = r.f.offer_recording();
+        r.f.invoke(&n, "pick").await;
+        let err =
+            r.f.service
+                .share(id_of(&n), APP, "image")
+                .await
+                .unwrap_err();
+        assert_eq!(err.message, "Chat: Send to a chat does not take this");
+        settle().await;
+        assert_eq!(r.f.newest()["summary"], "Recording not sent");
+        assert!(r.offers.0.lock().unwrap().is_empty());
+    }
 }

@@ -97,3 +97,74 @@ function step(list, current, delta) {
         at = (at + dir + n) % n;
     return at;
 }
+
+// --- apps' share targets (#574) ---------------------------------------------
+//
+// strata-core's `sendto` part lists the targets of apps the user allowed
+// (Share1, docs/external-share.md). Every string is the app's: plain text.
+
+// Whether a target's `accepts` (lower-case `type/subtype` or `type/*`)
+// takes an item of type `mime`; parameters (`;charset=…`) are ignored.
+function accepts(list, mime) {
+    const m = String(mime ?? "").split(";")[0].trim().toLowerCase();
+    const slash = m.indexOf("/");
+    if (slash <= 0)
+        return false;
+    const kind = m.slice(0, slash);
+    return (list ?? []).some(a => a === m || a === kind + "/*");
+}
+
+// Whether `target` takes every one of `mimes`: more than one only if it is
+// `multiple`.
+function takes(target, mimes) {
+    const ms = mimes ?? [];
+    return ms.length > 0 && (ms.length === 1 || target.multiple === true) && ms.every(m => accepts(target.accepts, m));
+}
+
+// The rows for the targets that take `mimes`, after strata's own: per app (by
+// its name), a header and its targets, in the part's order. A disabled
+// target is listed, dimmed. An app whose name matches `query` keeps all its
+// rows; otherwise a row stays if its label matches. `themeIcon(name)` and
+// `appIcon(appId)` give an image source, or "".
+function targets(part, mimes, query, themeIcon, appIcon) {
+    const q = (query ?? "").trim().toLowerCase();
+    const byTheme = themeIcon || (() => "");
+    const byApp = appIcon || (() => "");
+    const list = ((part && part.targets) || []).filter(t => takes(t, mimes));
+    const apps = [];
+    for (const t of list)
+        if (!apps.includes(t.app))
+            apps.push(t.app);
+    const out = [];
+    for (const app of apps) {
+        const mine = list.filter(t => t.app === app);
+        const name = mine[0].appName || app;
+        const whole = q !== "" && name.toLowerCase().includes(q);
+        const own = [];
+        for (const t of mine) {
+            const label = t.label + (t.opens ? "…" : "");
+            const at = whole ? [] : matchAt(label, q);
+            if (!at)
+                continue;
+            own.push({
+                entry: {
+                    kind: "target",
+                    key: "target:" + t.key,
+                    label: label,
+                    hint: t.hint || "",
+                    glyphName: t.glyph || "",
+                    glyphPath: t.glyphPath || "",
+                    icon: (t.icon ? byTheme(t.icon) : "") || byApp(app) || "",
+                    disabled: t.enabled === false,
+                    shareTo: { app: app, target: t.id, appName: name, label: t.label, opens: t.opens === true }
+                },
+                positions: at
+            });
+        }
+        if (own.length === 0)
+            continue;
+        out.push({ entry: { header: true, key: "header:app:" + app, label: name }, positions: [] });
+        out.push(...own);
+    }
+    return out;
+}

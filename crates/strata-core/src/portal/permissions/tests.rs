@@ -1057,6 +1057,14 @@ fn nix_grants_validate_and_merge() {
                 &["no"],
             ),
             p(crate::project::bus::TABLE, "g.h", "g.h", &["yes"]),
+            // Share1: the one id.
+            p(
+                crate::sendto::TABLE,
+                crate::sendto::GRANT_ID,
+                "i.j",
+                &["yes"],
+            ),
+            p(crate::sendto::TABLE, "i.j", "i.j", &["yes"]),
         ],
         &tiles,
     );
@@ -1078,6 +1086,12 @@ fn nix_grants_validate_and_merge() {
                 crate::project::bus::GRANT_ID,
                 "g.h",
                 &["no"]
+            ),
+            grant(
+                crate::sendto::TABLE,
+                crate::sendto::GRANT_ID,
+                "i.j",
+                &["yes"]
             ),
         ]
     );

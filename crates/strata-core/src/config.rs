@@ -741,6 +741,39 @@ impl Config {
         apps
     }
 
+    /// The apps whose Share1 grant Nix answers (#574): app id to approved
+    /// (`true`) or denied (`false`), from `strata-share` entries with the id
+    /// `share`.
+    pub fn nix_share(&self) -> std::collections::BTreeMap<String, bool> {
+        let mut apps = std::collections::BTreeMap::new();
+        for p in self
+            .permissions
+            .iter()
+            .filter(|p| p.table == crate::sendto::TABLE)
+        {
+            let allow = match p.values.as_slice() {
+                [v] if v == "yes" => Some(true),
+                [v] if v == "no" => Some(false),
+                _ => None,
+            };
+            match allow {
+                Some(allow)
+                    if p.id == crate::sendto::GRANT_ID && crate::extapp::valid_app_id(&p.app) =>
+                {
+                    apps.insert(p.app.clone(), allow);
+                }
+                _ => tracing::warn!(
+                    "permissions: ignoring {}/{} for {:?} ({:?}) set in Nix",
+                    p.table,
+                    p.id,
+                    p.app,
+                    p.values
+                ),
+            }
+        }
+        apps
+    }
+
     pub fn nix_commands(&self) -> std::collections::BTreeMap<String, bool> {
         let mut apps = std::collections::BTreeMap::new();
         for p in self
@@ -1304,6 +1337,29 @@ mod tests {
         .unwrap();
         assert_eq!(
             config.nix_projects(),
+            [("a.b", true), ("c.d", false)]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect()
+        );
+    }
+
+    #[test]
+    fn nix_share_from_permissions() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "permissions": [
+                    {"table": "strata-share", "id": "share", "app": "a.b", "values": ["yes"]},
+                    {"table": "strata-share", "id": "share", "app": "c.d", "values": ["no"]},
+                    {"table": "strata-share", "id": "other", "app": "e.f", "values": ["yes"]},
+                    {"table": "strata-share", "id": "share", "app": "bad id", "values": ["yes"]},
+                    {"table": "strata-projects", "id": "projects", "app": "g.h", "values": ["yes"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.nix_share(),
             [("a.b", true), ("c.d", false)]
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v))

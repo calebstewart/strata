@@ -39,7 +39,13 @@
 // the session the focused project's agent window shows preselected. Enter
 // sends the shot (`screenshot.send`, naming the shot's id and the agent or
 // project, never a path); closing it any other way cancels
-// (`screenshot.cancel`), and strata-core offers the toast again.
+// (`screenshot.cancel`), and strata-core offers the toast again. Under them
+// are the share targets of apps the user allowed (#574, the `sendto` part,
+// send.js's targets()) that take the shot's type: Enter on one answers
+// `screenshot.share`. For a target that opens a view of the app's own,
+// strata-core's `sendto.opened` event opens the palette on it, waiting as
+// for a command that opens (#527); the toast's quick button sends the same
+// event.
 //
 // Sharing the screen (#289) is a mode too: xdg-desktop-portal-hyprland runs
 // `strata share-picker`, and strata-core's `share.pick` event opens the
@@ -437,6 +443,8 @@ PanelWindow {
     // { shot, project, image }. While set, the list is the agents to send
     // it to, and closing without a choice cancels.
     property var sending: null
+    // Apps' share targets (#574): strata-core's `sendto` part.
+    readonly property var sendtoPart: StrataState.connected ? (StrataState.parts.sendto ?? null) : null
     // The share being picked (`share.pick`): { id, offer, app }. While
     // set, the list is what can be shared, and closing without a choice
     // cancels the share. `shareRemember`: "don't ask again". `shareKeys`:
@@ -1716,6 +1724,12 @@ PanelWindow {
         } else if (entry.handOff) {
             // The palette closes when it is done: the terminal takes focus.
             StrataState.call("agent.handOff", { id: entry.handOff.id }, err => err ? fail(err.message) : close());
+        } else if (entry.shareTo) {
+            if (entry.disabled) {
+                fail("Not available now");
+                return;
+            }
+            shareShot(entry.shareTo);
         } else if (entry.sendTo) {
             sendShot(entry.sendTo);
         } else if (entry.window) {
@@ -3453,7 +3467,9 @@ PanelWindow {
             project: typeof params.project === "number" ? params.project : null,
             image: params.image ?? "",
             // A screen recording (#434): no preview.
-            recording: params.recording === true
+            recording: params.recording === true,
+            // Its types, for the apps' share targets (#574).
+            mimes: Array.isArray(params.mimes) ? params.mimes : [params.recording === true ? "video/mp4" : "image/png"]
         };
         spawning = null;
         renaming = null;
@@ -3497,6 +3513,39 @@ PanelWindow {
         });
     }
 
+    // An app's share target (#574): strata-core offers the shot to the app.
+    // One that opens a view says so with `sendto.opened`, which opens the
+    // palette on it again.
+    function shareShot(to) {
+        const shot = sending.shot;
+        // Chosen: closing is no cancel.
+        sending = null;
+        close();
+        // A refusal comes back as a toast from strata-core, with the file.
+        StrataState.call("screenshot.share", { shot: shot, app: to.app, target: to.target }, err => {
+            if (err)
+                console.warn("strata: screenshot not shared:", err.message);
+        });
+    }
+
+    // `sendto.opened`: a share target that opens was picked (here or on the
+    // toast). The palette waits for the app's view, as after a command that
+    // opens one.
+    function beginShareView(params) {
+        if (!params || typeof params.app !== "string")
+            return;
+        // An app's view up already was replaced in strata-core by this
+        // share's token: it is left without telling strata-core, which
+        // would end the new session too.
+        endAppViewState(false);
+        if (open)
+            close();
+        const known = Commands.viewIds(commandsPart);
+        if (!open)
+            show();
+        beginAppView({ app: params.app, appName: params.appName || params.app, label: params.label || "" }, known);
+    }
+
     // As the overlay's Agents box colours them.
     function stateColour(a) {
         if (Send.waiting(a))
@@ -3529,7 +3578,7 @@ PanelWindow {
         confirming = -1;
         const selected = results[current] ? results[current].entry.key : null;
         const shown = shownSessions();
-        const rows = Send.rows(StrataState.parts.agents, StrataState.projects, sending.project, shown, query);
+        const rows = Send.rows(StrataState.parts.agents, StrataState.projects, sending.project, shown, query).concat(Send.targets(sendtoPart, sending.mimes, query, iconFor, appIconFor));
         // Colours are the palette's: a header's project swatch, an agent's
         // state dot.
         for (const r of rows) {
@@ -4378,6 +4427,10 @@ PanelWindow {
                 root.beginSend(params);
             else if (method === "share.pick")
                 root.beginShare(params);
+            else if (method === "sendto.opened")
+                root.beginShareView(params);
+            else if (method === "sendto.failed" && root.open && root.appView && root.appView.waiting && root.appView.app === params.app)
+                root.leaveAppView(params.message ?? "", false);
             else if (method === "share.closed")
                 root.endShare(params);
             else if (method === "shortcuts.configure")

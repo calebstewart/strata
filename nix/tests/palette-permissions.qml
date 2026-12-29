@@ -132,6 +132,20 @@ TestCase {
         compare(Permissions.note(g, "remove", names), "Forgotten. Zed asks again the next time it looks.");
     }
 
+    // An app's Share1 grant (#574): one id, an entry per app.
+    function test_share_grant() {
+        const app = "org.signal.Signal";
+        const g = grant("strata-share", "share", app, ["yes"]);
+        const names = { "org.signal.Signal": "Signal" };
+        const e = Permissions.entries([g], names, {})[0];
+        compare(e.label, "Signal · Share targets");
+        compare(e.kind, "allowed");
+        compare(Permissions.next(g), "no");
+        compare(Permissions.footer(g), "↑↓ choose  -  Tab deny  -  Shift+Del forget  -  Esc back");
+        compare(Permissions.note(g, "no", names), "Denied. Signal leaves Send to….");
+        compare(Permissions.note(g, "remove", names), "Forgotten. Signal asks again the next time it offers targets.");
+    }
+
     function test_palette_commands() {
         const app = "org.example.Backup";
         const c = grant("strata-commands", app, app, ["yes"], { label: "Backup" });

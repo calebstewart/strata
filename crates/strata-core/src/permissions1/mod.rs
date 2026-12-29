@@ -199,6 +199,7 @@ pub struct Batch {
     grants: OnceLock<HashMap<&'static str, Arc<dyn Grants>>>,
     signals: OnceLock<Arc<dyn Signals>>,
     labels: OnceLock<CommandLabels>,
+    share_labels: OnceLock<CommandLabels>,
 }
 
 /// The ids strata can ask for ahead.
@@ -242,6 +243,7 @@ impl Batch {
             grants: OnceLock::new(),
             signals: OnceLock::new(),
             labels: OnceLock::new(),
+            share_labels: OnceLock::new(),
         })
     }
 
@@ -256,6 +258,12 @@ impl Batch {
 
     pub fn use_command_labels(&self, labels: CommandLabels) {
         let _ = self.labels.set(labels);
+    }
+
+    /// The labels of the share targets an app set (#574), listed under the
+    /// share row as on Share1's own card.
+    pub fn use_share_labels(&self, labels: CommandLabels) {
+        let _ = self.share_labels.set(labels);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -425,6 +433,10 @@ impl Batch {
                     if !labels.is_empty() {
                         lines = labels;
                     }
+                }
+                if p.id == grants::SHARE.id {
+                    let labels = self.share_labels.get().map(|l| l(app)).unwrap_or_default();
+                    lines.extend(labels.iter().map(|l| crate::sendto::listed(l)));
                 }
                 json!({ "id": p.id, "name": p.name, "lines": lines })
             })

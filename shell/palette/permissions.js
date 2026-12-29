@@ -18,7 +18,8 @@
 // set in Nix (#524) is `nix`. An app's urgent badge pulse (#561) is an
 // entry under `strata-attention/urgent`, named from its desktop entry: the
 // id is every app's, so its label is no app's name. An app's Projects1
-// grant (#554) is the same, an entry under `strata-projects/projects`.
+// grant (#554) is the same, an entry under `strata-projects/projects`, and so
+// is its Share1 grant (#574), under `strata-share/share`.
 
 // What a table/id is, as people say it.
 const names = {
@@ -33,7 +34,8 @@ const names = {
     "realtime/realtime": "Realtime",
     "usb/usb": "USB",
     "strata-attention/urgent": "Asking for your attention",
-    "strata-projects/projects": "Projects"
+    "strata-projects/projects": "Projects",
+    "strata-share/share": "Share targets"
 };
 
 // The restore tokens' tables, and what a screen-cast token shares.
@@ -69,6 +71,11 @@ function attention(g) {
 // An app's Projects1 grant (#554).
 function projects(g) {
     return g.table === "strata-projects";
+}
+
+// An app's Share1 grant (#574).
+function share(g) {
+    return g.table === "strata-share";
 }
 
 function what(g) {
@@ -199,7 +206,7 @@ function footer(g) {
         const n = next(g);
         if (n)
             keys.push("Tab " + (n === "no" ? "deny" : "ask every time"));
-        keys.push((tile(g) || command(g) || attention(g) || projects(g) ? "Shift+Del forget" : "Shift+Del revoke") + (everyHostApp(g) ? " for every unsandboxed app" : ""));
+        keys.push((tile(g) || command(g) || attention(g) || projects(g) || share(g) ? "Shift+Del forget" : "Shift+Del revoke") + (everyHostApp(g) ? " for every unsandboxed app" : ""));
     }
     keys.push("Esc back");
     return keys.join("  -  ");
@@ -220,6 +227,8 @@ function note(g, change, appNames) {
         return change === "remove" ? "Forgotten. " + appName(g, appNames) + " asks again the next time it is urgent." : "Denied. " + appName(g, appNames) + "’s badge stops pulsing.";
     if (projects(g))
         return change === "remove" ? "Forgotten. " + appName(g, appNames) + " asks again the next time it looks." : "Denied. " + appName(g, appNames) + " no longer sees your projects.";
+    if (share(g))
+        return change === "remove" ? "Forgotten. " + appName(g, appNames) + " asks again the next time it offers targets." : "Denied. " + appName(g, appNames) + " leaves Send to….";
     const who = g.app === "" ? "An unsandboxed app" : appName(g, appNames);
     const done = change === "remove" ? "Revoked" : change === "no" ? "Denied" : "Set to ask";
     return done + ". " + who + " keeps what it already has open until it asks again.";
