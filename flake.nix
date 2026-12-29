@@ -406,6 +406,13 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # The palette's list of every badge (#563): its rows and keys,
+          # offscreen.
+          palette-badges = import ./nix/tests/palette-badges.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # App badges' logic (#561): who needs you, the Apps box's chips,
           # the palette's pills, offscreen.
           badges = import ./nix/tests/badges.nix {

@@ -111,4 +111,66 @@ TestCase {
         compare(Badges.windowFor(windows, "", entryOf), null);
         compare(Badges.windowFor(null, "x", null), null);
     }
+
+    // A chip's click, or Enter on the palette's badge row (#563): its
+    // window, else a launch from its desktop entry, else nothing.
+    function test_activate() {
+        const windows = [{ address: "0x2", class: "TelegramDesktop" }];
+        const entries = {
+            TelegramDesktop: { id: "org.telegram.desktop" },
+            "org.telegram.desktop": { id: "org.telegram.desktop", execString: "telegram-desktop" },
+            thunderbird: { id: "thunderbird", execString: "thunderbird", workingDirectory: "", runInTerminal: false }
+        };
+        const entryOf = id => entries[id] ?? null;
+        let calls = [];
+        let listErr = null;
+        const call = (method, params, cb) => {
+            calls.push({ method: method, params: params });
+            if (method === "window.list")
+                cb(listErr, listErr ? null : windows);
+            else if (cb)
+                cb(null, null);
+        };
+        let acted = [];
+        const done = a => acted.push(a);
+
+        // A window: focused.
+        Badges.activate(chat, call, entryOf, done);
+        compare(calls.map(c => c.method), ["window.list", "window.focus"]);
+        compare(calls[1].params, { address: "0x2" });
+        compare(acted, [true]);
+
+        // No window: launched, named for its entry.
+        calls = [];
+        acted = [];
+        Badges.activate(mail, call, entryOf, done);
+        compare(calls.map(c => c.method), ["window.list", "app.launch"]);
+        compare(calls[1].params.exec, "thunderbird");
+        compare(calls[1].params.name, "thunderbird");
+        compare(calls[1].params.cwd, undefined);
+        compare(calls[1].params.terminal, undefined);
+        compare(acted, [true]);
+
+        // Neither a window nor an entry to start: nothing.
+        calls = [];
+        acted = [];
+        Badges.activate(signal, call, entryOf, done);
+        compare(calls.map(c => c.method), ["window.list"]);
+        compare(acted, [false]);
+
+        // window.list failed: launched instead.
+        calls = [];
+        acted = [];
+        listErr = { message: "down" };
+        Badges.activate(chat, call, entryOf, done);
+        compare(calls.map(c => c.method), ["window.list", "app.launch"]);
+        compare(acted, [true]);
+
+        // No badge: nothing is asked.
+        calls = [];
+        acted = [];
+        Badges.activate(null, call, entryOf, done);
+        compare(calls, []);
+        compare(acted, [false]);
+    }
 }
