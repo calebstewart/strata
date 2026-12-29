@@ -1,6 +1,6 @@
 # External permissions
 
-An app built on several of strata's surfaces would otherwise see one Access card for each, the first time it uses that surface: one for [Projects1](external-projects.md), one for the urgent pulse of its [badge](external-badges.md), one for its [palette commands](external-commands.md), one for its [share targets](external-share.md). With `Permissions1.Request`, it can ask for them all at once at startup, on one card with a checkbox for each. This page is the contract the app writes against.
+An app built on several of strata's surfaces would otherwise see one Access card for each, the first time it uses that surface: one for [Projects1](external-projects.md), one for the urgent pulse of its [badge](external-badges.md), one for its [palette commands](external-commands.md), one for its [share targets](external-share.md), one for each of its [overlay tiles](external-tiles.md). With `Permissions1.Request`, it can ask for them all at once at startup, on one card with a checkbox for each. This page is the contract the app writes against.
 
 Each item on the card is the same grant its surface's own card gives, described in the same words, and stored in the same place in the XDG permission store. The palette's Permissions mode lists and revokes it as before. The card adds no new kind of permission and no new way to manage one.
 
@@ -26,7 +26,7 @@ A Flatpak needs `--talk-name=art.calebstew.Strata.Permissions` in its `finish-ar
   <method name="Request">
     <arg name="app_id"   type="s"         direction="in"/>
     <arg name="items"    type="as"        direction="in"/>
-    <arg name="options"  type="a{sv}"     direction="in"/>   <!-- none yet -->
+    <arg name="options"  type="a{sv}"     direction="in"/>   <!-- tiles -->
     <arg name="request"  type="u"         direction="out"/>  <!-- 0: no card -->
     <arg name="results"  type="a{sa{sv}}" direction="out"/>
   </method>
@@ -42,7 +42,7 @@ The app calls strata, and strata answers with a signal sent to the app's connect
 Errors are `art.calebstew.Strata.Permissions1.Error.` followed by:
 
 - `UnknownApp`: the app id is not the caller's.
-- `Invalid`: no items, more than 16, an id given twice, an id that is not `[a-z0-9-]` (at most 32 characters), or options over 4 KiB.
+- `Invalid`: no items, more than 16, an id given twice, an id that is not `[a-z0-9-]` (at most 32 characters; a tile's is `tiles:` and then such an id), more than 4 tiles, or options over 4 KiB.
 - `InUse`: the app already has a card up.
 - `TooMany`: eight apps already have a card waiting.
 - `Unavailable`: strata-core could not reach the permission store.
@@ -59,8 +59,25 @@ Errors are `art.calebstew.Strata.Permissions1.Error.` followed by:
 | `share` | [share targets](external-share.md#approval), listed in a capture's Send to… | "Let <App> receive what you share?" |
 | `camera` | the Camera portal | the portal's: "Allow <App> to Use the Camera?" |
 | `screenshot` | the Screenshot portal, for one taken without you choosing it | the portal's: "Allow <App> to Take Screenshots?" |
+| `tiles` | [overlay tiles](external-tiles.md#approval), each asked for as `tiles:<tile-id>` | "Add a tile to the overlay?" |
 
-An overlay tile's grant is one per tile, and its card names the tile, so tiles are not asked for here.
+### Overlay tiles
+
+A tile's grant is one per tile, so `tiles` in `Known` means that this strata takes `tiles:<tile-id>` items: `tiles:sync` asks for the tile the app will register as `sync`. A request holds at most 4, as many tiles as an app may have. `tiles` on its own is not an item (`unsupported`, `unknown`). A strata without `tiles` in `Known` refuses the whole request as `Invalid` for an id with a `:`, so check `Known` first.
+
+The app describes each tile in the option `tiles`, an `a{sa{sv}}` from tile id to:
+
+| Key | Type | |
+|---|---|---|
+| `kind` | s | Required. `toggle`, `menu`, `button`, `text` or `slider`, as for [`Register`](external-tiles.md) |
+| `label` | s | The tile's label, plain text cut to 24 characters. Without one the card shows the tile id, as the tile's own card does |
+| `menu` | b | The toggle will have `items`. Default `false`; it changes nothing for the other kinds |
+
+The row reads as the tile's own card does: "Overlay tile “Sync”", "Toggle with a menu". There is no room for a description in the app's words. The label is stored with the answer, for the palette's Permissions mode.
+
+A tile with no entry in `tiles`, without a known `kind`, or with one of these keys of the wrong type comes back `unsupported` with the reason `invalid`, whatever Nix or the store say. The other items are asked for as usual. Unknown keys, and entries for tiles not asked for, are ignored.
+
+The answer is for the tile id: as with the tile's own card, a tile that registers later with another label or kind is not asked about again.
 
 ### The portals' permissions
 
@@ -108,16 +125,16 @@ A card that no shell showed stores nothing either (reason `unshown`), and the ne
 | Key | Type | |
 |---|---|---|
 | `result` | s | `approved`, `denied`, `pending` or `unsupported` |
-| `reason` | s | When it says more: `nix`, `stored` (answered before, or elsewhere while the card was up), `asking` (on the card now), `dismissed`, `unshown`, `unticked`, `unknown` (an id this strata does not know), `sandboxed` (a grant a Flatpak may not have), `unidentified` and `direct` (see [the portals' permissions](#the-portals-permissions)), `ask` (you chose to be asked every time), `store` (the store did not answer). Absent for an answer given on the card. |
+| `reason` | s | When it says more: `nix`, `stored` (answered before, or elsewhere while the card was up), `asking` (on the card now), `dismissed`, `unshown`, `unticked`, `unknown` (an id this strata does not know), `invalid` (a tile [not described properly](#overlay-tiles)), `sandboxed` (a grant a Flatpak may not have), `unidentified` and `direct` (see [the portals' permissions](#the-portals-permissions)), `ask` (you chose to be asked every time), `store` (the store did not answer). Absent for an answer given on the card. |
 | `omitted` | as | The lines of the grant this app does not get: `["terminal"]` for a Flatpak's `projects`. Absent when none. |
 
 The surfaces hear the store change as well. An app that has already registered with one gets its usual `Approval` signal there, and that surface's own card goes away. An app that registers later finds the answer at `Register`.
 
-**Set in Nix.** An answer in `programs.strata.permissions.projects`, `.attention`, `.commands`, `.share`, `.camera` or `.screenshot` comes first ([App permissions](configuration.md#app-permissions)). `true` is listed locked as "Set in Nix", `false` is left off the card, and the card never writes either to the store.
+**Set in Nix.** An answer in `programs.strata.permissions.projects`, `.attention`, `.commands`, `.share`, `.camera`, `.screenshot` or `.tiles` comes first ([App permissions](configuration.md#app-permissions)), and so does a tile placed with `programs.strata.overlay.tiles` or `.sliders`, which is allowed. `true` is listed locked as "Set in Nix", `false` is left off the card, and the card never writes either to the store.
 
 ## Compatibility
 
-`Permissions1` only grows (`camera` and `screenshot` came later, so check `Known`). A later strata can add ids, result keys, reasons and options. An app ignores keys it doesn't know, and an id this strata doesn't know comes back `unsupported` without failing the request. A change that would break an app ships as `Permissions2`, served beside `Permissions1` for at least one release.
+`Permissions1` only grows (`camera`, `screenshot` and `tiles` came later, so check `Known`). A later strata can add ids, result keys, reasons and options. An app ignores keys it doesn't know, and an id this strata doesn't know comes back `unsupported` without failing the request. A change that would break an app ships as `Permissions2`, served beside `Permissions1` for at least one release.
 
 ## From Python
 
@@ -158,4 +175,13 @@ async def main():
         await done                        # the card's answer
 
 asyncio.run(main())
+```
+
+To ask for a tile as well, once `Known` lists `tiles`:
+
+```python
+items = ["projects", "tiles:sync"]
+options = {"tiles": Variant("a{sa{sv}}", {
+    "sync": {"label": Variant("s", "Sync"), "kind": Variant("s", "toggle"), "menu": Variant("b", True)},
+})}
 ```

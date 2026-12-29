@@ -552,6 +552,17 @@ Item {
             grabImage(top).save(Out.dir + "/permissions.png");
         }
 
+        // An overlay tile's row (#577): its id goes back as it came.
+        function test_a_batch_tile_row() {
+            const d = batch(54, [{ id: "tiles:fan", name: "Overlay tile “Fan”", by: "stored" }]);
+            d.body.items = [{ id: "tiles:vpn", name: "Overlay tile “VPN”", lines: ["Toggle with a menu"] }];
+            show([d]);
+            compare(card.lockedRows[0].name, "Overlay tile “Fan”");
+            tryCompare(card, "armed", true, 2000);
+            keyClick(Qt.Key_Return);
+            compare(answers(), [{ id: 54, response: 0, results: { answer: "allow", allowed: ["tiles:vpn"] } }]);
+        }
+
         function test_the_card_draws() {
             show([camera(7, [top.remember, top.scope]), camera(8)]);
             tryCompare(card, "armed", true, 2000);

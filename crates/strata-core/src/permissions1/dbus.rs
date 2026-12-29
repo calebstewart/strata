@@ -9,7 +9,10 @@ use zbus::message::Header;
 use zbus::zvariant::{OwnedValue, Value};
 use zbus::Connection;
 
-use super::{Asker, Batch, Item, Refused, Results, Signals, INTERFACE, NAME, PATH, VERSION};
+use super::{
+    Asker, Batch, Item, Refused, Results, Signals, TileAsk, TileAsks, INTERFACE, NAME, PATH,
+    VERSION,
+};
 use crate::extapp::{self, AppName, BoxFuture, CallerOf, ClaimError, Grants};
 use crate::grants;
 use crate::portal::permissions::dbus::PermissionStoreProxy;
@@ -67,6 +70,20 @@ pub fn results_dict(results: &Results) -> HashMap<String, HashMap<String, OwnedV
         .collect()
 }
 
+/// The tiles described in `options`' `tiles` (`a{sa{sv}}`, by tile id). One
+/// not described properly is left out.
+pub fn tile_asks(options: &HashMap<String, OwnedValue>) -> TileAsks {
+    let Some(Value::Dict(said)) = options.get("tiles").map(|v| &**v) else {
+        return TileAsks::new();
+    };
+    said.iter()
+        .filter_map(|(id, tile)| {
+            let Value::Str(id) = id else { return None };
+            Some((id.to_string(), TileAsk::parse(&extapp::dict(tile, 0)?)?))
+        })
+        .collect()
+}
+
 type Reply = (u32, HashMap<String, HashMap<String, OwnedValue>>);
 
 pub struct Service {
@@ -87,7 +104,8 @@ impl Service {
         super::known()
     }
 
-    /// Asks for `items` for the caller's own `app_id`, on one card.
+    /// Asks for `items` for the caller's own `app_id`, on one card. The
+    /// tiles among them are described in `options` ([`tile_asks`]).
     async fn request(
         &self,
         #[zbus(header)] header: Header<'_>,
@@ -136,7 +154,7 @@ impl Service {
         };
         let (request, results) = self
             .batch
-            .request(&asker, &items)
+            .request(&asker, &items, &tile_asks(&options))
             .await
             .inspect_err(|r| tracing::warn!("permissions1: refused {app_id}: {r:?}"))?;
         // The sender may have left while it was looked up.
@@ -216,6 +234,10 @@ pub async fn start(
             });
             (p.id, g)
         })
+        .chain([(
+            grants::TILES,
+            Arc::new(extapp::Store::new(store.clone(), crate::tiles::TABLE)) as Arc<dyn Grants>,
+        )])
         .collect();
     batch.attach(tables, Arc::new(Bus(connection.clone())));
     let owners = follow_owners(connection.clone(), batch.clone()).await;

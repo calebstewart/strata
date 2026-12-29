@@ -127,6 +127,13 @@ fn rig_with(store: Store, nix: &[(&str, &str, bool)]) -> Rig {
             });
             (p.id, g)
         })
+        .chain([(
+            grants::TILES,
+            Arc::new(Table {
+                store: store.clone(),
+                table: tiles::TABLE,
+            }) as Arc<dyn Grants>,
+        )])
         .collect();
     let signals = Arc::new(FakeSignals::default());
     batch.attach(tables, signals.clone());
@@ -165,7 +172,9 @@ fn result(results: &Results, id: &str) -> (&'static str, Option<&'static str>) {
 
 impl Rig {
     async fn ask(&self, items: &[&str]) -> Result<(u32, Results), Refused> {
-        self.batch.request(&asker(APP, OWNER), &ids(items)).await
+        self.batch
+            .request(&asker(APP, OWNER), &ids(items), &TileAsks::new())
+            .await
     }
 
     fn cards(&self) -> Vec<Value> {
@@ -258,7 +267,8 @@ fn known_is_the_registry() {
             "commands",
             "share",
             "camera",
-            "screenshot"
+            "screenshot",
+            "tiles"
         ]
     );
 }
@@ -475,7 +485,11 @@ async fn a_flatpak_is_not_offered_the_terminal() {
     let r = rig();
     let mut a = asker(APP, OWNER);
     a.sandboxed = true;
-    let (_, results) = r.batch.request(&a, &ids(&["projects"])).await.unwrap();
+    let (_, results) = r
+        .batch
+        .request(&a, &ids(&["projects"]), &TileAsks::new())
+        .await
+        .unwrap();
     assert_eq!(results["projects"].omitted, ["terminal"]);
     let lines = r.card().await["body"]["items"][0]["lines"].clone();
     assert_eq!(lines, json!(grants::PROJECTS.lines("Agents", true).0));
@@ -495,13 +509,18 @@ async fn one_card_an_app_and_eight_apps() {
             .request(
                 &asker(&format!("org.example.A{i}"), &format!(":1.{}", 20 + i)),
                 &ids(&["projects"]),
+                &TileAsks::new(),
             )
             .await
             .unwrap();
     }
     assert!(matches!(
         r.batch
-            .request(&asker("org.example.Late", ":1.99"), &ids(&["projects"]))
+            .request(
+                &asker("org.example.Late", ":1.99"),
+                &ids(&["projects"]),
+                &TileAsks::new()
+            )
             .await,
         Err(Refused::TooMany(_))
     ));
@@ -681,7 +700,11 @@ async fn an_app_the_portal_does_not_know_gets_no_portal_row() {
     r.set("screenshot", "screenshot", "yes");
     let mut a = asker(APP, OWNER);
     a.portal = false;
-    let (request, results) = r.batch.request(&a, &ids(&PORTALS)).await.unwrap();
+    let (request, results) = r
+        .batch
+        .request(&a, &ids(&PORTALS), &TileAsks::new())
+        .await
+        .unwrap();
     assert_eq!(request, 0);
     for id in PORTALS {
         assert_eq!(result(&results, id), ("unsupported", Some("unidentified")));
@@ -689,7 +712,7 @@ async fn an_app_the_portal_does_not_know_gets_no_portal_row() {
     // strata's own are asked for all the same.
     let (request, _) = r
         .batch
-        .request(&a, &ids(&["camera", "projects"]))
+        .request(&a, &ids(&["camera", "projects"]), &TileAsks::new())
         .await
         .unwrap();
     assert_eq!(request, 1);
@@ -706,7 +729,11 @@ async fn a_flatpak_with_every_device_gets_no_camera_row() {
     let mut a = asker(APP, OWNER);
     a.sandboxed = true;
     a.all_devices = true;
-    let (_, results) = r.batch.request(&a, &ids(&PORTALS)).await.unwrap();
+    let (_, results) = r
+        .batch
+        .request(&a, &ids(&PORTALS), &TileAsks::new())
+        .await
+        .unwrap();
     assert_eq!(result(&results, "camera"), ("unsupported", Some("direct")));
     assert_eq!(result(&results, "screenshot"), ("pending", Some("asking")));
     assert_eq!(r.card().await["body"]["items"].as_array().unwrap().len(), 1);
@@ -732,7 +759,7 @@ async fn ask_every_time_is_kept() {
 
 #[test]
 fn a_portals_values_are_read_as_the_portal_does() {
-    let of = |p: &Permission, v: &[&str]| Held::of(p, Some(&ids(v)));
+    let of = |p: &Permission, v: &[&str]| Held::of(p.portal, Some(&ids(v)));
     let camera = &grants::CAMERA;
     assert_eq!(of(camera, &["yes"]), Held::Approved);
     assert_eq!(of(camera, &["no"]), Held::Denied);
@@ -740,7 +767,7 @@ fn a_portals_values_are_read_as_the_portal_does() {
     for unset in [&["yes", "x"][..], &["maybe"], &[]] {
         assert_eq!(of(camera, unset), Held::None, "{unset:?}");
     }
-    assert_eq!(Held::of(camera, None), Held::None);
+    assert_eq!(Held::of(camera.portal, None), Held::None);
     // strata's own tables have no `ask`.
     assert_eq!(of(&grants::PROJECTS, &["ask"]), Held::None);
 }
@@ -776,4 +803,241 @@ async fn the_portals_answers_in_nix_are_the_batchs() {
     assert_eq!(request, 0);
     assert_eq!(result(&results, "camera"), ("approved", Some("nix")));
     assert_eq!(result(&results, "screenshot"), ("denied", Some("nix")));
+}
+
+/// The tiles as the app describes them on the bus.
+fn described(tiles: &[(&str, zbus::zvariant::Value<'static>)]) -> TileAsks {
+    let map: HashMap<String, zbus::zvariant::Value<'static>> = tiles
+        .iter()
+        .map(|(id, v)| ((*id).to_owned(), v.try_clone().unwrap()))
+        .collect();
+    let value = zbus::zvariant::Value::from(map);
+    dbus::tile_asks(&HashMap::from([(
+        "tiles".to_owned(),
+        value.try_to_owned().unwrap(),
+    )]))
+}
+
+fn tile(label: &str, kind: &str, menu: bool) -> zbus::zvariant::Value<'static> {
+    use zbus::zvariant::Value as V;
+    V::from(HashMap::from([
+        ("label".to_owned(), V::from(label.to_owned())),
+        ("kind".to_owned(), V::from(kind.to_owned())),
+        ("menu".to_owned(), V::from(menu)),
+    ]))
+}
+
+impl Rig {
+    async fn ask_tiles(&self, items: &[&str], tiles: &TileAsks) -> Result<(u32, Results), Refused> {
+        self.batch
+            .request(&asker(APP, OWNER), &ids(items), tiles)
+            .await
+    }
+}
+
+#[test]
+fn tile_items_are_checked() {
+    let longest = format!("tiles:{}", "x".repeat(tiles::TILE_ID_MAX));
+    assert!(check_items(&ids(&["projects", "tiles:cpu", &longest])).is_ok());
+    // The bare kind is an id this strata does not ask for, as it was.
+    assert!(check_items(&ids(&["tiles"])).is_ok());
+    let too_long = format!("{longest}x");
+    for bad in [
+        "tiles:",
+        "tiles:Cpu",
+        "tiles:a/b",
+        "tiles:a:b",
+        "x:cpu",
+        &too_long,
+    ] {
+        assert!(
+            matches!(check_items(&ids(&[bad])), Err(Refused::Invalid(_))),
+            "{bad}"
+        );
+    }
+    let mut items: Vec<String> = (0..tiles::PER_APP_MAX)
+        .map(|i| format!("tiles:t{i}"))
+        .collect();
+    assert!(check_items(&items).is_ok());
+    items.push("tiles:more".into());
+    assert!(matches!(check_items(&items), Err(Refused::Invalid(_))));
+}
+
+#[test]
+fn tiles_are_read_from_the_options() {
+    use zbus::zvariant::Value as V;
+    let bad = |k: &str, v: V<'static>| {
+        let mut m = HashMap::from([("kind".to_owned(), V::from("text"))]);
+        m.insert(k.to_owned(), v);
+        V::from(m)
+    };
+    let got = described(&[
+        ("ok", tile("a\nb\u{202e}c", "toggle", true)),
+        ("long", tile(&"x".repeat(40), "text", false)),
+        ("bare", bad("color", V::from("red"))),
+        ("kindless", V::from(HashMap::from([("label", "x")]))),
+        ("odd", tile("x", "window", false)),
+        ("label", bad("label", V::from(3))),
+        ("menu", bad("menu", V::from("yes"))),
+        ("string", V::from("x")),
+    ]);
+    let mut kept: Vec<&str> = got.keys().map(String::as_str).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, ["bare", "long", "ok"]);
+    assert_eq!(
+        got["ok"],
+        TileAsk {
+            label: "a bc".into(),
+            kind: tiles::Kind::Toggle,
+            menu: true
+        }
+    );
+    assert_eq!(got["long"].label.chars().count(), tiles::LABEL_MAX);
+    assert_eq!(got["bare"].label, "");
+    // Not a dictionary at all, or none.
+    let odd = HashMap::from([("tiles".to_owned(), V::from("x").try_to_owned().unwrap())]);
+    assert!(dbus::tile_asks(&odd).is_empty());
+    assert!(dbus::tile_asks(&HashMap::new()).is_empty());
+}
+
+#[tokio::test]
+async fn a_tile_row_says_what_its_own_card_says_and_is_stored_as_its_own() {
+    let r = rig();
+    let asks = described(&[
+        ("vpn", tile("VPN", "toggle", true)),
+        ("cpu", tile("", "text", false)),
+    ]);
+    let (request, results) = r
+        .ask_tiles(&["tiles:vpn", "tiles:cpu", "projects"], &asks)
+        .await
+        .unwrap();
+    assert!(request > 0);
+    assert_eq!(result(&results, "tiles:vpn"), ("pending", Some("asking")));
+    let items = r.card().await["body"]["items"].clone();
+    assert_eq!(items[0]["id"], "projects");
+    assert_eq!(
+        items[1],
+        json!({"id": "tiles:vpn", "name": "Overlay tile \u{201c}VPN\u{201d}", "lines": ["Toggle with a menu"]})
+    );
+    // No label: its id, as on its own card.
+    assert_eq!(
+        items[2],
+        json!({"id": "tiles:cpu", "name": "Overlay tile \u{201c}cpu\u{201d}", "lines": ["Information only"]})
+    );
+    let props = tiles::Props {
+        label: "VPN".into(),
+        items: vec![tiles::Item::default()],
+        ..Default::default()
+    };
+    let own = tiles::card_body("Agents", "vpn", tiles::Kind::Toggle, &props);
+    assert_eq!(own["body"], items[1]["lines"][0]);
+    r.answer(0, json!({"answer": "allow", "allowed": ["tiles:vpn"]}))
+        .await;
+    let (_, _, results) = r.answered().await.remove(0);
+    assert_eq!(result(&results, "tiles:vpn"), ("approved", None));
+    assert_eq!(result(&results, "tiles:cpu"), ("pending", Some("unticked")));
+    assert_eq!(
+        r.answers(),
+        [(
+            tiles::TABLE.to_owned(),
+            format!("{APP}/vpn"),
+            APP.to_owned(),
+            true,
+            "VPN".to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn deny_all_and_not_now_are_a_tiles_too() {
+    let asks = described(&[("vpn", tile("VPN", "button", false))]);
+    let r = rig();
+    r.ask_tiles(&["tiles:vpn"], &asks).await.unwrap();
+    r.answer(1, json!({})).await;
+    r.answered().await;
+    assert!(r.answers().is_empty());
+    let (request, results) = r.ask_tiles(&["tiles:vpn"], &asks).await.unwrap();
+    assert_eq!(request, 0);
+    assert_eq!(
+        result(&results, "tiles:vpn"),
+        ("pending", Some("dismissed"))
+    );
+
+    let r = rig();
+    r.ask_tiles(&["tiles:vpn"], &asks).await.unwrap();
+    r.answer(0, json!({"answer": "deny"})).await;
+    let (_, _, results) = r.answered().await.remove(0);
+    assert_eq!(result(&results, "tiles:vpn"), ("denied", None));
+    let (request, results) = r.ask_tiles(&["tiles:vpn"], &asks).await.unwrap();
+    assert_eq!(request, 0);
+    assert_eq!(result(&results, "tiles:vpn"), ("denied", Some("stored")));
+}
+
+#[tokio::test]
+async fn a_tile_not_described_is_unsupported() {
+    // Whatever Nix and the store say.
+    let key = format!("{APP}/nixed");
+    let r = rig_with(Store::default(), &[("tiles", &key, true)]);
+    r.set(tiles::TABLE, &format!("{APP}/held"), "yes");
+    let (request, results) = r
+        .ask(&[
+            "tiles:new",
+            "tiles:nixed",
+            "tiles:held",
+            "tiles",
+            "projects",
+        ])
+        .await
+        .unwrap();
+    assert!(request > 0);
+    for id in ["tiles:new", "tiles:nixed", "tiles:held"] {
+        assert_eq!(result(&results, id), ("unsupported", Some("invalid")));
+    }
+    assert_eq!(result(&results, "tiles"), ("unsupported", Some("unknown")));
+    let body = r.card().await["body"].clone();
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(body["granted"], json!([]));
+}
+
+#[tokio::test]
+async fn a_tiles_answers_in_nix_and_the_store_come_first() {
+    let (on, off) = (format!("{APP}/on"), format!("{APP}/off"));
+    // Another app's tile of the same id is not this one's.
+    let r = rig_with(
+        Store::default(),
+        &[
+            ("tiles", &on, true),
+            ("tiles", &off, false),
+            ("tiles", "org.example.Other/new", true),
+        ],
+    );
+    r.set(tiles::TABLE, &on, "no");
+    r.set(tiles::TABLE, &format!("{APP}/held"), "yes");
+    let asks = described(&[
+        ("on", tile("On", "text", false)),
+        ("off", tile("Off", "text", false)),
+        ("held", tile("Held", "text", false)),
+        ("new", tile("New", "slider", false)),
+    ]);
+    let (_, results) = r
+        .ask_tiles(&["tiles:on", "tiles:off", "tiles:held", "tiles:new"], &asks)
+        .await
+        .unwrap();
+    assert_eq!(result(&results, "tiles:on"), ("approved", Some("nix")));
+    assert_eq!(result(&results, "tiles:off"), ("denied", Some("nix")));
+    assert_eq!(result(&results, "tiles:held"), ("approved", Some("stored")));
+    assert_eq!(result(&results, "tiles:new"), ("pending", Some("asking")));
+    let body = r.card().await["body"].clone();
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        body["granted"],
+        json!([
+            {"id": "tiles:on", "name": "Overlay tile \u{201c}On\u{201d}", "by": "nix"},
+            {"id": "tiles:held", "name": "Overlay tile \u{201c}Held\u{201d}", "by": "stored"},
+        ])
+    );
+    r.answer(0, json!({"answer": "deny"})).await;
+    r.answered().await;
+    let written: Vec<String> = r.answers().into_iter().map(|a| a.1).collect();
+    assert_eq!(written, [format!("{APP}/new")]);
 }

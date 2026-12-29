@@ -142,7 +142,7 @@ impl Kind {
     }
 
     /// The Access card's line naming the kind.
-    fn card_words(self, has_items: bool) -> &'static str {
+    pub fn card_words(self, has_items: bool) -> &'static str {
         match self {
             Self::Toggle if has_items => "Toggle with a menu",
             Self::Toggle => "Toggle",
@@ -154,13 +154,18 @@ impl Kind {
     }
 }
 
-/// The Access card's body: who wants which tile, and of what kind.
-pub fn card_body(name: &str, id: &str, kind: Kind, props: &Props) -> Value {
-    let label = if props.label.is_empty() {
+/// What a card calls a tile: its label, else its id.
+pub fn shown_label<'a>(label: &'a str, id: &'a str) -> &'a str {
+    if label.is_empty() {
         id
     } else {
-        props.label.as_str()
-    };
+        label
+    }
+}
+
+/// The Access card's body: who wants which tile, and of what kind.
+pub fn card_body(name: &str, id: &str, kind: Kind, props: &Props) -> Value {
+    let label = shown_label(&props.label, id);
     Dialog {
         title: CARD_TITLE.into(),
         subtitle: format!("{name} wants a tile: \u{201c}{label}\u{201d}"),

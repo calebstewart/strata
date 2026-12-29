@@ -20,9 +20,10 @@
 //! background without asking, so a row would spare no card and unticking it
 //! would stop nothing.
 //!
-//! Only grants that are one per app are here. An overlay tile's is one per
-//! tile, and its card names the tile's label and kind, which are known only
-//! when it registers, so tiles are not (yet) asked for ahead.
+//! The entries of [`ALL`] are the grants that are one per app. An overlay
+//! tile's is one per tile, and its card names the tile's label and kind, so
+//! its row ([`TILES`], #577) is built for each request from what the app
+//! says of the tile ([`crate::permissions1::TileAsk`]).
 
 /// Where an app's answer is kept under the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,7 +252,17 @@ pub const SCREENSHOT: Permission = Permission {
     portal: true,
 };
 
-/// Every grant an app can ask for ahead, in the order a card lists them.
+/// The overlay tiles' kind ([`crate::tiles`]), asked for as `tiles:<tile-id>`.
+/// Not a [`Permission`]: each tile is a grant of its own.
+pub const TILES: &str = "tiles";
+
+/// What Permissions mode calls the tile labelled `label`.
+pub fn tile_name(label: &str) -> String {
+    format!("Overlay tile \u{201c}{label}\u{201d}")
+}
+
+/// Every grant that is one per app, in the order a card lists them. A card's
+/// tiles come after them.
 pub const ALL: &[Permission] = &[PROJECTS, ATTENTION, COMMANDS, SHARE, CAMERA, SCREENSHOT];
 
 pub fn get(id: &str) -> Option<&'static Permission> {
@@ -286,7 +297,8 @@ mod tests {
             assert!(seen.insert(p.id), "{} twice", p.id);
             assert_eq!(get(p.id).map(|q| q.table), Some(p.table));
         }
-        assert!(get("tiles").is_none());
+        // One per tile, not one per app.
+        assert!(get(TILES).is_none());
         // The portal allows it unasked (see the module docs).
         assert!(get("background").is_none());
     }

@@ -319,6 +319,16 @@ TestCase {
         compare(Batch.toggled(rows, 9), rows);
     }
 
+    // An overlay tile's id has a colon (#577): opaque here, sent back as is.
+    function test_batch_tiles() {
+        const rows = Batch.initialRows({
+            items: [{ id: "tiles:vpn", name: "Overlay tile “<b>VPN</b>”", lines: ["Toggle with a menu"] }, { id: "tiles:cpu", name: "Overlay tile “cpu”", lines: ["Information only"] }]
+        });
+        compare(rows[0].name, "Overlay tile “<b>VPN</b>”");
+        compare(Batch.answer(4, Batch.allow, Batch.toggled(rows, 1)), { id: 4, response: 0, results: { answer: "allow", allowed: ["tiles:vpn"] } });
+        compare(Batch.lockedRows({ granted: [{ id: "tiles:fan", name: "Overlay tile “Fan”", by: "stored" }] }), [{ id: "tiles:fan", name: "Overlay tile “Fan”", state: "Allowed" }]);
+    }
+
     function test_batch_buttons() {
         let rows = Batch.initialRows(batchBody);
         compare(Batch.buttons(rows).map(b => [b.label, b.available]), [["Allow 3", true], ["Deny all", true], ["Not now", true]]);
