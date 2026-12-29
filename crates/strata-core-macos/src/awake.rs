@@ -26,6 +26,11 @@ const PART: &str = "awake";
 /// The longest it may be turned on for: a week.
 const MAX_MINUTES: u32 = 7 * 24 * 60;
 
+/// How long the agents' hold stays without one that works once the agent host
+/// is gone. Its background tasks may run on, but are not known until it is
+/// back.
+const HOST_GRACE_MS: i64 = 60_000;
+
 /// What is held, and as what `pmset -g assertions` shows it.
 type Hold = (Kind, &'static str);
 
@@ -59,6 +64,9 @@ struct Inner {
     switch: Switch,
     locked: bool,
     agents: Vec<Holder>,
+    host_attached: bool,
+    /// The host went away, and may come back until then (unix ms).
+    host_awaited: Option<i64>,
     held: Option<(Hold, u32)>,
     /// Why macOS refused what should be held.
     error: Option<String>,
@@ -179,9 +187,21 @@ impl Awake {
         Ok(inner.to_json())
     }
 
-    /// The agent sessions that work now.
-    pub fn set_agents(&self, agents: Vec<Holder>) {
+    /// The agent sessions that work now, as far as is known without the host
+    /// if it is not attached. Told at least once a minute
+    /// ([`strata_agents::keep_awake::TICK`]), which also ends the grace.
+    pub fn set_agents(&self, agents: Vec<Holder>, host_attached: bool) {
         let mut inner = self.lock();
+        let now = (self.clock)();
+        if host_attached {
+            inner.host_awaited = None;
+        } else if inner.host_attached {
+            inner.host_awaited = Some(now + HOST_GRACE_MS);
+        }
+        inner.host_attached = host_attached;
+        if agents.is_empty() && inner.host_awaited.is_some_and(|until| now < until) {
+            return;
+        }
         inner.agents = agents;
         self.settle(&mut inner);
     }
@@ -437,7 +457,7 @@ mod tests {
     #[test]
     fn working_agents_keep_the_mac_up_but_not_the_screens() {
         let k = kit();
-        k.awake.set_agents(vec![working("a")]);
+        k.awake.set_agents(vec![working("a")], true);
         assert_eq!(k.mac.held(), agents());
         let part = k.part();
         assert_eq!(part["on"], false);
@@ -451,7 +471,38 @@ mod tests {
         k.awake.look();
         assert_eq!(k.mac.held(), agents());
         assert_eq!(k.mac.mac().fewest, Some(1));
-        k.awake.set_agents(Vec::new());
+        k.awake.set_agents(Vec::new(), true);
+        assert!(k.mac.held().is_empty());
+    }
+
+    #[test]
+    fn the_agents_hold_waits_a_while_for_the_host() {
+        let k = kit();
+        k.awake.set_agents(vec![working("a")], true);
+        // Its background task is not known without the host.
+        k.awake.set_agents(Vec::new(), false);
+        assert_eq!(k.mac.held(), agents());
+        assert_eq!(k.part()["holders"][0]["app"], "session a");
+        // Back, and it works on.
+        k.awake.set_agents(vec![working("a")], true);
+        assert_eq!(k.mac.mac().taken, 1);
+
+        // Back, and it does not.
+        k.awake.set_agents(Vec::new(), false);
+        k.awake.set_agents(Vec::new(), true);
+        assert!(k.mac.held().is_empty());
+
+        // Not back in time.
+        k.awake.set_agents(vec![working("a")], true);
+        k.awake.set_agents(Vec::new(), false);
+        pass(1);
+        k.awake.set_agents(Vec::new(), false);
+        assert!(k.mac.held().is_empty());
+
+        // One in a terminal needs no host.
+        k.awake.set_agents(vec![working("b")], false);
+        assert_eq!(k.mac.held(), agents());
+        k.awake.set_agents(Vec::new(), false);
         assert!(k.mac.held().is_empty());
     }
 
@@ -494,7 +545,7 @@ mod tests {
         assert_eq!(k.part()["on"], false);
         assert_eq!(k.part()["error"], Value::Null);
 
-        k.awake.set_agents(vec![working("a")]);
+        k.awake.set_agents(vec![working("a")], true);
         assert_eq!(k.part()["error"], "no");
         assert_eq!(k.part()["holders"][0]["held"], false);
         k.mac.mac().refuses = false;

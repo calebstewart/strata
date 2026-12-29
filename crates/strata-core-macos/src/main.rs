@@ -166,8 +166,8 @@ async fn run(config: Config) -> Result<(), String> {
             agents.clone(),
             hub.clone(),
             config.agents_keep_awake.max_hours,
-            move |holders, _| {
-                awake.set_agents(holders);
+            move |holders, attached| {
+                awake.set_agents(holders, attached);
                 std::future::ready(())
             },
         ));

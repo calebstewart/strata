@@ -212,6 +212,8 @@ public final class PaletteModel {
     }
 
     public func update(awake: Awake) {
+        // Also sent for each tool an agent runs, which is not shown.
+        guard awake != self.awake else { return }
         self.awake = awake
         if isOpen { refresh() }
     }

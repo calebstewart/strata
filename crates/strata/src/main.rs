@@ -2462,7 +2462,13 @@ fn describe_awake(part: &Value) -> String {
         }
         text.push_str(&format!(" (stops {})", what.join(", ")));
         if holder["held"] != json!(true) {
-            text.push_str(" [not held while locked]");
+            // An app's goes with the lock, an agent's only when refused or
+            // for a suspend.
+            text.push_str(if holder["source"] == "agent" {
+                " [not held now]"
+            } else {
+                " [not held while locked]"
+            });
         }
     }
     text
@@ -2484,7 +2490,7 @@ fn describe_switch(part: &Value) -> String {
     };
     let mut line = format!("keep awake is on {how}");
     if let Some(err) = part["error"].as_str() {
-        line.push_str(&format!(" (but logind refused the inhibitor: {err})"));
+        line.push_str(&format!(" (but it was refused: {err})"));
     } else if part["locked"] == json!(true) {
         line.push_str(" (locked: the screens may go off, the machine stays up)");
     }
