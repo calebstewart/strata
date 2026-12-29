@@ -43,7 +43,8 @@ app.setActivationPolicy(.accessory)
 app.mainMenu = editMenu()
 
 let daemon = Daemon(socket: Daemon.defaultSocket())
-let palette = PaletteModel(backend: daemon, apps: InstalledApps())
+let palette = PaletteModel(
+    backend: daemon, apps: InstalledApps(), actions: SystemActions())
 let panel = PalettePanel(model: palette, theme: config.theme)
 var aerospace: AeroSpace?
 

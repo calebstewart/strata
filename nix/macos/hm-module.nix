@@ -93,7 +93,7 @@ in
     default = true;
     description = ''
       Run Strata.app, which draws strata's surfaces on macOS: so far the
-      palette of projects, windows and apps, on {option}`binds.palette`.
+      palette of projects, windows, apps and power actions, on {option}`binds.palette`.
     '';
   };
 
@@ -154,12 +154,14 @@ in
                   dark = theme.scheme cfg.colors == "dark";
                   projects = theme.projectColours cfg.colors;
                   inherit (theme.roles cfg.colors)
+                    background
                     surface
                     surfaceHigh
                     foreground
                     text2
                     text3
                     accent
+                    error
                     ;
                 };
               }}"

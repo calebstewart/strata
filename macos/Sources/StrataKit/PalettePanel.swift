@@ -46,6 +46,8 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
 
     public override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, !isComposing, let command = Command(event) {
+            // Holding Enter down would confirm what it chose.
+            if case .choose = command, event.isARepeat { return }
             return perform(command)
         }
         super.sendEvent(event)
