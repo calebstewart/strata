@@ -170,6 +170,35 @@ Item {
             compare(answers(), [{ id: 1, response: 0, results: { choices: {} } }]);
         }
 
+        // #588: a host app's question says a denial is not enforced, and is
+        // answered as any other.
+        function test_a_host_apps_card_says_a_denial_is_not_enforced() {
+            show([camera(60)]);
+            compare(card.advisoryNote, "");
+            const plain = card.implicitHeight;
+            const host = camera(61);
+            host.body.advisory = true;
+            show([host]);
+            compare(card.advisoryNote, "Not enforced if denied");
+            // The frontend's own words stay.
+            compare(card.bodyText, "Camera access can be changed at any time from the privacy settings.");
+            tryVerify(() => card.implicitHeight > plain);
+            keyClick(Qt.Key_Escape);
+            compare(answers(), [{ id: 61, response: 1 }]);
+        }
+
+        // Permissions1's card says it on the rows it is true of, not on top.
+        function test_a_batch_row_says_a_denial_is_not_enforced() {
+            show([batch(62)]);
+            const plain = card.implicitHeight;
+            const host = batch(63);
+            host.body.items[0].advisory = true;
+            show([host]);
+            compare(card.advisoryNote, "");
+            compare(card.grantRows.map(r => r.advisory), [true, false]);
+            tryVerify(() => card.implicitHeight > plain);
+        }
+
         function test_esc_denies_at_once() {
             show([camera(2)]);
             keyClick(Qt.Key_Escape);
@@ -545,7 +574,9 @@ Item {
         }
 
         function test_the_batch_card_draws() {
-            show([batch(53, [{ id: "commands", name: "Palette commands", by: "nix" }])]);
+            const d = batch(53, [{ id: "commands", name: "Palette commands", by: "nix" }]);
+            d.body.items[0].advisory = true;
+            show([d]);
             compare(card.lockedRows, [{ id: "commands", name: "Palette commands", state: "Set in Nix" }]);
             tryCompare(card, "armed", true, 2000);
             wait(100);
@@ -564,7 +595,9 @@ Item {
         }
 
         function test_the_card_draws() {
-            show([camera(7, [top.remember, top.scope]), camera(8)]);
+            const host = camera(7, [top.remember, top.scope]);
+            host.body.advisory = true;
+            show([host, camera(8)]);
             tryCompare(card, "armed", true, 2000);
             wait(100);
             grabImage(top).save(Out.dir + "/card.png");

@@ -175,6 +175,7 @@ pub fn card_body(name: &str, id: &str, kind: Kind, props: &Props) -> Value {
         icon: String::new(),
         modal: true,
         choices: Vec::new(),
+        advisory: false,
     }
     .view()
 }

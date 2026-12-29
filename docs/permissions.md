@@ -63,6 +63,8 @@ There is no anonymous app here: a claim that doesn't hold is refused.
 
 The palette's Permissions mode marks a denied host app "not enforced" for the portals' permissions and for Projects (an app that runs as you can find your folders itself). It goes by what is installed now: an id counts as sandboxed when it is an installed Flatpak or starts with `snap.`, and no host app has the same id. An app it can't find is marked too, which claims less rather than more. It does not look for holes in a sandbox.
 
+The card says it before you answer: "Not enforced if denied", for the same permissions and the same apps. The portal hands strata only the app's id, so its cards go by what is installed too. strata's own services know who is calling, and go by that.
+
 ## Every permission
 
 "Asked" is asked once, on strata's card, and remembered under the app's id. All unidentified host apps share one answer.
@@ -121,5 +123,5 @@ Answers are kept by app id, and nothing here rewrites, moves or deletes one.
 | | GNOME Settings 51 | KDE 6.8 | strata |
 |---|---|---|---|
 | Host apps' portal answers | not shown | mostly shown only where there is one | shown where there is one |
-| Says they aren't enforced | a banner on each host app's page | no such wording found | on the denied row |
+| Says they aren't enforced | a banner on each host app's page | no such wording found | on the card, and on the denied row |
 | The empty id | not shown | not found | "Unidentified apps" |

@@ -130,13 +130,22 @@ pub async fn start(
     notifications: Option<Arc<notification::Intake>>,
     defaults: Arc<chooser::Defaults>,
     files: Option<Arc<files::rpc::Files>>,
+    sandbox_of: permissions::sandbox::SandboxOf,
 ) -> Option<Backend> {
     publish(&hub, ServerStatus::Starting);
     // The interfaces, before the name.
     let built = builder
         .serve_at(PATH, settings::Interface(settings.clone()))
         .and_then(|b| b.serve_at(PATH, screenshot::Interface(capture)))
-        .and_then(|b| b.serve_at(PATH, access::Interface(dialogs.clone())))
+        .and_then(|b| {
+            b.serve_at(
+                PATH,
+                access::Interface {
+                    dialogs: dialogs.clone(),
+                    sandbox_of,
+                },
+            )
+        })
         .and_then(|b| match &notifications {
             Some(intake) => b.serve_at(PATH, notification::Interface::new(intake.clone())),
             None => Ok(b),

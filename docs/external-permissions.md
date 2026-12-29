@@ -108,7 +108,7 @@ The other portals' permissions are not asked for here. A Flatpak that asks to ru
 
 ## The card
 
-`Request` shows one card, "Let <App> use these?", with a row for each item still to ask about. A row has the grant's name and its own card's lines word for word (a Flatpak's `projects` row leaves out the terminal, as its own card does, and a `share` row lists the targets the app has set, if it set any). Every row starts ticked. The grants the app already has are listed below them, locked, as "Allowed" or "Set in Nix".
+`Request` shows one card, "Let <App> use these?", with a row for each item still to ask about. A row has the grant's name and its own card's lines word for word (a Flatpak's `projects` row leaves out the terminal, as its own card does, and a `share` row lists the targets the app has set, if it set any). For an app outside a sandbox, the `projects`, `camera` and `screenshot` rows add "Not enforced if denied" ([What a "no" is worth](permissions.md#what-a-no-is-worth)). Every row starts ticked. The grants the app already has are listed below them, locked, as "Allowed" or "Set in Nix".
 
 - **Allow N** stores `yes` for the ticked rows. An unticked row stores nothing and stays pending: its own card (for `camera` and `screenshot`, the portal's) asks when the app first uses that surface.
 - **Deny all** stores `no` for every row. A denied grant is never asked again, by this card or its own: the portal then refuses the camera and screenshots without asking.

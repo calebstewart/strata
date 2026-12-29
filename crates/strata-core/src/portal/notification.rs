@@ -1161,6 +1161,7 @@ mod tests {
             Some(intake.clone()),
             Arc::new(super::super::chooser::Defaults { mimeapps: None }),
             None,
+            crate::portal::tests::sandboxes(),
         )
         .await
         .unwrap();

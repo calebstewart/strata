@@ -472,6 +472,7 @@ pub fn card_body(name: &str, targets: &[Target]) -> Value {
         icon: String::new(),
         modal: true,
         choices: Vec::new(),
+        advisory: false,
     }
     .view()
 }

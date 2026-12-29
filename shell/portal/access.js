@@ -63,6 +63,14 @@ function answer(id, granted, values) {
     return granted ? { id: id, response: 0, results: { choices: values } } : { id: id, response: 1 };
 }
 
+// Beside a question whose denial does not bind the app (`advisory` in an
+// `access` body, or in a `permissions` item): it runs outside a sandbox, so
+// it could do it without asking (#588; docs/permissions.md). The palette's
+// Permissions mode says "not enforced" of the stored denial.
+function advisoryNote(asked) {
+    return asked?.advisory === true ? "Not enforced if denied" : "";
+}
+
 // The header: the desktop entry's name, else the app id, else "An app";
 // the app id beneath only when it is not already the name.
 function header(entryName, appId) {

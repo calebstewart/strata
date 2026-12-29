@@ -301,6 +301,7 @@ pub fn card_body(name: &str, sandboxed: bool) -> Value {
         icon: String::new(),
         modal: true,
         choices: Vec::new(),
+        advisory: !sandboxed && crate::grants::PROJECTS.advisory,
     }
     .view()
 }
