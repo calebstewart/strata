@@ -58,7 +58,7 @@ flowchart TB
 ## Surfaces
 
 - **Agent window.** One per project, an ordinary window that AeroSpace tiles beside the terminals, with a tab for each session. It holds the conversation, the reply box, and questions and permission requests. Closing it never stops an agent.
-- **strata is an ordinary app with a Dock icon.** AeroSpace then tiles its agent windows by itself, and leaves the palette and status line alone. The Dock is hidden, so the icon is rarely seen. **Known cost:** strata appears in Cmd+Tab. **Rejected:** an app without an icon, whose windows float until strata asks AeroSpace to tile them.
+- **strata is an ordinary app with a Dock icon.** AeroSpace then tiles its agent windows by itself, and leaves the palette and status line alone. The Dock is hidden, so the icon is rarely seen. Until there are agent windows, the app has no icon. **Known cost:** strata appears in Cmd+Tab. **Rejected:** an app without an icon, whose windows float until strata asks AeroSpace to tile them.
 - **Status line.** A 3px panel at the top of each monitor, one segment per open project, with AeroSpace's top gap set to 3 so that nothing covers it.
 - **Menu bar.** Hidden completely, so not even the pointer brings it back.
   - **How:** SkyLight, a private macOS framework, can make the menu bar fully transparent. yabai offers this as `menubar_opacity 0.0`. strata would make the same call itself, in one small module.
@@ -156,9 +156,8 @@ strata cannot intercept other apps' notifications on macOS and does not try to. 
 ## Packaging
 
 - **A flake** with packages for the daemon and CLI, the agent host and the app, and the Linux desktop's home-manager module, which serves both systems so that a configuration shared between them imports it once. It adds strata's callback and keys to `programs.aerospace.settings`, where your own win. It will also hide the Dock.
-- **The app is built with Apple's Command Line Tools**, not the Swift in nixpkgs, which is too old for the current SDK (5.10.1 with the 14.4 SDK, against 6.4.4 on this Mac). This works because the Nix sandbox is off here.
-  - **Known cost:** the app build is impure, so it depends on the installed tools and cannot be built by a sandboxed builder.
-  - **Fallback:** the flake fetches a prebuilt app from a release.
+- **The app is built with the Swift in nixpkgs** (6.4.2), so neither Xcode nor Apple's Command Line Tools are needed and the build is an ordinary Nix one.
+  - **Known cost:** it is held to the macOS 26 SDK. From 27, SwiftUI's `@State` is a macro whose compiler plugin comes only with Apple's own tools.
 - **Ad-hoc signing in v1.** This Mac has no signing identity. If strata ever needs a privacy permission, it needs a stable certificate first, or each rebuild may lose the grant.
 
 ## Left to macOS
@@ -171,7 +170,8 @@ On the target Mac (macOS 27.2.1), 2026-12-29:
 
 | Checked | Result |
 |---|---|
-| Swift app without Xcode | A SwiftUI view with `@Observable` and `glassEffect` compiled with the Command Line Tools |
+| Swift app without Xcode | The app with the first palette (#606) builds and runs its tests in Nix, with nixpkgs' Swift |
+| Palette speed | On screen in 30 ms and filled after 56 ms (one run, debug build), with the app in front unchanged |
 | Global hotkey | Registered with neither Accessibility nor Input Monitoring granted. Three holds of Ctrl+Shift+Space each reported a press and a release |
 | Palette focus | Opened by an app already running in the background, a non-activating panel became the key window while Ghostty stayed frontmost, and Ghostty had focus after it closed. Typing into such a panel worked in a separate run, where the app was active because it had just been launched from a terminal |
 | AeroSpace speed | About 50 ms per CLI query (10 runs) |
@@ -208,5 +208,5 @@ Still to test, before building on them:
 
 - **AeroSpace is in beta**, and strata depends on its CLI output. The version is pinned by the flake.
 - **Security software or a management policy can block an ad-hoc signed app.** AeroSpace, which is ad-hoc signed too, runs here today.
-- **macOS updates.** They can break the private menu bar call, and a Command Line Tools update can break the app build. Neither affects the daemon or running agents.
+- **macOS updates.** They can break the private menu bar call. That does not affect the daemon or running agents.
 - **The conversation view is a lot of UI.** Markdown, code, diffs and long histories must stay fast in SwiftUI. Test it early with a long real transcript.
