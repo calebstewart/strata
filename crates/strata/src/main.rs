@@ -423,6 +423,15 @@ enum AgentCommand {
     /// Stop a hosted agent: end its turn and close its Claude Code process.
     /// It keeps its conversation; the next prompt resumes it.
     Stop { id: String },
+    /// Send a hosted agent a prompt. One that is working takes it into its
+    /// turn or as the next one; a stopped one is resumed first. Its
+    /// design's and review's unsent notes go with it.
+    Prompt {
+        id: String,
+        /// The prompt (several words are joined by spaces).
+        #[arg(required = true)]
+        prompt: Vec<String>,
+    },
     /// Rename a hosted agent: its title in strata and its Claude Code
     /// session's name. Its branch and worktree keep their name.
     Rename {
@@ -1518,6 +1527,14 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Agent(AgentCommand::Stop { id }) => {
             call(&mut client, "agent.stop", json!({ "id": id }))?;
+        }
+        Command::Agent(AgentCommand::Prompt { id, prompt }) => {
+            let reply = call(
+                &mut client,
+                "agent.prompt",
+                json!({ "id": id, "prompt": prompt.join(" ") }),
+            )?;
+            print_or(json_out, &reply, || format!("sent to {id}"));
         }
         Command::Agent(AgentCommand::Rename { id, title }) => {
             let reply = call(
@@ -3727,6 +3744,13 @@ mod tests {
             Command::Agent(AgentCommand::Rename { ref title, .. }) if title == &["Fix", "it"]
         ));
         assert!(Cli::try_parse_from(["strata", "agent", "rename", "claude-code:s1"]).is_err());
+        let cli = Cli::try_parse_from(["strata", "agent", "prompt", "claude-code:s1", "go", "on"])
+            .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Agent(AgentCommand::Prompt { ref prompt, .. }) if prompt == &["go", "on"]
+        ));
+        assert!(Cli::try_parse_from(["strata", "agent", "prompt", "claude-code:s1"]).is_err());
         let cli =
             Cli::try_parse_from(["strata", "notifications", "focus", "notes", "--off"]).unwrap();
         assert!(matches!(
