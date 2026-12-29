@@ -189,19 +189,11 @@ let
       preCheck = null;
       postInstall = null;
 
-      # target/, without the stub crates: their fingerprints, so cargo
-      # builds the real ones whatever the files' times say, and the files
-      # cargo copies beside the profile's deps/ (binaries the install hook
-      # would take for the package's).
+      # target/, without the stub crates, in either of cargo's build-dir
+      # layouts (#575): see deps-drop-stubs.sh.
       installPhase = ''
         runHook preInstall
-        find target -type d -name .fingerprint | while read -r fingerprints; do
-          find "$(dirname "$fingerprints")" -maxdepth 1 -type f -delete
-          for name in ${lib.escapeShellArgs memberNames}; do
-            find "$fingerprints" -maxdepth 1 -regextype posix-extended \
-              -regex ".*/$name-[0-9a-f]{16}" -exec rm -r {} +
-          done
-        done
+        bash ${./deps-drop-stubs.sh} target ${lib.escapeShellArgs memberNames}
         mv target $out
         runHook postInstall
       '';
