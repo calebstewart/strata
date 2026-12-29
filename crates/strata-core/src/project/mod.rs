@@ -35,7 +35,6 @@ mod monitors;
 pub mod rpc;
 pub mod scratch;
 pub mod scratch_panel;
-pub mod store;
 pub mod terminal;
 pub mod time;
 
@@ -56,6 +55,7 @@ use crate::spawn::Spawner;
 use crate::state::StateHub;
 use crate::store::Store;
 use store::{ProjectRow, TerminalRow};
+pub use strata_base::store::projects::{self as store, project_root};
 use terminal::ProcFs;
 
 /// How long a closed terminal's row is kept before it is forgotten. When the
@@ -2016,25 +2016,6 @@ fn window_infos(
             })
         })
         .collect()
-}
-
-/// The repository root containing `path` (the nearest ancestor with a
-/// `.git`), or the directory itself when it is not in a repository.
-pub fn project_root(path: &Path) -> Result<PathBuf, RpcError> {
-    let path = path
-        .canonicalize()
-        .map_err(|e| RpcError::invalid_params(format!("{}: {e}", path.display())))?;
-    if !path.is_dir() {
-        return Err(RpcError::invalid_params(format!(
-            "{} is not a directory",
-            path.display()
-        )));
-    }
-    Ok(path
-        .ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .unwrap_or(&path)
-        .to_owned())
 }
 
 #[cfg(test)]

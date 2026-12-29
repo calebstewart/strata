@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::state::StateHub;
+use crate::store::projects::merge_time;
 
 const S: i64 = 1000;
 const MIN: i64 = 60 * S;
@@ -352,7 +353,7 @@ fn merge_adds_day_by_day() {
     f.time.focus(project(2, "Home"), t + MIN);
     f.time.tick(t + 3 * MIN);
     f.time.focus(None, t + 3 * MIN);
-    merge(&f.store.conn(), 1, 2).unwrap();
+    merge_time(&f.store.conn(), 1, 2).unwrap();
     assert_eq!(seconds(&f, 1, t), 0);
     assert_eq!(seconds(&f, 2, t), 180);
 }

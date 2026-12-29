@@ -1788,6 +1788,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-core-macos"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "strata-agents",
+ "strata-base",
+ "strata-ipc",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "strata-idle"
 version = "0.1.0"
 dependencies = [

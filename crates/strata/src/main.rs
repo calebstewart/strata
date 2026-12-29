@@ -2546,7 +2546,14 @@ fn format_minutes(minutes: i64) -> String {
 }
 
 fn call(client: &mut Client, method: &str, params: Value) -> Result<Value, String> {
-    client.call(method, params).map_err(|e| e.to_string())
+    client.call(method, params).map_err(|e| match e {
+        strata_ipc::ClientError::Rpc(e)
+            if cfg!(target_os = "macos") && e.code == strata_ipc::codes::METHOD_NOT_FOUND =>
+        {
+            format!("{method} is not available on macOS")
+        }
+        e => e.to_string(),
+    })
 }
 
 /// A path (anything that exists here, made absolute since the daemon does

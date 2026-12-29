@@ -124,7 +124,22 @@ fn agent_pid() -> Option<i64> {
     None
 }
 
+/// `comm` and parent pid, from `ps`: macOS has no `/proc`.
+#[cfg(target_os = "macos")]
+fn stat(pid: i64) -> Option<(String, i64)> {
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (ppid, path) = text.trim().split_once(' ')?;
+    // A path, or a login shell's name with a dash before it.
+    let comm = path.trim().rsplit('/').next()?.trim_start_matches('-');
+    Some((comm.to_owned(), ppid.parse().ok()?))
+}
+
 /// `comm` and parent pid from `/proc/<pid>/stat`.
+#[cfg(not(target_os = "macos"))]
 fn stat(pid: i64) -> Option<(String, i64)> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let open = text.find('(')?;

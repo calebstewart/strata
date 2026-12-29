@@ -1,5 +1,5 @@
 {
-  description = "strata: a Hyprland desktop built around terminals, browser views and agents";
+  description = "strata: a desktop built around terminals, browser views and agents";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -28,6 +28,8 @@
         "aarch64-linux"
       ];
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      # The same, and `darwin` for macOS.
+      withDarwin = darwin: f: forAllSystems f // { aarch64-darwin = darwin; };
 
       mkPackages = pkgs: {
         strata = pkgs.callPackage ./nix/package.nix {
@@ -92,9 +94,15 @@
             exec python3 -I ${./nix/affected.py} --system ${pkgs.stdenv.hostPlatform.system} "$@"
           '';
         };
+
+      # strata on macOS (#601): so far the daemon and the CLI.
+      darwin = import ./nix/macos {
+        inherit self home-manager formatter;
+        pkgs = nixpkgs.legacyPackages.aarch64-darwin;
+      };
     in
     {
-      packages = forAllSystems (
+      packages = withDarwin darwin.packages (
         pkgs:
         let
           packages = mkPackages pkgs;
@@ -120,6 +128,7 @@
       overlays.default = final: _prev: mkPackages final;
 
       homeModules.default = homeModule;
+      homeModules.darwin = darwin.homeModule;
       homeManagerModules.default = homeModule;
 
       # The system half (nix/nixos-module.nix): the battery's charge limit,
@@ -130,7 +139,7 @@
       # that want the same colours elsewhere.
       lib.theme = import ./nix/theme.nix { inherit lib; };
 
-      formatter = forAllSystems formatter;
+      formatter = withDarwin darwin.formatter formatter;
 
       apps = forAllSystems (pkgs: {
         affected = {
@@ -140,7 +149,7 @@
         };
       });
 
-      checks = forAllSystems (
+      checks = withDarwin darwin.checks (
         pkgs:
         mkPackages pkgs
         // {
@@ -662,7 +671,7 @@
         }
       );
 
-      devShells = forAllSystems (
+      devShells = withDarwin darwin.devShells (
         pkgs:
         let
           packages = mkPackages pkgs;
