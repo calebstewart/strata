@@ -16,19 +16,33 @@ pub struct Config {
     pub database: Option<PathBuf>,
 }
 
+/// Asks the running Ghostty for a window. `open -na` would start a second
+/// Ghostty, which also restores the first one's windows. The directory is an
+/// argument, never part of the script.
+const GHOSTTY: [&str; 16] = [
+    "/usr/bin/osascript",
+    "-e",
+    "on run argv",
+    "-e",
+    "tell application \"Ghostty\"",
+    "-e",
+    "set cfg to new surface configuration",
+    "-e",
+    "set initial working directory of cfg to item 1 of argv",
+    "-e",
+    "new window with configuration cfg",
+    "-e",
+    "end tell",
+    "-e",
+    "end run",
+    "{dir}",
+];
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             aerospace: "aerospace".into(),
-            terminal: [
-                "/usr/bin/open",
-                "-na",
-                "Ghostty",
-                "--args",
-                "--working-directory={dir}",
-            ]
-            .map(String::from)
-            .to_vec(),
+            terminal: GHOSTTY.map(String::from).to_vec(),
             database: None,
         }
     }

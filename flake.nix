@@ -97,7 +97,12 @@
 
       # strata on macOS (#601): so far the daemon and the CLI.
       darwin = import ./nix/macos {
-        inherit self home-manager formatter;
+        inherit
+          self
+          home-manager
+          formatter
+          homeModule
+          ;
         pkgs = nixpkgs.legacyPackages.aarch64-darwin;
       };
     in
@@ -128,7 +133,6 @@
       overlays.default = final: _prev: mkPackages final;
 
       homeModules.default = homeModule;
-      homeModules.darwin = darwin.homeModule;
       homeManagerModules.default = homeModule;
 
       # The system half (nix/nixos-module.nix): the battery's charge limit,

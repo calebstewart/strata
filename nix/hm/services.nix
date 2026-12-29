@@ -422,12 +422,14 @@ let
 in
 {
   # Shared with hm/palette.nix, which needs the same path to address the
-  # running shell over IPC. Set unconditionally: `_module.args` must not
+  # running shell over IPC. In a module of its own: `_module.args` must not
   # depend on `cfg.enable`, or a module that sets `programs.strata.enable`
-  # and takes `pkgs` recurses (pkgs comes from _module.args). The value is
-  # lazy, so nothing is built unless the palette bind reads it.
+  # and takes `pkgs` recurses (pkgs comes from _module.args), nor on the
+  # system (../hm-module.nix), for the same reason. The value is lazy, so
+  # nothing is built unless the palette bind reads it.
+  imports = [ { _module.args.strataShellConfig = shellConfig; } ];
+
   config = lib.mkMerge [
-    { _module.args.strataShellConfig = shellConfig; }
     (lib.mkIf cfg.enable {
       # The weather widget needs somewhere to forecast for (#406).
       warnings =
@@ -447,10 +449,6 @@ in
           backend in programs.strata.portals.routes, or remove it.
         '';
       assertions = [
-        {
-          assertion = pkgs.stdenv.hostPlatform.isLinux;
-          message = "programs.strata only runs on Linux.";
-        }
         {
           # The colours moved (#520); options.nix keeps the old slots, hidden.
           assertion = lib.all (slot: cfg.palette.${slot} == null) theme.slots;

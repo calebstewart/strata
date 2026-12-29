@@ -1,7 +1,5 @@
-# strata on macOS (#601): the daemon as a launchd agent, and
-# the `strata` command. The Linux desktop has its own module (../hm-module.nix)
-# and shares none of these options yet.
-{ self }:
+# strata on macOS (#601): the daemon as a launchd agent, and the `strata`
+# command. Imported by ../hm-module.nix, whose options it shares.
 {
   config,
   lib,
@@ -10,44 +8,47 @@
 }:
 let
   cfg = config.programs.strata;
+  terminal = lib.getName cfg.terminal.package;
 in
 {
-  imports = [ ./aerospace.nix ];
-
-  options.programs.strata = {
-    enable = lib.mkEnableOption "strata, a desktop for projects and coding agents";
-
-    package = lib.mkOption {
-      type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.strata;
-      defaultText = lib.literalExpression "strata.packages.\${system}.strata";
-      description = "The package with strata-core-macos and the strata command.";
-    };
-
-    terminal = lib.mkOption {
-      type = lib.types.nonEmptyListOf lib.types.str;
-      default = [
-        "/usr/bin/open"
-        "-na"
-        "Ghostty"
-        "--args"
-        "--working-directory={dir}"
-      ];
-      description = ''
-        The command that opens a project's first terminal. `{dir}` is replaced
-        by the project's directory.
-      '';
-    };
+  options.programs.strata.macos.terminalCommand = lib.mkOption {
+    type = with lib.types; nullOr (nonEmptyListOf str);
+    default =
+      if
+        lib.elem terminal [
+          "ghostty"
+          "ghostty-bin"
+        ]
+      then
+        null
+      else
+        [
+          "/usr/bin/open"
+          "-na"
+          terminal
+          "--args"
+          "--working-directory={dir}"
+        ];
+    defaultText = lib.literalMD ''
+      for Ghostty, `null`; else `open -na` with {option}`terminal.package`'s
+      name and `--working-directory={dir}`
+    '';
+    example = [
+      "/usr/bin/open"
+      "-na"
+      "kitty"
+      "--args"
+      "--directory={dir}"
+    ];
+    description = ''
+      On macOS, the command that opens a project's first terminal. `{dir}` is
+      replaced by the project's directory. `null` asks Ghostty for a window by
+      AppleScript: `open -na` starts a second Ghostty, which also restores the
+      first one's windows. macOS asks once whether strata may control Ghostty.
+    '';
   };
 
-  config = lib.mkIf cfg.enable {
-    assertions = [
-      {
-        assertion = pkgs.stdenv.hostPlatform.isDarwin;
-        message = "strata's homeModules.darwin is for macOS: use homeModules.default on Linux.";
-      }
-    ];
-
+  config = lib.mkIf (cfg.enable && pkgs.stdenv.hostPlatform.isDarwin) {
     home.packages = [ cfg.package ];
 
     launchd.agents.strata-core = {
@@ -56,10 +57,14 @@ in
         ProgramArguments = [
           (lib.getExe' cfg.package "strata-core-macos")
           "--config"
-          "${(pkgs.formats.json { }).generate "strata-core-macos.json" {
-            aerospace = lib.getExe' cfg.aerospace.package "aerospace";
-            inherit (cfg) terminal;
-          }}"
+          "${(pkgs.formats.json { }).generate "strata-core-macos.json" (
+            {
+              aerospace = lib.getExe' cfg.aerospace.package "aerospace";
+            }
+            // lib.optionalAttrs (cfg.macos.terminalCommand != null) {
+              terminal = cfg.macos.terminalCommand;
+            }
+          )}"
         ];
         KeepAlive = true;
         RunAtLoad = true;

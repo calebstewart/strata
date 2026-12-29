@@ -4,15 +4,11 @@
   pkgs,
   home-manager,
   formatter,
+  homeModule,
 }:
 let
   strata = pkgs.callPackage ../package.nix {
     rev = self.shortRev or self.dirtyShortRev or null;
-  };
-
-  homeModule = {
-    _file = "${self}/nix/macos/hm-module.nix";
-    imports = [ (import ./hm-module.nix { inherit self; }) ];
   };
 
   home =
@@ -34,8 +30,6 @@ let
     };
 in
 {
-  inherit homeModule;
-
   packages = {
     inherit strata;
     default = strata;
@@ -68,12 +62,12 @@ in
             };
           };
           programs.strata.binds.previous-project.mods = [
-            "shift"
-            "alt"
+            "SHIFT"
+            "ALT"
           ];
           programs.strata.binds.mine = {
             key = "tab";
-            command = "close";
+            aerospace = "close";
           };
         };
         off = settings {

@@ -914,6 +914,19 @@ Everything here but `agents.spend.weeklyAlertUsd` defaults to on when `programs.
 
 Enabling `programs.claude-code` gives `~/.claude/settings.json` to home-manager. By default the file becomes a read-only link, so settings Claude Code writes itself (`/config`, `/model`) no longer stick. `programs.claude-code.mutableSettings = true` merges the declared settings into a writable file instead. Without the home-manager module, see [agents.md](agents.md#terminal-agents) for the hook snippet.
 
+## macOS
+
+strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds` and `terminal.package`. The rest do nothing there. It also has its own:
+
+| Option | Default | |
+|---|---|---|
+| `aerospace.enable` | AeroSpace's `enable` | Write strata's callback and binds into `programs.aerospace.settings`. Your own settings and keys win |
+| `aerospace.package` | `programs.aerospace.package` | The `aerospace` command the daemon runs |
+| `binds.<name>.aerospace` | | The AeroSpace command, for a bind of your own. `key` is spelled as AeroSpace does (`tab`, `leftSquareBracket`) |
+| `macos.terminalCommand` | from `terminal.package` | Opens a project's first terminal; `{dir}` is its directory. `null`, the default for Ghostty, asks the running Ghostty for a window, and macOS asks once whether strata may control it |
+
+The only bind so far is `previous-project`, on `Mod+Tab`.
+
 ## Packages
 
 `package` (daemon and CLI), `shellPackage`, `lock.package`, `sidecarPackage` and `quickshellPackage` default to the flake's own builds. Override them only to patch strata.
