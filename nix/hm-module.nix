@@ -61,7 +61,8 @@
 # options exist (`onLinux`). The macOS desktop is ./macos, and shares
 # hm/options.nix: a configuration for both imports this one module. The options
 # it reads are `enable`, `package`, `modifier`, `binds`, `keymap.enable`,
-# `terminal.package`, and its own `aerospace.*` and `macos.*`.
+# `terminal.package`, `sidecarPackage`, `agents.host.enable`,
+# `agents.host.claude`, and its own `aerospace.*` and `macos.*`.
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.

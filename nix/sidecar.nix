@@ -42,7 +42,7 @@ python3Packages.buildPythonApplication {
   meta = {
     description = "Agent host for strata: runs hosted Claude Code agents through the Agent SDK";
     homepage = "https://github.com/calebstewart/strata";
-    platforms = lib.platforms.linux;
+    platforms = lib.platforms.linux ++ lib.platforms.darwin;
     mainProgram = "strata-sidecar";
   };
 }

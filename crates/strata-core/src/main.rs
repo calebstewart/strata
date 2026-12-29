@@ -331,7 +331,7 @@ async fn run(config: Config) -> Result<(), String> {
         store.clone(),
         hub.clone(),
         agents::adapter::Adapters::builtin(),
-        "/proc",
+        agents::process::Processes::system(),
     );
     agents.use_git(config.git.clone());
     agents.use_github(agents::github::Github {

@@ -5,6 +5,7 @@
 //! The design and what is left to build: #601.
 
 mod aerospace;
+mod clipboard;
 mod config;
 mod project;
 mod wm;
@@ -14,6 +15,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
+use strata_agents::adapter::Adapters;
+use strata_agents::attachment::Stage;
+use strata_agents::github::Github;
+use strata_agents::process::Processes;
+use strata_agents::upgrade::CommandRestarter;
+use strata_agents::AgentService;
 use strata_base::rpc::{self, Registry};
 use strata_base::spawn::ProcessSpawner;
 use strata_base::state::StateHub;
@@ -105,6 +112,26 @@ async fn run(config: Config) -> Result<(), String> {
             "protocol": strata_ipc::PROTOCOL_VERSION,
         }),
     );
+    let agents = AgentService::new(
+        store.clone(),
+        hub.clone(),
+        Adapters::builtin(),
+        Processes::system(),
+    );
+    agents.use_git(config.git);
+    agents.use_github(Github {
+        gh: config.gh,
+        ..Default::default()
+    });
+    agents.use_claude(config.claude);
+    if let Some(dir) = Stage::default_dir() {
+        agents.use_attachments(Stage::new(dir, Box::new(clipboard::Pasteboard::default())));
+    }
+    if let Some(build) = config.agent_host.build {
+        agents.use_host_build(build, Arc::new(CommandRestarter(config.agent_host.restart)));
+    }
+    tokio::spawn(agents.clone().run());
+
     let projects = project::ProjectService::new(
         store,
         hub.clone(),
@@ -114,9 +141,12 @@ async fn run(config: Config) -> Result<(), String> {
         &home,
     )?;
 
+    agents.use_terminals(Arc::new(project::HandOffTerminals(projects.clone())));
+
     let mut registry = Registry::new();
     rpc::register_core(&mut registry, hub.clone());
     project::register(&mut registry, &projects);
+    strata_agents::rpc::register(&mut registry, agents);
 
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(POLL);

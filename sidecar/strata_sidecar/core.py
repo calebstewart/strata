@@ -14,6 +14,7 @@ import itertools
 import json
 import logging
 import os
+import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -46,15 +47,26 @@ class ConnectionClosed(Exception):
     """strata-core went away while a request was waiting."""
 
 
+def strata_dir() -> Path | None:
+    """The directory strata-core's socket and staged attachments are in, if
+    there is one: `$XDG_RUNTIME_DIR/strata`, or on macOS
+    `~/Library/Application Support/strata` (strata-ipc's `data_dir`)."""
+    if sys.platform == "darwin":
+        home = os.environ.get("HOME")
+        return Path(home, "Library", "Application Support", "strata") if home else None
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    return Path(runtime, "strata") if runtime else None
+
+
 def socket_path() -> Path:
-    """Where strata-core listens: `$STRATA_SOCKET`, or
-    `$XDG_RUNTIME_DIR/strata/core.sock` (as the strata CLI decides)."""
+    """Where strata-core listens: `$STRATA_SOCKET`, or `core.sock` in
+    `strata_dir()` (as the strata CLI decides)."""
     if path := os.environ.get("STRATA_SOCKET"):
         return Path(path)
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if not runtime:
-        raise RuntimeError("neither STRATA_SOCKET nor XDG_RUNTIME_DIR is set")
-    return Path(runtime) / "strata" / "core.sock"
+    if (directory := strata_dir()) is None:
+        unset = "HOME" if sys.platform == "darwin" else "XDG_RUNTIME_DIR"
+        raise RuntimeError(f"neither STRATA_SOCKET nor {unset} is set")
+    return directory / "core.sock"
 
 
 class Connection:

@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use super::*;
 use crate::wm::{Monitor, Window, Workspace};
 
@@ -170,6 +168,26 @@ fn opens_the_repository_around_a_path_once() {
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].0[1], format!("--dir={}", repo.display()));
     assert_eq!(started[0].1, repo);
+}
+
+#[tokio::test]
+async fn a_hand_off_runs_on_its_projects_workspace() {
+    let t = setup();
+    let a = t.s.open_path(&t.repo("a"), false).unwrap().project;
+    t.s.open_key("1", false).unwrap();
+    let worktree = t.dir.path().join("work tree");
+    let command = vec!["claude".to_owned(), "--resume".to_owned()];
+    HandOffTerminals(t.s.clone())
+        .open(Some(a.id), worktree.clone(), command)
+        .await
+        .unwrap();
+    assert_eq!(t.shown(), ["*a", "6"]);
+    let started = t.terminals.0.lock().unwrap();
+    let (argv, cwd) = &started[0];
+    assert_eq!(cwd, &worktree);
+    assert_eq!(argv[1], format!("--dir={}", worktree.display()));
+    assert_eq!(argv[2..5], ["-e", "/bin/zsh", "-lc"]);
+    assert_eq!(argv[6..], ["claude", "--resume"]);
 }
 
 #[test]

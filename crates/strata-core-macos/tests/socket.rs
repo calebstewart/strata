@@ -142,6 +142,11 @@ fn projects_over_the_socket_and_across_a_restart() {
     client.call("project.list", Value::Null).unwrap();
     client.call("wm.changed", Value::Null).unwrap();
 
+    assert_eq!(client.call("agent.list", json!({})).unwrap(), json!([]));
+    let spawn = json!({"cwd": repo, "prompt": "hello"});
+    let refused = client.call("agent.spawn", spawn).unwrap_err();
+    assert!(refused.to_string().contains("strata-sidecar"), "{refused}");
+
     let second = start(dir).output().unwrap();
     assert!(!second.status.success());
     let stderr = String::from_utf8_lossy(&second.stderr);

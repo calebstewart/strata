@@ -78,6 +78,7 @@ pub mod messages;
 pub mod model;
 pub mod phone;
 pub mod plan;
+pub mod process;
 pub mod pull_request;
 pub mod pulls;
 pub mod receipts;
@@ -97,6 +98,8 @@ pub mod title;
 pub mod upgrade;
 pub mod working;
 pub mod worktree;
+
+use process::Processes;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -389,8 +392,7 @@ pub struct AgentService {
     store: Store,
     hub: Arc<StateHub>,
     adapters: Adapters,
-    /// `/proc`, or a fake one in tests.
-    proc_root: PathBuf,
+    processes: Processes,
     inner: Mutex<Inner>,
     transitions: broadcast::Sender<Transition>,
     /// The attached agent host, if any. Never locked together with `inner`.
@@ -465,7 +467,7 @@ impl AgentService {
         store: Store,
         hub: Arc<StateHub>,
         adapters: Adapters,
-        proc_root: impl Into<PathBuf>,
+        processes: impl Into<Processes>,
     ) -> Arc<Self> {
         let mut agents: BTreeMap<String, Agent> = match store::load(&store.conn()) {
             Ok(agents) => agents.into_iter().map(|a| (a.id.clone(), a)).collect(),
@@ -609,7 +611,7 @@ impl AgentService {
             store,
             hub,
             adapters,
-            proc_root: proc_root.into(),
+            processes: processes.into(),
             inner: Mutex::new(Inner {
                 agents,
                 worktrees,
@@ -943,7 +945,7 @@ impl AgentService {
         }
         if let Some(pid) = pid.filter(|p| *p > 1) {
             if agent.process.map(|(p, _)| p) != Some(pid) {
-                if let Some(start) = process_start(&self.proc_root, pid) {
+                if let Some(start) = self.processes.start(pid) {
                     agent.process = Some((pid, start));
                     dirty = true;
                 }
@@ -1233,7 +1235,7 @@ impl AgentService {
             }
             match agent.process {
                 Some((pid, start)) => {
-                    if process_start(&self.proc_root, pid) == Some(start) {
+                    if self.processes.start(pid) == Some(start) {
                         continue;
                     }
                     let from = agent.state;
@@ -1408,17 +1410,6 @@ impl AgentService {
             self.host_wake.notify_one();
         }
     }
-}
-
-/// The start time of `pid` (clock ticks after boot), which together with
-/// the pid identifies a process: pids are reused, start times are not.
-fn process_start(proc_root: &Path, pid: i64) -> Option<u64> {
-    let text = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
-    // The command name is in parentheses and may contain anything, so
-    // count fields after the last ')'. starttime is field 22; the text
-    // after ')' starts at field 3.
-    let rest = &text[text.rfind(')')? + 1..];
-    rest.split_whitespace().nth(22 - 3)?.parse().ok()
 }
 
 #[cfg(test)]

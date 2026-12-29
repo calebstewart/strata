@@ -453,6 +453,18 @@ When something an agent runs uses too much memory, the kernel kills the largest 
 - **The limits need the memory controller delegated to the user manager.** NixOS and most distributions delegate it (`systemctl show user@$UID.service -p DelegateControllers` lists `memory`). Without it the scopes still run but nothing is limited, and the agent host logs a warning. If the host cannot start scopes at all, it runs agents as before and logs why (`journalctl --user -u strata-sidecar`).
 - **Agents in terminals.** Their limits are left to you: each terminal already has a scope of its own.
 
+## On macOS
+
+[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting one, answering its requests, merging, a pull request, a hand-off. There is no agent window yet; send a prompt with `strata call agent.prompt '{"id": "...", "prompt": "..."}'`. Turn them on with `programs.strata.agents.host.enable`.
+
+What differs from Linux:
+
+- launchd runs the agent host, as `strata-sidecar`. A switch leaves it alone, as on Linux, and the daemon restarts it once no agent is busy. To restart it yourself, which stops running turns: `launchctl kickstart -k gui/$UID/strata-sidecar`.
+- There are no [memory limits](#memory-limits): macOS has nothing like a cgroup to put an agent's processes in.
+- Attachments are staged in `~/Library/Application Support/strata/attachments`. An image is pasted as PNG if the app copied it as TIFF.
+- A hand-off opens a terminal on the project's workspace. In Ghostty the window stays after Claude Code exits, until you press a key. strata follows a session in a terminal only if you add the [hooks](#terminal-agents) by hand.
+- [Remote access](#remote-access) and design mode's viewer are not available, and nothing keeps the Mac awake while an agent works.
+
 ## CLI
 
 ```sh
