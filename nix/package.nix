@@ -166,8 +166,29 @@ let
         "strata-core-macos"
       ];
 
+  # The dependencies' sources, used where they are in the store. Nixpkgs'
+  # hook copies them into the build directory, which macOS names differently
+  # for every build (there is no sandbox to hide that). Cargo then sees every
+  # source a build script watches as gone, and compiles that crate and all
+  # that use it again, so `deps` would be of no use. The copy itself takes
+  # up to a minute where a virus scanner looks at each of its 16000 files.
+  vendored = rustPlatform.importCargoLock common.cargoLock;
+  storedSources = lib.optionalAttrs macos {
+    # Within the source, so a link, which the hook resolves.
+    cargoVendorDir = "cargo-vendor-dir";
+    postUnpack = ''
+      ln -s ${vendored} "$sourceRoot/cargo-vendor-dir"
+    '';
+    # The hook's config has it relative to the build directory.
+    prePatch = ''
+      substituteInPlace ../.cargo/config.toml \
+        --replace-fail '"cargo-vendor-dir"' '"${vendored}"'
+    '';
+  };
+
   variant =
     common
+    // storedSources
     // (if testsOnly then tests else package)
     // {
       cargoBuildFlags = crates;
