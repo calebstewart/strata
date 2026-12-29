@@ -170,19 +170,25 @@ Item {
             compare(answers(), [{ id: 1, response: 0, results: { choices: {} } }]);
         }
 
+        // The items under item that are on screen and read text.
+        function drawn(item, text) {
+            let found = item.visible && item.height > 0 && item.text === text ? [item] : [];
+            for (let i = 0; i < item.children.length; i++)
+                found = found.concat(drawn(item.children[i], text));
+            return found;
+        }
+
         // #588: a host app's question says a denial is not enforced, and is
         // answered as any other.
         function test_a_host_apps_card_says_a_denial_is_not_enforced() {
             show([camera(60)]);
-            compare(card.advisoryNote, "");
-            const plain = card.implicitHeight;
+            compare(drawn(card, "Not enforced if denied").length, 0);
             const host = camera(61);
             host.body.advisory = true;
             show([host]);
-            compare(card.advisoryNote, "Not enforced if denied");
+            tryVerify(() => drawn(card, "Not enforced if denied").length === 1);
             // The frontend's own words stay.
             compare(card.bodyText, "Camera access can be changed at any time from the privacy settings.");
-            tryVerify(() => card.implicitHeight > plain);
             keyClick(Qt.Key_Escape);
             compare(answers(), [{ id: 61, response: 1 }]);
         }
@@ -190,13 +196,15 @@ Item {
         // Permissions1's card says it on the rows it is true of, not on top.
         function test_a_batch_row_says_a_denial_is_not_enforced() {
             show([batch(62)]);
-            const plain = card.implicitHeight;
+            compare(drawn(card, "Not enforced if denied").length, 0);
             const host = batch(63);
             host.body.items[0].advisory = true;
             show([host]);
-            compare(card.advisoryNote, "");
             compare(card.grantRows.map(r => r.advisory), [true, false]);
-            tryVerify(() => card.implicitHeight > plain);
+            // One note, in the column headed by the marked row's name.
+            tryVerify(() => drawn(card, "Not enforced if denied").length === 1);
+            const column = drawn(card, "Not enforced if denied")[0].parent;
+            compare(drawn(column, "Projects").length, 1);
         }
 
         function test_esc_denies_at_once() {
