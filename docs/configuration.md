@@ -929,7 +929,7 @@ strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601
 
 The binds so far are `previous-project`, on `Mod+Tab`, and `palette`, on `Mod+Space`.
 
-Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it. So far its palette lists projects: type to filter, `Enter` switches, `Esc` closes.
+Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with the main mode of your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it. So far its palette lists projects: type to filter, `Enter` switches, `Esc` closes.
 
 `agents.host.enable` runs the agent host as the launchd agent `strata-sidecar`, which logs to `~/Library/Logs/strata-sidecar.log`. See [Agents](agents.md#on-macos) for what hosted agents lack there. The daemon and the agent host start through a login `zsh`, so agents have the `PATH` your terminal has. If Claude Code is not installed by `programs.claude-code`, only `agents.host.enable = true` is needed as long as `claude` is on that `PATH`.
 

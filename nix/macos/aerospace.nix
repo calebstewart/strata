@@ -47,13 +47,17 @@ let
   binds = lib.filter (bind: bind.enable) (
     lib.mapAttrsToList (name: bind: bind // { inherit name; }) cfg.binds
   );
-  # Strata.app holds the others itself (./hm-module.nix).
+  # Strata.app holds these itself (./hm-module.nix).
+  held = lib.filter (bind: bind.app != null) binds;
   written = lib.filter (bind: bind.app == null) binds;
   missing = lib.filter (bind: bind.aerospace == null) written;
-  combos = map combo binds;
-  taken = lib.filter (c: (aerospace.settings.mode.main.binding or { }) ? ${c}) (
-    map combo (lib.filter (bind: bind.app != null) binds)
-  );
+  both = lib.filter (bind: bind.aerospace != null) held;
+  combos = map combo (if cfg.aerospace.enable then binds else held);
+  # AeroSpace takes modifiers in any order.
+  sorted = keys: lib.sort lib.lessThan (lib.splitString "-" keys);
+  others = map sorted (lib.attrNames (aerospace.settings.mode.main.binding or { }));
+  taken = lib.filter (c: lib.elem (sorted c) others) (map combo held);
+  names = lib.concatMapStringsSep ", " (bind: bind.name);
   duplicates = lib.unique (lib.filter (c: lib.count (other: other == c) combos > 1) combos);
 in
 {
@@ -92,16 +96,22 @@ in
       }
       {
         assertion = cfg.aerospace.enable -> missing == [ ];
-        message = "These programs.strata.binds have no `aerospace` command, which macOS needs: ${
-          lib.concatMapStringsSep ", " (bind: bind.name) missing
-        }.";
+        message = "These programs.strata.binds have no `aerospace` command, which macOS needs: ${names missing}.";
       }
       {
-        assertion = cfg.aerospace.enable -> duplicates == [ ];
+        assertion = duplicates == [ ];
         message = "programs.strata.binds has more than one binding on: ${lib.concatStringsSep ", " duplicates}.";
       }
       {
-        assertion = taken == [ ];
+        assertion = both == [ ];
+        message = "These programs.strata.binds have both `app` and `aerospace`: ${names both}. Set `app = null` to use the AeroSpace command.";
+      }
+      {
+        assertion = cfg.macos.app.enable || held == [ ];
+        message = "These programs.strata.binds need Strata.app (programs.strata.macos.app.enable): ${names held}.";
+      }
+      {
+        assertion = aerospace.enable -> taken == [ ];
         message = "Strata.app and programs.aerospace.settings both bind ${lib.concatStringsSep ", " taken}: rebind or drop one (programs.strata.binds).";
       }
     ];

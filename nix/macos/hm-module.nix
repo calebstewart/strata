@@ -130,14 +130,16 @@ in
         };
       })
 
-      (lib.mkIf (cfg.enable && app.enable) {
-        programs.strata.binds = lib.mkIf cfg.keymap.enable {
-          palette = lib.mapAttrs (_: lib.mkDefault) {
-            key = "space";
-            app = "palette";
-          };
+      (lib.mkIf (cfg.enable && cfg.keymap.enable) {
+        programs.strata.binds.palette = lib.mapAttrs (_: lib.mkDefault) {
+          # Without the app, only for an AeroSpace command of your own.
+          enable = app.enable || cfg.binds.palette.aerospace != null;
+          key = "space";
+          app = if app.enable then "palette" else null;
         };
+      })
 
+      (lib.mkIf (cfg.enable && app.enable) {
         launchd.agents.strata-app = {
           enable = true;
           config = {

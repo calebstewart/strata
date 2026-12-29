@@ -10,6 +10,7 @@ final class FakeBackend: PaletteBackend {
     var failure: CallError?
     /// How long the answer to a query takes.
     var delays: [String: Duration] = [:]
+    var openDelay: Duration?
 
     func rank(_ query: String, _ items: [RankItem]) async throws -> [Ranked] {
         if let delay = delays[query] { try await Task.sleep(for: delay) }
@@ -19,6 +20,7 @@ final class FakeBackend: PaletteBackend {
     }
     func record(kind: String, key: String) async throws { recorded.append("\(kind) \(key)") }
     func open(project id: Int) async throws {
+        if let openDelay { try await Task.sleep(for: openDelay) }
         if let failure { throw failure }
         opened.append(id)
     }
@@ -99,6 +101,48 @@ final class FakeBackend: PaletteBackend {
         #expect(model.isOpen)
         #expect(model.message == "aerospace did not answer")
         #expect(backend.recorded.isEmpty)
+        // The daemon's state often changes on the way to failing.
+        model.update(projects: [Project(id: 3, name: "gamma", path: "/c")])
+        await settle()
+        #expect(model.message == "aerospace did not answer")
+        model.query = "g"
+        #expect(model.message == nil)
+    }
+
+    @Test func aStateChangeWhileRankingChangesNeitherTheMatchNorWhatEnterOpens() async {
+        backend.delays = ["a": .milliseconds(40), "gam": .milliseconds(40)]
+        model.open()
+        await settle()
+        model.move(.down)
+        model.query = "a"
+        let projects = model.rows.map(\.project)
+        model.update(projects: projects)
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(model.selected == 2)
+
+        model.query = "gam"
+        async let chosen: Void = model.choose()
+        await settle()
+        model.update(projects: projects)
+        await chosen
+        #expect(backend.opened == [3])
+    }
+
+    @Test func aLateAnswerLeavesAPaletteOpenedAgainAlone() async {
+        backend.openDelay = .milliseconds(60)
+        for failure in [nil, CallError(message: "late")] {
+            backend.failure = failure
+            model.open()
+            await settle()
+            async let chosen: Void = model.choose()
+            await settle()
+            model.close()
+            model.open()
+            await chosen
+            #expect(model.isOpen)
+            #expect(model.message == nil)
+            model.close()
+        }
     }
 
     @Test func aStateChangeKeepsTheSelection() async {

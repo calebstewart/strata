@@ -97,6 +97,25 @@ private func until(_ done: () -> Bool) async -> Bool {
         #expect(await until { names == ["first", "second"] })
     }
 
+    @Test func updatesReadWithTheSnapshotAreNewer() async {
+        let update = """
+            {"jsonrpc":"2.0","method":"state.update","params":{"seq":2,"part":"projects","value":\
+            [{"id":1,"name":"new","path":"/a","open":true,"active":false,"windows":0}]}}
+            """
+        let resync = """
+            {"jsonrpc":"2.0","method":"state.snapshot","params":{"seq":9,"state":{"projects":\
+            [{"id":1,"name":"resynced","path":"/a","open":true,"active":false,"windows":0}]}}}
+            """
+        let server = FakeServer()
+        server.serve([Self.snapshot(1, "old") + "\n" + update + "\n" + resync])
+        let daemon = Daemon(socket: server.path)
+        var names: [String] = []
+        daemon.onParts = { names += ($0.projects ?? []).map(\.name) }
+        daemon.connect()
+        #expect(await until { names.count >= 3 })
+        #expect(names == ["old", "new", "resynced"])
+    }
+
     @Test func waitsForADaemonThatIsNotThere() async {
         let daemon = Daemon(socket: "/tmp/strata-test-nothing.sock")
         var connected: [Bool] = []
@@ -118,6 +137,7 @@ private func until(_ done: () -> Bool) async -> Bool {
     @Test func keysAreNamedAsAeroSpaceNamesThem() {
         #expect(Hotkey.code(of: "space") == 49)
         #expect(Hotkey.code(of: "D") == Hotkey.code(of: "d"))
+        #expect(Hotkey.code(of: "f5") == 96)
         #expect(Hotkey.code(of: "nope") == nil)
         #expect(Hotkey.modifiers(["ALT", "shift"]) == 0x0A00)
         #expect(Hotkey.modifiers(["HYPER"]) == nil)

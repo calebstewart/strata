@@ -15,6 +15,8 @@ public final class Daemon {
     private var connection: NWConnection?
     private var lines = Lines()
     private var nextID = 1
+    /// The `state.subscribe` not answered yet.
+    private var subscription: Int?
     private var waiting: [Int: CheckedContinuation<Data, any Error>] = [:]
 
     public init(socket: String) {
@@ -68,15 +70,21 @@ public final class Daemon {
         guard let connection, connection.state == .ready else {
             throw CallError.disconnected
         }
+        let id = try write(method, params, to: connection)
+        return try await withCheckedThrowingContinuation { waiting[id] = $0 }
+    }
+
+    /// Sends a request and returns its id. A failed send ends the connection,
+    /// which answers every call.
+    private func write(
+        _ method: String, _ params: some Encodable, to connection: NWConnection
+    ) throws -> Int {
         let id = nextID
         nextID += 1
         var line = try JSONEncoder().encode(Request(id: id, method: method, params: params))
         line.append(0x0A)
-        return try await withCheckedThrowingContinuation { continuation in
-            waiting[id] = continuation
-            // A failed send ends the connection, which answers every call.
-            connection.send(content: line, completion: .contentProcessed { _ in })
-        }
+        connection.send(content: line, completion: .contentProcessed { _ in })
+        return id
     }
 
     private func changed(_ state: NWConnection.State, of connection: NWConnection) {
@@ -84,7 +92,7 @@ public final class Daemon {
         switch state {
         case .ready:
             receive(on: connection)
-            Task { await subscribe() }
+            subscribe(on: connection)
         // `waiting` is a socket that is not there, which NWConnection does not
         // look for again.
         case .waiting, .failed:
@@ -94,10 +102,22 @@ public final class Daemon {
         }
     }
 
-    private func subscribe() async {
+    private func subscribe(on connection: NWConnection) {
         do {
-            let snapshot: Snapshot = try await call(
-                "state.subscribe", ["parts": Parts.names])
+            subscription = try write("state.subscribe", ["parts": Parts.names], to: connection)
+        } catch {
+            log("cannot follow the daemon's state: \(error)")
+            dropped(connection)
+        }
+    }
+
+    /// Read in line with the updates that follow it, which are newer.
+    private func subscribed(_ line: Data) {
+        do {
+            let reply = try JSONDecoder().decode(Reply<Snapshot>.self, from: line)
+            guard let snapshot = reply.result else {
+                throw reply.error ?? CallError(message: "state.subscribe returned nothing")
+            }
             onConnected(true)
             onParts(snapshot.state)
         } catch {
@@ -133,9 +153,18 @@ public final class Daemon {
             } catch {
                 log("cannot read a state update: \(error)")
             }
-        } else if header.method == "state.resync" {
-            Task { await subscribe() }
+        } else if header.method == "state.snapshot" {
+            // The daemon dropped updates this app was too slow to read.
+            do {
+                onParts(try JSONDecoder().decode(Resync.self, from: line).params.state)
+            } catch {
+                log("cannot read a state snapshot: \(error)")
+            }
         } else if header.method == nil, let id = header.id {
+            if id == subscription {
+                subscription = nil
+                return subscribed(line)
+            }
             waiting.removeValue(forKey: id)?.resume(returning: line)
         }
     }
@@ -143,6 +172,7 @@ public final class Daemon {
     private func dropped(_ connection: NWConnection) {
         guard connection === self.connection else { return }
         self.connection = nil
+        subscription = nil
         connection.cancel()
         let calls = waiting.values
         waiting = [:]
@@ -180,6 +210,10 @@ private nonisolated struct Ignored: Decodable {
 
 private nonisolated struct Snapshot: Decodable, Sendable {
     var state: Parts
+}
+
+private nonisolated struct Resync: Decodable {
+    var params: Snapshot
 }
 
 /// A `state.update`: one part's new value, as [`Parts`] with only that.

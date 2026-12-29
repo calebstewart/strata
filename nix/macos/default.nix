@@ -79,12 +79,45 @@ in
             };
           };
         };
-        clash = made { programs.aerospace.settings.mode.main.binding.alt-space = "layout tiling"; };
-        off = made { programs.strata.macos.app.enable = false; };
+        refused = module: !(builtins.tryEval (made module).activationPackage.drvPath).success;
+        off = made {
+          programs.strata.macos.app.enable = false;
+          programs.strata.binds.palette.mods = [ "SUPER" ];
+        };
+        repurposed = made {
+          programs.strata.binds.palette = {
+            app = null;
+            aerospace = "close";
+          };
+        };
       in
       assert !(default.config.programs.aerospace.settings.mode.main.binding ? alt-space);
-      assert !(builtins.tryEval clash.activationPackage.drvPath).success;
+      assert repurposed.config.programs.aerospace.settings.mode.main.binding.alt-space == "close";
+      assert !refused { };
       assert !(off.config.launchd.agents ? strata-app);
+      assert (builtins.tryEval off.activationPackage.drvPath).success;
+      assert refused {
+        programs.strata.binds.palette.mods = [
+          "ALT"
+          "SHIFT"
+        ];
+        programs.aerospace.settings.mode.main.binding.shift-alt-space = "layout tiling";
+      };
+      assert refused { programs.strata.binds.palette.aerospace = "close"; };
+      assert refused {
+        programs.strata.aerospace.enable = false;
+        programs.strata.binds.mine = {
+          key = "space";
+          app = "palette";
+        };
+      };
+      assert refused {
+        programs.strata.macos.app.enable = false;
+        programs.strata.binds.mine = {
+          key = "d";
+          app = "palette";
+        };
+      };
       pkgs.runCommand "hm-darwin-app" { nativeBuildInputs = [ pkgs.jq ]; } ''
         jq -e '.binds == [{"app": "palette", "key": "space", "mods": ["ALT"]}]' ${config { }}
         jq -e '.binds == [{"app": "palette", "key": "d", "mods": ["ALT"]}]' ${rebound}
