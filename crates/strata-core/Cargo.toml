@@ -7,29 +7,19 @@ repository.workspace = true
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false }
-# An attached image over the API's cap is scaled down when the user asks
-# (agents/attachment.rs, #267): decoding and encoding of the four formats
-# the API takes, nothing else (no rayon, no other codecs).
 # Night light's schedule (nightlight/, #252): local times and dates in the
 # system's time zone, read from the zoneinfo files (no bundled tzdb).
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-# Agent replies are markdown: parsed here and sent as a safe subset
-# (agents/messages/markdown.rs). No HTML writer, no command-line tool.
 # sd_notify with an fd attached (SCM_RIGHTS), for systemd's fd store
 # (fdstore.rs): already in the build through tokio.
 libc = "0.2"
-pulldown-cmark = { version = "0.13", default-features = false }
 rusqlite = "0.37"
 serde.workspace = true
 serde_json.workspace = true
+strata-agents.workspace = true
+strata-base.workspace = true
 strata-ipc.workspace = true
-# Code in the agent window is coloured by syntax here, never in the shell
-# (agents/messages/highlight.rs): syntect parses with Sublime grammars, and
-# two-face brings bat's newer ones (TOML, TypeScript, Nix, Dockerfile...).
-# Pure Rust regexes, no themes, no HTML writer.
-syntect = { version = "5", default-features = false, features = ["parsing", "dump-load", "regex-fancy"] }
-two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros", "signal", "process"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -56,5 +46,7 @@ wayland-protocols-hyprland = { version = "1", features = ["client"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [dev-dependencies]
+strata-agents = { workspace = true, features = ["test-support"] }
+strata-base = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }

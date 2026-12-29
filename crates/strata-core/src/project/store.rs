@@ -8,6 +8,7 @@
 //! (`0036_forgotten_projects.sql`).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
+pub use strata_base::store::projects::{set_default_mode, set_default_model};
 use strata_ipc::Opener;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,41 +385,6 @@ pub fn set_monitor_seen(conn: &Connection, key: &str, at: i64) -> rusqlite::Resu
     Ok(())
 }
 
-/// Sets (or, with `None`, clears) the permission mode new hosted sessions
-/// in the project start in. The caller checks the mode.
-pub fn set_default_mode(conn: &Connection, id: i64, mode: Option<&str>) -> rusqlite::Result<bool> {
-    let changed = conn.execute(
-        "UPDATE projects SET default_permission_mode = ?2 WHERE id = ?1",
-        params![id, mode],
-    )?;
-    Ok(changed > 0)
-}
-
-/// The permission mode new hosted sessions in project `id` start in.
-pub fn default_mode(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT default_permission_mode FROM projects WHERE id = ?1",
-        [id],
-        |row| row.get(0),
-    )
-    .optional()
-    .map(Option::flatten)
-}
-
-/// Sets (or, with `None`, clears) the model new hosted sessions in the
-/// project start on. The caller checks the model.
-pub fn set_default_model(
-    conn: &Connection,
-    id: i64,
-    model: Option<&str>,
-) -> rusqlite::Result<bool> {
-    let changed = conn.execute(
-        "UPDATE projects SET default_model = ?2 WHERE id = ?1",
-        params![id, model],
-    )?;
-    Ok(changed > 0)
-}
-
 /// Sets (or, with `None`, clears) what the project opens with when it opens
 /// with nothing in it. The caller checks the list.
 pub fn set_first_open(
@@ -447,17 +413,6 @@ pub fn set_approve(
         params![id, pull_request, code_review],
     )?;
     Ok(changed > 0)
-}
-
-/// The model new hosted sessions in project `id` start on.
-pub fn default_model(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT default_model FROM projects WHERE id = ?1",
-        [id],
-        |row| row.get(0),
-    )
-    .optional()
-    .map(Option::flatten)
 }
 
 /// Brings colours in line with the open flag, at startup: closed projects

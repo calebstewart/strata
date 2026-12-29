@@ -16,7 +16,7 @@ Item {
     id: pop
 
     // The journal of the host's service: what NOTICE_GAVE_UP points to
-    // (crates/strata-core/src/agents/upgrade.rs).
+    // (crates/strata-agents/src/upgrade.rs).
     readonly property string command: "journalctl --user -u strata-sidecar"
 
     readonly property var host: StrataState.parts.agentHost ?? null

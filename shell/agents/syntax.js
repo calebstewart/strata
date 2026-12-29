@@ -1,7 +1,7 @@
 .pragma library
 // Code coloured by syntax, as rich text for a TextEdit or Text.
 //
-// strata-core tokenises code (crates/strata-core/src/agents/messages/
+// strata-core tokenises code (crates/strata-agents/src/messages/
 // highlight.rs) and sends `spans` beside the plain text: [[len, role], ...],
 // runs that cover the text exactly, `len` in UTF-16 code units (what a JS
 // string's slice() counts). Only lengths and role names come from there:

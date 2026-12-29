@@ -1726,6 +1726,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-agents"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "image",
+ "libc",
+ "pulldown-cmark",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "strata-base",
+ "strata-ipc",
+ "syntect",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "two-face",
+ "ureq",
+]
+
+[[package]]
+name = "strata-base"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "strata-ipc",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "strata-core"
 version = "0.1.0"
 dependencies = [
@@ -1734,18 +1769,17 @@ dependencies = [
  "jiff",
  "libc",
  "oo7",
- "pulldown-cmark",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
+ "strata-agents",
+ "strata-base",
  "strata-ipc",
- "syntect",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "two-face",
  "ureq",
  "wayland-client",
  "wayland-protocols",

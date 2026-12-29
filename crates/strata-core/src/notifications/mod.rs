@@ -92,7 +92,6 @@ pub mod activation;
 pub mod dbus;
 pub mod image;
 pub mod level;
-pub mod markup;
 pub mod rpc;
 pub mod sound;
 pub mod store;
@@ -106,6 +105,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+pub use strata_base::markup;
 use strata_ipc::RpcError;
 use tokio::sync::mpsc;
 use tokio::time::Instant;

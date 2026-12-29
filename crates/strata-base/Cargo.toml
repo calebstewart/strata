@@ -1,0 +1,22 @@
+[package]
+name = "strata-base"
+description = "What the desktop daemons share: RPC, state, storage and launching"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[features]
+# In-memory stores and stand-in programs, for the tests of crates using this.
+test-support = []
+
+[dependencies]
+rusqlite = "0.37"
+serde.workspace = true
+serde_json.workspace = true
+strata-ipc.workspace = true
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros", "process"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }

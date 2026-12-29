@@ -8,7 +8,7 @@
 # `.desktop`), escaped as `systemd-escape` does. A desktop id may only
 # hold letters, digits, `.`, `_` and `-`, and of those only `-` is escaped
 # (`\x2d`): it is the field separator. strata-core does the same for what it
-# launches (crates/strata-core/src/palette/launch.rs).
+# launches (crates/strata-base/src/launch.rs).
 #
 # A name with `\x2d` in it must never pass through a shell or a Lua string
 # unquoted: both read `\x` as an escape. Quote it with lib.escapeShellArg.

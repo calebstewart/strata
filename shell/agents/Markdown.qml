@@ -1,6 +1,6 @@
 // An agent's reply as markdown, drawn from the blocks strata-core makes of
 // it (a `reply` item's `blocks`: docs/protocol.md, "Agent messages", and
-// crates/strata-core/src/agents/messages/markdown.rs). The shell never
+// crates/strata-agents/src/messages/markdown.rs). The shell never
 // parses the agent's text itself, and never hands it to Text.MarkdownText or
 // Text.RichText: those read HTML and can load images.
 //

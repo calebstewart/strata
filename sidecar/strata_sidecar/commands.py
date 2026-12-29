@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
-# What strata-core takes (crates/strata-core/src/agents/commands.rs).
+# What strata-core takes (crates/strata-agents/src/commands.rs).
 MAX_COMMANDS = 1000
 MAX_NAME = 128
 MAX_DESCRIPTION = 512
