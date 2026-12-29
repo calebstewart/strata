@@ -62,6 +62,11 @@ pub struct Permission {
     /// xdg-desktop-portal's: it reads the answer itself, under the id it
     /// knows the app by.
     pub portal: bool,
+    /// Denied, a host app could still do it itself (docs/permissions.md,
+    /// What a "no" is worth). The others are strata's own to withhold.
+    /// shell/palette/permissions.js `advisory` says the same of a stored
+    /// answer.
+    pub advisory: bool,
 }
 
 impl Permission {
@@ -160,6 +165,7 @@ pub const PROJECTS: Permission = Permission {
     ],
     host_only: false,
     portal: false,
+    advisory: true,
 };
 
 /// A badge's urgent pulse (#561, [`crate::badges`]).
@@ -176,6 +182,7 @@ pub const ATTENTION: Permission = Permission {
     }],
     host_only: false,
     portal: false,
+    advisory: false,
 };
 
 /// Palette commands (#523, [`crate::commands`]).
@@ -192,6 +199,7 @@ pub const COMMANDS: Permission = Permission {
     }],
     host_only: false,
     portal: false,
+    advisory: false,
 };
 
 /// Share targets (#574, [`crate::sendto`]).
@@ -208,6 +216,7 @@ pub const SHARE: Permission = Permission {
     }],
     host_only: false,
     portal: false,
+    advisory: false,
 };
 
 fn camera_line(_: &str) -> String {
@@ -233,6 +242,7 @@ pub const CAMERA: Permission = Permission {
     }],
     host_only: false,
     portal: true,
+    advisory: true,
 };
 
 /// The Screenshot portal's answer (#578; `src/screenshot.c`), which it reads
@@ -250,6 +260,7 @@ pub const SCREENSHOT: Permission = Permission {
     }],
     host_only: false,
     portal: true,
+    advisory: true,
 };
 
 /// The overlay tiles' kind ([`crate::tiles`]), asked for as `tiles:<tile-id>`.
@@ -315,6 +326,13 @@ mod tests {
             ));
         }
         assert_eq!(ALL.iter().filter(|p| p.portal).count(), 2);
+    }
+
+    #[test]
+    fn a_host_app_can_go_round_a_denial_of_what_is_not_stratas_to_give() {
+        // As shell/palette/permissions.js `advisory`.
+        let advisory: Vec<&str> = ALL.iter().filter(|p| p.advisory).map(|p| p.id).collect();
+        assert_eq!(advisory, ["projects", "camera", "screenshot"]);
     }
 
     #[test]

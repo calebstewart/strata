@@ -43,6 +43,15 @@ fn part(hub: &StateHub, name: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Which apps are sandboxed: not by what this machine has installed.
+pub(crate) fn sandboxes() -> SandboxOf {
+    Arc::new(|app| match app {
+        "" | "discord" => Sandbox::No,
+        "org.example.Gone" => Sandbox::Unknown,
+        _ => Sandbox::Yes,
+    })
+}
+
 fn access(app_id: &str) -> Ask {
     Ask {
         kind: "access".into(),
@@ -491,6 +500,7 @@ async fn the_name_is_owned_once() {
         None,
         no_defaults(),
         None,
+        sandboxes(),
     )
     .await;
     assert!(first.is_some());
@@ -510,6 +520,7 @@ async fn the_name_is_owned_once() {
         None,
         no_defaults(),
         None,
+        sandboxes(),
     )
     .await
     .is_none());
@@ -621,6 +632,7 @@ async fn settings_backend(
         None,
         no_defaults(),
         None,
+        sandboxes(),
     )
     .await
     .unwrap();
@@ -870,6 +882,7 @@ async fn screenshot_backend(address: &str, capture: Arc<FakeCapture>) -> (Backen
         None,
         no_defaults(),
         None,
+        sandboxes(),
     )
     .await
     .unwrap();
@@ -989,6 +1002,7 @@ async fn pick_color_returns_the_colour() {
 // Access (#291).
 
 use super::access::{Choice, Dialog};
+use super::permissions::sandbox::{Sandbox, SandboxOf};
 
 type RawChoices = Vec<(String, String, Vec<(String, String)>, String)>;
 
@@ -1050,7 +1064,8 @@ fn an_access_dialog_reads_its_options() {
                     { "id": "session", "label": "This session" },
                     { "id": "always", "label": "Always" }
                 ], "initial": "always" }
-            ]
+            ],
+            "advisory": false
         })
     );
 
@@ -1173,6 +1188,7 @@ async fn access_backend(address: &str) -> (Arc<StateHub>, Arc<Dialogs>, Backend,
         None,
         no_defaults(),
         None,
+        sandboxes(),
     )
     .await
     .unwrap();
@@ -1194,6 +1210,15 @@ async fn listed_from_bus(hub: &StateHub) -> u64 {
 }
 
 async fn access_dialog(client: Connection, handle: &'static str, choices: RawChoices) -> Reply {
+    access_dialog_from(client, handle, "org.chromium.Chromium", choices).await
+}
+
+async fn access_dialog_from(
+    client: Connection,
+    handle: &'static str,
+    app_id: &'static str,
+    choices: RawChoices,
+) -> Reply {
     let proxy = zbus::Proxy::new_owned(client, NAME, PATH, "org.freedesktop.impl.portal.Access")
         .await
         .unwrap();
@@ -1202,7 +1227,7 @@ async fn access_dialog(client: Connection, handle: &'static str, choices: RawCho
             "AccessDialog",
             &(
                 path(handle),
-                "org.chromium.Chromium",
+                app_id,
                 "wayland:abc",
                 "Allow Chromium to Use the Camera?",
                 "Chromium wants to access camera devices.",
@@ -1244,6 +1269,50 @@ async fn an_access_dialog_is_answered_through_the_shell() {
         vec![(s("remember"), s("false")), (s("scope"), s("always"))]
     );
     assert_eq!(part(&hub, "portalDialogs"), json!([]));
+}
+
+#[tokio::test]
+async fn an_access_dialog_says_when_a_denial_does_not_bind_the_app() {
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let (hub, dialogs, _backend, client) = access_backend(&address).await;
+    for (app, handle, advisory) in [
+        (
+            "org.chromium.Chromium",
+            "/org/freedesktop/portal/desktop/request/1_1/flatpak",
+            false,
+        ),
+        (
+            "discord",
+            "/org/freedesktop/portal/desktop/request/1_1/host",
+            true,
+        ),
+        // Every host app the portal cannot identify.
+        (
+            "",
+            "/org/freedesktop/portal/desktop/request/1_1/unidentified",
+            true,
+        ),
+        // Not known to be sandboxed: not promised to be held.
+        (
+            "org.example.Gone",
+            "/org/freedesktop/portal/desktop/request/1_1/gone",
+            true,
+        ),
+    ] {
+        let call = tokio::spawn(access_dialog_from(client.clone(), handle, app, vec![]));
+        let id = listed_from_bus(&hub).await;
+        let view = &part(&hub, "portalDialogs")[0];
+        assert_eq!(view["appId"], app);
+        assert_eq!(view["body"]["advisory"], advisory, "{app}");
+        // The frontend's words are left as they are.
+        assert_eq!(view["body"]["body"], "", "{app}");
+        assert!(dialogs.answer(id, 1, Map::new()).unwrap());
+        // The answer is the same: only the card says more.
+        assert_eq!(call.await.unwrap(), (1, HashMap::new()));
+    }
 }
 
 #[tokio::test]
@@ -1338,6 +1407,7 @@ async fn global_shortcuts_are_bound_and_activated_over_the_bus() {
         None,
         no_defaults(),
         None,
+        sandboxes(),
     )
     .await
     .unwrap();
@@ -1696,6 +1766,7 @@ async fn chooser_backend(address: &str, existing: HashMap<String, Vec<String>>) 
             mimeapps: Some(mimeapps.clone()),
         }),
         None,
+        sandboxes(),
     )
     .await
     .unwrap();

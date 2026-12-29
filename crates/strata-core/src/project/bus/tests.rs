@@ -394,6 +394,8 @@ async fn the_first_register_asks_and_allow_is_stored() {
         .as_str()
         .unwrap()
         .contains("Open a terminal"));
+    // Not sandboxed: it could find the folders itself (#588).
+    assert_eq!(card["body"]["advisory"], true);
     // Registering again while it is up asks no second time.
     assert_eq!(r.register(OWNER, APP).await, Ok(Approval::Pending));
     r.answer(card["id"].as_u64().unwrap(), 0);
@@ -424,6 +426,7 @@ async fn a_sandboxed_app_is_not_offered_terminals() {
         .unwrap();
     let card = r.card().await;
     assert!(!card["body"]["body"].as_str().unwrap().contains("terminal"));
+    assert_eq!(card["body"]["advisory"], false);
 }
 
 #[tokio::test]

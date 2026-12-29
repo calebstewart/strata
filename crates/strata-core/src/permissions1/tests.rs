@@ -496,6 +496,42 @@ async fn a_flatpak_is_not_offered_the_terminal() {
     assert_eq!(lines.as_array().unwrap().len(), 3);
 }
 
+/// #588: a row says when its denial does not bind the app, as the grant's
+/// own card does.
+#[tokio::test]
+async fn a_host_apps_rows_say_which_denials_do_not_bind_it() {
+    let items = [
+        "projects",
+        "attention",
+        "commands",
+        "share",
+        "camera",
+        "screenshot",
+    ];
+    for (sandboxed, expected) in [
+        (false, vec!["projects", "camera", "screenshot"]),
+        (true, vec![]),
+    ] {
+        let r = rig();
+        let mut a = asker(APP, OWNER);
+        a.sandboxed = sandboxed;
+        a.portal = true;
+        r.batch
+            .request(&a, &ids(&items), &TileAsks::new())
+            .await
+            .unwrap();
+        let rows = r.card().await["body"]["items"].clone();
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), items.len());
+        let advisory: Vec<&str> = rows
+            .iter()
+            .filter(|i| i["advisory"] == true)
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(advisory, expected, "sandboxed: {sandboxed}");
+    }
+}
+
 #[tokio::test]
 async fn one_card_an_app_and_eight_apps() {
     let r = rig();
@@ -917,12 +953,12 @@ async fn a_tile_row_says_what_its_own_card_says_and_is_stored_as_its_own() {
     assert_eq!(items[0]["id"], "projects");
     assert_eq!(
         items[1],
-        json!({"id": "tiles:vpn", "name": "Overlay tile \u{201c}VPN\u{201d}", "lines": ["Toggle with a menu"]})
+        json!({"id": "tiles:vpn", "name": "Overlay tile \u{201c}VPN\u{201d}", "lines": ["Toggle with a menu"], "advisory": false})
     );
     // No label: its id, as on its own card.
     assert_eq!(
         items[2],
-        json!({"id": "tiles:cpu", "name": "Overlay tile \u{201c}cpu\u{201d}", "lines": ["Information only"]})
+        json!({"id": "tiles:cpu", "name": "Overlay tile \u{201c}cpu\u{201d}", "lines": ["Information only"], "advisory": false})
     );
     let props = tiles::Props {
         label: "VPN".into(),

@@ -645,6 +645,7 @@ pub fn card_body(commands: &[Command]) -> Value {
         icon: String::new(),
         modal: true,
         choices: Vec::new(),
+        advisory: false,
     }
     .view()
 }

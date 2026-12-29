@@ -912,6 +912,7 @@ async fn backend(address: &str, f: &Fixture) -> crate::portal::Backend {
         None,
         Arc::new(crate::portal::chooser::Defaults { mimeapps: None }),
         Some(f.files.clone()),
+        crate::portal::tests::sandboxes(),
     )
     .await
     .unwrap()

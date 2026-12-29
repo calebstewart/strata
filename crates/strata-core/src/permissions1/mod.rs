@@ -254,6 +254,8 @@ struct Row {
     /// Its table's key in [`Batch::grants`], and its kind in Nix.
     kind: &'static str,
     portal: bool,
+    /// A denial does not bind this app: the row says so.
+    advisory: bool,
     store_id: String,
     /// What Nix names it by, under `kind`: the app, or the tile's key.
     nix: String,
@@ -272,6 +274,7 @@ impl Row {
             id: p.id.to_owned(),
             kind: p.id,
             portal: p.portal,
+            advisory: p.advisory && !sandboxed,
             store_id: p.store_id(app),
             nix: app.to_owned(),
             name: p.name.to_owned(),
@@ -291,6 +294,7 @@ impl Row {
             id: item.to_owned(),
             kind: grants::TILES,
             portal: false,
+            advisory: false,
             store_id: key.clone(),
             nix: key,
             name: grants::tile_name(tiles::shown_label(&ask.label, tile)),
@@ -646,7 +650,7 @@ impl Batch {
                     let labels = self.share_labels.get().map(|l| l(app)).unwrap_or_default();
                     lines.extend(labels.iter().map(|l| crate::sendto::listed(l)));
                 }
-                json!({ "id": row.id, "name": row.name, "lines": lines })
+                json!({ "id": row.id, "name": row.name, "lines": lines, "advisory": row.advisory })
             })
             .collect();
         let locked: Vec<Value> = granted

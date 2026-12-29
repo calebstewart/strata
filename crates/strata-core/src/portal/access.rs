@@ -23,6 +23,7 @@ use zbus::object_server::ObjectServer;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::dialog::{Answer, Ask, Dialogs};
+use super::permissions::sandbox::{Sandbox, SandboxOf};
 use super::request::{self, Response};
 
 /// The dialog's kind in the `portalDialogs` part.
@@ -79,6 +80,9 @@ pub struct Dialog {
     pub icon: String,
     pub modal: bool,
     pub choices: Vec<Choice>,
+    /// A denial does not bind the app (#588; docs/permissions.md, What a
+    /// "no" is worth): the card says so.
+    pub advisory: bool,
 }
 
 type RawChoice = (String, String, Vec<(String, String)>, String);
@@ -156,6 +160,7 @@ impl Dialog {
                 .and_then(|v| bool::try_from(v).ok())
                 .unwrap_or(true),
             choices,
+            advisory: false,
         }
     }
 
@@ -170,6 +175,7 @@ impl Dialog {
             "icon": self.icon,
             "modal": self.modal,
             "choices": choices_view(&self.choices),
+            "advisory": self.advisory,
         })
     }
 
@@ -198,7 +204,20 @@ impl Dialog {
     }
 }
 
-pub struct Interface(pub Arc<Dialogs>);
+/// Whether a portal's denial leaves `app_id` able to go round it, as
+/// Permissions mode has it: not known to be sandboxed counts.
+async fn advisory(sandbox_of: SandboxOf, app_id: String) -> bool {
+    // It reads the installed apps.
+    let sandbox = tokio::task::spawn_blocking(move || sandbox_of(&app_id))
+        .await
+        .unwrap_or(Sandbox::Unknown);
+    sandbox != Sandbox::Yes
+}
+
+pub struct Interface {
+    pub dialogs: Arc<Dialogs>,
+    pub sandbox_of: SandboxOf,
+}
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Access")]
 impl Interface {
@@ -216,15 +235,17 @@ impl Interface {
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         let owner = header.sender().map(|s| s.to_string());
-        let dialog = Dialog::new(title, subtitle, body, &options);
-        let ask = Ask {
-            kind: KIND.into(),
-            app_id,
-            parent: parent_window,
-            body: dialog.view(),
-        };
-        let dialogs = self.0.clone();
+        let mut dialog = Dialog::new(title, subtitle, body, &options);
+        let dialogs = self.dialogs.clone();
+        let sandbox_of = self.sandbox_of.clone();
         request::run(server, handle, owner, async move {
+            dialog.advisory = advisory(sandbox_of, app_id.clone()).await;
+            let ask = Ask {
+                kind: KIND.into(),
+                app_id,
+                parent: parent_window,
+                body: dialog.view(),
+            };
             let answer = dialogs.ask(ask).await;
             dialog.response(answer)
         })

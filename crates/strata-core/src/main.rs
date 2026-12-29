@@ -1394,6 +1394,7 @@ async fn start_portal(
         Some(notifications),
         portal::chooser::Defaults::from_env(),
         Some(files),
+        portal::permissions::sandbox::system(),
     )
     .await
     {

@@ -87,7 +87,7 @@ The first time an app registers, `Register` returns `pending` and strata shows t
 
 A card that no shell showed is no answer: the app asks again at its next `Register`. A store that doesn't answer leaves the app pending and shows no card.
 
-The card lists everything the grant allows: reading the projects, bringing one to the front when you click something of the app's, putting its own windows in a project and adding its folders to the file chooser, and opening a terminal in a project. The terminal line is left out for a Flatpak, which may not.
+The card lists everything the grant allows: reading the projects, bringing one to the front when you click something of the app's, putting its own windows in a project and adding its folders to the file chooser, and opening a terminal in a project. The terminal line is left out for a Flatpak, which may not. For an app outside a sandbox the card adds "Not enforced if denied": it runs as you, so it can find your folders itself.
 
 In the palette's Permissions mode, Tab denies an allowed app (`Approval("denied")`): its signals stop at once, its places leave the chooser, and the windows it waits for are no longer placed. Shift+Delete forgets the answer, so the app asks again (`Approval("pending")`, and the card). `flatpak permission-reset <app-id>` forgets it too. The row reads "<App> · Projects".
 

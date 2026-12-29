@@ -167,6 +167,9 @@ PanelWindow {
     readonly property string title: isHyprland ? HyprDialog.title(body, head.name) : isShortcuts ? head.name + " wants keys that work everywhere" : isBackground ? Background.title(head.name) : body.title ?? ""
     readonly property string subtitle: isHyprland ? HyprDialog.subtitle(body) : isShortcuts ? "They work in every project, even when " + head.name + " is not focused." : isBackground ? Background.subtitle : body.subtitle ?? ""
     readonly property string bodyText: isHyprland ? HyprDialog.bodyText(body) : isShortcuts ? (body.persistent === false ? "This app has no id, so these last only until it quits." : "") : isBackground ? "" : body.body ?? ""
+    // That a denial is not enforced (#588). The other kinds have none: a
+    // `permissions` dialog says it on each row.
+    readonly property string advisoryNote: dialog?.kind === "access" ? Access.advisoryNote(body) : ""
     readonly property string grantLabel: isShortcuts ? (Shortcuts.allowed(rows) > 0 ? "Allow " + Shortcuts.allowed(rows) : "Allow none") : body.grantLabel || "Allow"
 
     onDialogIdChanged: reset()
@@ -548,6 +551,16 @@ PanelWindow {
                     font: Theme.hint
                 }
 
+                Text {
+                    visible: text !== ""
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: root.advisoryNote
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+
                 // A shortcuts dialog: a row per shortcut.
                 Repeater {
                     model: root.isShortcuts ? root.rows : []
@@ -731,6 +744,15 @@ PanelWindow {
                                     color: Theme.text2
                                     font: Theme.hint
                                 }
+                            }
+                            Text {
+                                visible: text !== ""
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                text: Access.advisoryNote(grantRow.modelData)
+                                color: Theme.text3
+                                font: Theme.hint
                             }
                         }
                     }

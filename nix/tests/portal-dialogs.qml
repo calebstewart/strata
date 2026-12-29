@@ -293,6 +293,19 @@ TestCase {
         compare(Shortcuts.forApp(list, "").map(s => s.name), [3]);
     }
 
+    // #588: a denial that does not bind the app is said not to.
+    function test_advisory_note() {
+        compare(Access.advisoryNote({ advisory: true }), "Not enforced if denied");
+        compare(Access.advisoryNote({ advisory: false }), "");
+        // A strata-core that does not say.
+        compare(Access.advisoryNote({}), "");
+        compare(Access.advisoryNote(null), "");
+        const rows = Batch.initialRows({ items: [{ id: "camera", advisory: true }, { id: "commands", advisory: false }, { id: "x" }] });
+        compare(rows.map(r => r.advisory), [true, false, false]);
+        // Ticking a row keeps it.
+        compare(Batch.toggled(rows, 0)[0].advisory, true);
+    }
+
     // Permissions1: an app's permissions on one card.
     readonly property var batchBody: ({
         items: [{ id: "projects", name: "Projects", lines: ["a", "b"] }, { id: "attention", lines: ["c"] }, { id: 7 }],

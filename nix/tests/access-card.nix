@@ -14,7 +14,8 @@
 # are saved as $out/card.png, $out/shortcuts.png, $out/background.png,
 # $out/frozen.png, $out/hyprland.png and $out/permissions.png. For
 # Permissions1: Esc is Not now, Space ticks, Enter allows the ticked rows
-# once armed, and none ticked allows nothing.
+# once armed, and none ticked allows nothing. A denial that does not bind
+# the app is said not to be enforced (#588).
 {
   pkgs,
   shell,

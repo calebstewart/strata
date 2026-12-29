@@ -4,7 +4,8 @@
 // check them without Quickshell.
 //
 // A `permissions` dialog's body (docs/protocol.md): title, subtitle, items
-// (each {id, name, lines}: a grant to ask about, with its own card's lines)
+// (each {id, name, lines, advisory}: a grant to ask about, with its own card's
+// lines, and whether a denial does not bind the app; access.js words that)
 // and granted (each {id, name, by}: one the app has already, "stored" or
 // "nix", shown locked). App text is plain text: shown, never parsed.
 //
@@ -21,6 +22,7 @@ function initialRows(body) {
         id: String(i.id ?? ""),
         name: String(i.name || i.id || ""),
         lines: (i.lines ?? []).map(l => String(l)),
+        advisory: i.advisory === true,
         on: true
     }));
 }
