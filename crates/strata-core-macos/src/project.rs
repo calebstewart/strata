@@ -7,11 +7,14 @@
 //! shows, and terminals are not restored.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use strata_agents::host::TerminalOpener;
 use strata_agents::{model, title};
 use strata_base::rpc::Registry;
 use strata_base::spawn::Spawner;
@@ -309,7 +312,7 @@ impl ProjectService {
         if !project.is_home() {
             store::set_open(&self.store.conn(), project.id, true).map_err(db_err)?;
             if windows == 0 && terminal {
-                self.open_terminal(Path::new(&project.path))?;
+                self.open_terminal(Path::new(&project.path), &[])?;
                 launched = 1;
             }
         }
@@ -327,13 +330,21 @@ impl ProjectService {
         })
     }
 
-    fn open_terminal(&self, dir: &Path) -> Result<(), RpcError> {
+    /// Opens a terminal in `dir`, running `command` if there is one.
+    fn open_terminal(&self, dir: &Path, command: &[String]) -> Result<(), RpcError> {
         let text = dir.to_string_lossy();
-        let argv: Vec<String> = self
+        let mut argv: Vec<String> = self
             .terminal
             .iter()
             .map(|a| a.replace("{dir}", &text))
             .collect();
+        if !command.is_empty() {
+            argv.push("-e".into());
+            // A terminal runs a program with the PATH apps have, which lacks
+            // whatever the user's shell adds.
+            argv.extend(["/bin/zsh", "-lc", "exec \"$0\" \"$@\""].map(String::from));
+            argv.extend_from_slice(command);
+        }
         self.spawner
             .spawn(&argv, dir)
             .map(drop)
@@ -556,6 +567,30 @@ impl ProjectService {
     }
 }
 
+/// Opens a hand-off's terminal, on its project's workspace.
+pub struct HandOffTerminals(pub Arc<ProjectService>);
+
+impl TerminalOpener for HandOffTerminals {
+    fn open(
+        &self,
+        project: Option<i64>,
+        cwd: PathBuf,
+        command: Vec<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), RpcError>> + Send>> {
+        let projects = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                if let Some(id) = project {
+                    projects.open_key(&id.to_string(), false)?;
+                }
+                projects.open_terminal(&cwd, &command)
+            })
+            .await
+            .map_err(|e| RpcError::internal(e.to_string()))?
+        })
+    }
+}
+
 /// A project by id, or by path, workspace name or display name.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -580,7 +615,7 @@ struct NoParams {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenParams {
-    path: Option<std::path::PathBuf>,
+    path: Option<PathBuf>,
     project: Option<Key>,
     #[serde(default = "yes")]
     terminal: bool,

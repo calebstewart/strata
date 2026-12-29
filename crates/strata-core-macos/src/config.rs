@@ -10,31 +10,67 @@ pub struct Config {
     /// The AeroSpace command line program.
     pub aerospace: String,
     /// The command that opens a terminal. `{dir}` is replaced by the
-    /// project's directory.
+    /// project's directory. To run a program in it, `-e` and the program's
+    /// words are added at the end.
     pub terminal: Vec<String>,
+    /// The git and gh to run for agents, and the Claude Code that a hand-off
+    /// resumes a session with.
+    pub git: String,
+    pub gh: String,
+    pub claude: String,
+    pub agent_host: AgentHost,
     /// Default: `core.sqlite` in `~/Library/Application Support/strata`.
     pub database: Option<PathBuf>,
 }
 
+/// The agent host (`strata-sidecar`), kept on the build the daemon was
+/// configured with (strata_agents::upgrade).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentHost {
+    /// The build it should report: its store path. `None`: any will do.
+    pub build: Option<String>,
+    /// The command that restarts it.
+    pub restart: Vec<String>,
+}
+
+impl Default for AgentHost {
+    fn default() -> Self {
+        // SAFETY: `getuid` cannot fail and touches no memory.
+        let uid = unsafe { libc::getuid() };
+        Self {
+            build: None,
+            restart: vec![
+                "/bin/launchctl".into(),
+                "kickstart".into(),
+                "-k".into(),
+                format!("gui/{uid}/strata-sidecar"),
+            ],
+        }
+    }
+}
+
 /// Asks the running Ghostty for a window. `open -na` would start a second
-/// Ghostty, which also restores the first one's windows. The directory is an
-/// argument, never part of the script.
-const GHOSTTY: [&str; 16] = [
+/// Ghostty, which also restores the first one's windows. The directory and
+/// the program's words are arguments, never part of the script.
+/// Ghostty keeps the window of a program that ended until a key is pressed.
+const GHOSTTY: [&str; 4] = [
     "/usr/bin/osascript",
     "-e",
-    "on run argv",
-    "-e",
-    "tell application \"Ghostty\"",
-    "-e",
-    "set cfg to new surface configuration",
-    "-e",
-    "set initial working directory of cfg to item 1 of argv",
-    "-e",
-    "new window with configuration cfg",
-    "-e",
-    "end tell",
-    "-e",
-    "end run",
+    r#"on run argv
+    tell application "Ghostty"
+        set cfg to new surface configuration
+        set initial working directory of cfg to item 1 of argv
+        if (count of argv) > 2 then
+            set program to ""
+            repeat with i from 3 to count of argv
+                set program to program & quoted form of (item i of argv) & " "
+            end repeat
+            set command of cfg to program
+        end if
+        new window with configuration cfg
+    end tell
+end run"#,
     "{dir}",
 ];
 
@@ -43,6 +79,10 @@ impl Default for Config {
         Self {
             aerospace: "aerospace".into(),
             terminal: GHOSTTY.map(String::from).to_vec(),
+            git: "git".into(),
+            gh: "gh".into(),
+            claude: "claude".into(),
+            agent_host: AgentHost::default(),
             database: None,
         }
     }

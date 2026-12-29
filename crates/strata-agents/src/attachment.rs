@@ -508,9 +508,13 @@ impl Stage {
         }
     }
 
-    /// `$XDG_RUNTIME_DIR/strata/attachments`, reading the clipboard with
-    /// `wl_paste`.
+    /// `$XDG_RUNTIME_DIR/strata/attachments`, or on macOS `attachments` in
+    /// [`strata_ipc::data_dir`]. The agent host reads from the same place
+    /// (sidecar/strata_sidecar/attachments.py).
     pub fn default_dir() -> Option<PathBuf> {
+        if cfg!(target_os = "macos") {
+            return strata_ipc::data_dir().map(|d| d.join("attachments"));
+        }
         std::env::var_os("XDG_RUNTIME_DIR")
             .map(|d| PathBuf::from(d).join("strata").join("attachments"))
     }

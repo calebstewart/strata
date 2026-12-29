@@ -1707,6 +1707,7 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 - `core.ping`, `state.get`, `state.subscribe`
 - `project.open`, `project.close`, `project.previous`, `project.list`, `project.rename`, `project.forget`, `project.defaultMode`, `project.defaultModel`
 - `window.list`, `window.focus`
+- every `agent.*` method in this document
 
 What differs:
 

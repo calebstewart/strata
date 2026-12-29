@@ -10,6 +10,7 @@ let
   strata = pkgs.callPackage ../package.nix {
     rev = self.shortRev or self.dirtyShortRev or null;
   };
+  strata-sidecar = pkgs.callPackage ../sidecar.nix { };
 
   home =
     module:
@@ -31,18 +32,27 @@ let
 in
 {
   packages = {
-    inherit strata;
+    inherit strata strata-sidecar;
     default = strata;
   };
 
   formatter = formatter pkgs;
 
   checks = {
-    inherit strata;
+    inherit strata strata-sidecar;
     strata-tests = pkgs.callPackage ../package.nix { testsOnly = true; };
 
     # A full home configuration with strata enabled.
     hm-darwin = (home { }).activationPackage;
+
+    # The same with the agent host.
+    hm-darwin-agents =
+      (home {
+        programs.strata.agents.host = {
+          enable = true;
+          claude = "/Users/test/.local/bin/claude";
+        };
+      }).activationPackage;
 
     # What strata adds to AeroSpace's config, beside a user's own.
     hm-darwin-aerospace =

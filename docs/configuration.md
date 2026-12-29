@@ -916,7 +916,7 @@ Enabling `programs.claude-code` gives `~/.claude/settings.json` to home-manager.
 
 ## macOS
 
-strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds` and `terminal.package`. The rest do nothing there. It also has its own:
+strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds`, `terminal.package`, `sidecarPackage`, `agents.host.enable` and `agents.host.claude`. The rest do nothing there. It also has its own:
 
 | Option | Default | |
 |---|---|---|
@@ -926,6 +926,8 @@ strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601
 | `macos.terminalCommand` | from `terminal.package` | Opens a project's first terminal; `{dir}` is its directory. `null`, the default for Ghostty, asks the running Ghostty for a window, and macOS asks once whether strata may control it |
 
 The only bind so far is `previous-project`, on `Mod+Tab`.
+
+`agents.host.enable` runs the agent host as the launchd agent `strata-sidecar`, which logs to `~/Library/Logs/strata-sidecar.log`. See [Agents](agents.md#on-macos) for what hosted agents lack there. The daemon and the agent host start through a login `zsh`, so agents have the `PATH` your terminal has. If Claude Code is not installed by `programs.claude-code`, only `agents.host.enable = true` is needed as long as `claude` is on that `PATH`.
 
 ## Packages
 

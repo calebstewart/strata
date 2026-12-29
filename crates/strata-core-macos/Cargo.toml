@@ -6,6 +6,7 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
+libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 strata-agents.workspace = true

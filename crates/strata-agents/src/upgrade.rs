@@ -62,8 +62,19 @@ const RESTART_TIMEOUT: Duration = Duration::from_secs(120);
 /// What the agent window and the inbox show while the host is stale.
 pub const NOTICE_STALE: &str = "Agent host is out of date: restarts when agents are idle";
 /// And once restarting it did not help.
+#[cfg(not(target_os = "macos"))]
 pub const NOTICE_GAVE_UP: &str =
     "Agent host is out of date, and restarting it did not update it: see journalctl --user -u strata-sidecar";
+#[cfg(target_os = "macos")]
+pub const NOTICE_GAVE_UP: &str =
+    "Agent host is out of date, and restarting it did not update it: see ~/Library/Logs/strata-sidecar.log";
+
+/// What the host is called where it is run: systemd, or launchd on macOS.
+pub(super) const SERVICE: &str = if cfg!(target_os = "macos") {
+    "strata-sidecar"
+} else {
+    "strata-sidecar.service"
+};
 
 /// Restarts the host: a seam so tests restart nothing.
 pub trait HostRestarter: Send + Sync {
@@ -194,7 +205,7 @@ impl AgentService {
             up.gave_up = true;
             tracing::warn!(
                 "the agent host still runs {shown} after a restart, not {expected}; \
-                 not restarting it again (restart strata-sidecar.service by hand)"
+                 not restarting it again (restart {SERVICE} by hand)"
             );
         } else {
             tracing::info!(

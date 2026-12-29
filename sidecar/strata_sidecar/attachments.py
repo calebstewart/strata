@@ -2,7 +2,7 @@
 `agent.host.prompt` and `agent.host.spawn`, made into the SDK's.
 
 strata-core stages what the user attached in a private directory
-(`$XDG_RUNTIME_DIR/strata/attachments`, agents/attachment.rs) and sends
+(`attachments` in `core.strata_dir()`, agents/attachment.rs) and sends
 the blocks with each staged file as its path, since the socket refuses
 lines over 1 MiB and a screenshot (or a few text files) is often bigger.
 Here, just before the prompt is sent, its text goes first, each image is
@@ -22,7 +22,7 @@ import base64
 import os
 from typing import Any
 
-from .core import INVALID_PARAMS, RpcError
+from .core import INVALID_PARAMS, RpcError, strata_dir
 
 # As strata-core holds to them (agents/attachment.rs): 5 MiB base64, the
 # API's limit for one image; ten attachments a prompt.
@@ -35,10 +35,9 @@ MAX_NAME = 200
 
 
 def staging_dir() -> str | None:
-    """Where strata-core stages attachments, if there is a runtime
-    directory."""
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    return os.path.join(runtime, "strata", "attachments") if runtime else None
+    """Where strata-core stages attachments, if it can."""
+    directory = strata_dir()
+    return str(directory / "attachments") if directory else None
 
 
 def _staged(path: Any, staging: str | None, cap: int) -> bytes:

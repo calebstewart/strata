@@ -284,7 +284,10 @@ fn release(counts: &mut std::collections::HashMap<String, usize>, id: &str) {
 fn unavailable() -> RpcError {
     RpcError::new(
         codes::AGENT_HOST_UNAVAILABLE,
-        "the agent host is not running (strata-sidecar.service)",
+        format!(
+            "the agent host is not running ({})",
+            super::upgrade::SERVICE
+        ),
     )
 }
 

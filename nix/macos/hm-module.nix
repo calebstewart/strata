@@ -1,5 +1,5 @@
-# strata on macOS (#601): the daemon as a launchd agent, and the `strata`
-# command. Imported by ../hm-module.nix, whose options it shares.
+# strata on macOS (#601): the daemon and the agent host as launchd agents, and
+# the `strata` command. Imported by ../hm-module.nix, whose options it shares.
 {
   config,
   lib,
@@ -9,6 +9,44 @@
 let
   cfg = config.programs.strata;
   terminal = lib.getName cfg.terminal.package;
+  host = cfg.agents.host;
+  logs = "${config.home.homeDirectory}/Library/Logs";
+
+  # launchd gives its agents a PATH of the system's directories only. git's
+  # hooks, and the tools and MCP servers of hosted agents, need the user's.
+  inLoginShell =
+    argv:
+    [
+      "/bin/zsh"
+      "-lc"
+      ''exec "$0" "$@"''
+    ]
+    ++ argv;
+
+  # The agent host is not one of `launchd.agents`: home-manager restarts those
+  # whenever their file changes, which it does with nixpkgs, and that would
+  # stop every hosted agent mid-turn. This file names a script instead, whose
+  # path never changes. A switch replaces the script, and strata-core restarts
+  # the host onto it once no hosted agent is busy (`agentHost.build`;
+  # crates/strata-agents/src/upgrade.rs has the label).
+  hostLabel = "strata-sidecar";
+  hostScript = "${config.xdg.configHome}/strata/agent-host";
+  hostPlist = pkgs.writeText "${hostLabel}.plist" (
+    lib.generators.toPlist { escape = true; } {
+      Label = hostLabel;
+      ProgramArguments = inLoginShell [
+        "/bin/sh"
+        "-c"
+        "/bin/wait4path /nix/store && exec ${lib.escapeShellArg hostScript}"
+      ];
+      KeepAlive = true;
+      RunAtLoad = true;
+      # Not slowed down like background work: agents build and test.
+      ProcessType = "Interactive";
+      StandardErrorPath = "${logs}/strata-sidecar.log";
+    }
+  );
+  runHost = cfg.enable && host.enable;
 in
 {
   options.programs.strata.macos.terminalCommand = lib.mkOption {
@@ -48,28 +86,79 @@ in
     '';
   };
 
-  config = lib.mkIf (cfg.enable && pkgs.stdenv.hostPlatform.isDarwin) {
-    home.packages = [ cfg.package ];
+  config = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
+    lib.mkMerge [
+      (lib.mkIf cfg.enable {
+        home.packages = [ cfg.package ];
 
-    launchd.agents.strata-core = {
-      enable = true;
-      config = {
-        ProgramArguments = [
-          (lib.getExe' cfg.package "strata-core-macos")
-          "--config"
-          "${(pkgs.formats.json { }).generate "strata-core-macos.json" (
-            {
-              aerospace = lib.getExe' cfg.aerospace.package "aerospace";
-            }
-            // lib.optionalAttrs (cfg.macos.terminalCommand != null) {
-              terminal = cfg.macos.terminalCommand;
-            }
-          )}"
-        ];
-        KeepAlive = true;
-        RunAtLoad = true;
-        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/strata-core.log";
-      };
-    };
-  };
+        launchd.agents.strata-core = {
+          enable = true;
+          config = {
+            ProgramArguments = inLoginShell [
+              (lib.getExe' cfg.package "strata-core-macos")
+              "--config"
+              "${(pkgs.formats.json { }).generate "strata-core-macos.json" (
+                {
+                  aerospace = lib.getExe' cfg.aerospace.package "aerospace";
+                  git = lib.getExe config.programs.git.package;
+                }
+                // lib.optionalAttrs (config.programs.gh.enable or false) {
+                  gh = lib.getExe config.programs.gh.package;
+                }
+                // lib.optionalAttrs (host.claude != null) { inherit (host) claude; }
+                // lib.optionalAttrs host.enable { agentHost.build = "${cfg.sidecarPackage}"; }
+                // lib.optionalAttrs (cfg.macos.terminalCommand != null) {
+                  terminal = cfg.macos.terminalCommand;
+                }
+              )}"
+            ];
+            KeepAlive = true;
+            RunAtLoad = true;
+            StandardErrorPath = "${logs}/strata-core.log";
+          };
+        };
+      })
+
+      (lib.mkIf runHost {
+        home.packages = [ cfg.sidecarPackage ];
+        xdg.configFile."strata/agent-host".source = pkgs.writeShellScript "strata-agent-host" ''
+          exec ${lib.getExe cfg.sidecarPackage}${
+            lib.optionalString (host.claude != null) " --claude ${lib.escapeShellArg host.claude}"
+          }
+        '';
+      })
+
+      {
+        # Starts the agent host if it is not running, and never restarts it:
+        # a changed plist applies from the next login. Without the host,
+        # stops one an earlier generation started.
+        home.activation.strataAgentHost = lib.hm.dag.entryAfter [ "linkGeneration" "setupLaunchAgents" ] (
+          ''
+            strataHost="gui/$UID/${hostLabel}"
+            strataHostPlist=${lib.escapeShellArg "${config.home.homeDirectory}/Library/LaunchAgents/${hostLabel}.plist"}
+          ''
+          + (
+            if runHost then
+              ''
+                if ! cmp -s ${hostPlist} "$strataHostPlist"; then
+                  run install -Dm444 -T ${hostPlist} "$strataHostPlist"
+                fi
+                if ! /bin/launchctl print "$strataHost" >/dev/null 2>&1; then
+                  run /bin/launchctl bootstrap "gui/$UID" "$strataHostPlist" ||
+                    warnEcho "cannot start strata's agent host; it starts at the next login"
+                fi
+              ''
+            else
+              ''
+                if [[ -e "$strataHostPlist" ]]; then
+                  run /bin/launchctl bootout "$strataHost" ||
+                    warnEcho "strata's agent host was not running"
+                  run rm -f "$strataHostPlist"
+                fi
+              ''
+          )
+        );
+      }
+    ]
+  );
 }
