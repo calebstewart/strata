@@ -264,7 +264,7 @@ async fn run(config: Config) -> Result<(), String> {
 
     let notifications = notifications::Notifications::new(store.clone(), hub.clone())?;
     // Timers and alarms (#436): published now, rung once the socket is ours.
-    let timers = timers::Timers::new(hub.clone(), notifications.clone(), store.clone())?;
+    let (timers, timer_outcomes) = timers::new(hub.clone(), notifications.clone(), store.clone())?;
     notifications.set_config_rules(
         &config.notifications.mute,
         &config.notifications.no_toasts,
@@ -1023,12 +1023,12 @@ async fn run(config: Config) -> Result<(), String> {
 
     // Only once the socket is ours, so a second strata-core about to fail
     // rings nothing. Those due while it was down ring first, once the
-    // router has the lock state (`timers.lock_sink()` below); logind's
+    // router has the lock state (`timers::lock_sink` below); logind's
     // PrepareForSleep (both ways) makes it look again on waking.
     {
         let woke = timers.clone();
         tokio::spawn(logind::watch_sleep(move || woke.wake()));
-        tokio::spawn(timers.clone().run());
+        tokio::spawn(timers::run(timers.clone(), timer_outcomes));
     }
 
     // Only once the socket is ours: starting empties the images' directory,
@@ -1044,7 +1044,7 @@ async fn run(config: Config) -> Result<(), String> {
         vec![
             logind::notifications(notifications.clone()),
             // After the router's: the timers' first ring waits for it.
-            timers.lock_sink(),
+            timers::lock_sink(&timers),
             awake.lock_sink(),
             inhibits.lock_sink(),
             focus_time.lock_sink(),

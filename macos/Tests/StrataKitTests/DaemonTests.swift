@@ -128,10 +128,12 @@ private func until(_ done: () -> Bool) async -> Bool {
 
 @Suite struct ConfigTests {
     @Test func readsWhatTheModuleWrites() throws {
-        let json = #"{"binds":[{"app":"palette","key":"space","mods":["ALT"]}]}"#
+        let json = #"{"binds":[{"app":"palette","key":"space","mods":["ALT"]}],"clipboard":{"enabled":false,"maxEntries":9,"maxTextBytes":1,"maxImageBytes":2,"maxTotalBytes":3,"excludeApps":["a"],"excludeSources":["b"]}}"#
         let config = try JSONDecoder().decode(Config.self, from: Data(json.utf8))
         #expect(config.binds == [Config.Bind(app: .palette, key: "space", mods: ["ALT"])])
         #expect(config.theme == Theme())
+        #expect(!config.clipboard.enabled && config.clipboard.maxEntries == 9)
+        #expect(config.clipboard.excludes(app: "A"))
     }
 
     @Test func keysAreNamedAsAeroSpaceNamesThem() {

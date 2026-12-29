@@ -7,6 +7,13 @@ public struct Entry: Equatable, Identifiable {
         case window(Window)
         case app(App)
         case action(SystemAction)
+        /// Shows the clipboard's history.
+        case clipboard
+        case clearClipboard
+        case clip(Clip)
+        /// What was typed, to start.
+        case timer(TimerRequest)
+        case cancelTimer(RunningTimer)
         /// A typed path, to open as a project.
         case path(String)
     }
@@ -24,6 +31,11 @@ public struct Entry: Equatable, Identifiable {
         case .window(let window): "window \(window.address)"
         case .app(let app): "app \(app.url.path)"
         case .action(let action): "action \(action.rawValue)"
+        case .clipboard: "action clipboard-history"
+        case .clearClipboard: "action clipboard-clear"
+        case .clip(let clip): "clip \(clip.id)"
+        case .timer: "timer"
+        case .cancelTimer(let timer): "timer \(timer.id)"
         case .path: "path"
         }
     }
@@ -35,7 +47,9 @@ public struct Entry: Equatable, Identifiable {
         case .window(let window): ("window", window.app)
         case .app(let app): ("app", app.key)
         case .action(let action): ("action", action.rawValue)
-        case .path: nil
+        case .clipboard: ("action", "clipboard-history")
+        case .clearClipboard: ("action", "clipboard-clear")
+        case .clip, .timer, .cancelTimer, .path: nil
         }
     }
 
@@ -67,6 +81,44 @@ public struct Entry: Equatable, Identifiable {
         label = action.label
         extra = action.extra
         hint = "system"
+    }
+
+    private init(_ target: Target, _ label: String, extra: String, hint: String = "") {
+        self.target = target
+        self.label = label
+        self.extra = extra
+        self.hint = hint
+    }
+
+    static let clipboard = [
+        Entry(
+            .clipboard, "Clipboard history", extra: "clipboard history paste copy clips",
+            hint: "clipboard"),
+        Entry(
+            .clearClipboard, "Clear clipboard history",
+            extra: "clipboard history forget clear clips", hint: "clipboard"),
+    ]
+
+    init(_ clip: Clip, now: Date) {
+        self.init(.clip(clip), clip.label, extra: clip.search, hint: clip.hint(now: now))
+    }
+
+    init(_ request: TimerRequest, now: Date) {
+        self.init(.timer(request), request.label(now: now), extra: "", hint: request.hint(now: now))
+    }
+
+    init(_ timer: RunningTimer, now: Date) {
+        self.init(
+            .cancelTimer(timer), "Cancel \(timer.isAlarm ? "alarm" : "timer"): \(timer.name)",
+            extra: "timer alarm countdown cancel stop", hint: timer.hint(now: now))
+    }
+
+    /// It does something, rather than going somewhere.
+    var isAction: Bool {
+        switch target {
+        case .action, .clipboard, .clearClipboard, .cancelTimer: true
+        case .project, .window, .app, .path, .clip, .timer: false
+        }
     }
 
     /// It takes a second Enter.

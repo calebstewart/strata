@@ -73,6 +73,7 @@ in
         rebound = config {
           programs.strata.binds = {
             palette.enable = false;
+            clipboard.enable = false;
             mine = {
               key = "d";
               app = "palette";
@@ -80,6 +81,11 @@ in
           };
         };
         refused = module: !(builtins.tryEval (made module).activationPackage.drvPath).success;
+        # Without a history its key is AeroSpace's to use.
+        forgetful = made {
+          programs.strata.clipboard.history = false;
+          programs.aerospace.settings.mode.main.binding.alt-v = "layout tiling";
+        };
         off = made {
           programs.strata.macos.app.enable = false;
           programs.strata.binds.palette.mods = [ "SUPER" ];
@@ -94,6 +100,8 @@ in
       assert !(default.config.programs.aerospace.settings.mode.main.binding ? alt-space);
       assert repurposed.config.programs.aerospace.settings.mode.main.binding.alt-space == "close";
       assert !refused { };
+      assert (builtins.tryEval forgetful.activationPackage.drvPath).success;
+      assert refused { programs.aerospace.settings.mode.main.binding.alt-v = "layout tiling"; };
       assert !(off.config.launchd.agents ? strata-app);
       assert (builtins.tryEval off.activationPackage.drvPath).success;
       assert refused {
@@ -119,7 +127,11 @@ in
         };
       };
       pkgs.runCommand "hm-darwin-app" { nativeBuildInputs = [ pkgs.jq ]; } ''
-        jq -e '.binds == [{"app": "palette", "key": "space", "mods": ["ALT"]}]' ${config { }}
+        jq -e '.binds == [
+          {"app": "clipboard", "key": "v", "mods": ["ALT"]},
+          {"app": "palette", "key": "space", "mods": ["ALT"]}
+        ]' ${config { }}
+        jq -e '.clipboard | .enabled and .maxEntries == 100 and (.excludeApps | index("com.apple.Passwords") != null)' ${config { }}
         jq -e '.binds == [{"app": "palette", "key": "d", "mods": ["ALT"]}]' ${rebound}
         jq -e '.theme | .dark and (.surface | test("^[0-9a-f]{6}$")) and (.projects | length > 0)' ${config { }}
         touch $out

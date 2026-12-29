@@ -675,7 +675,7 @@ Options under `programs.strata.clipboard`; see [what is never kept](usage.md#wha
 | `maxTextBytes` | `262144` (256 KiB) | The largest text or file list kept; larger ones are skipped whole |
 | `maxImageBytes` | `16777216` (16 MiB) | The largest image kept |
 | `maxTotalBytes` | `67108864` (64 MiB) | All clips together, held in memory; the oldest fall off past it |
-| `excludeClasses` | KeePassXC, 1Password, Bitwarden | Window classes (case-insensitive) whose copies are never kept |
+| `excludeClasses` | KeePassXC, 1Password, Bitwarden; [more on macOS](#macos) | Window classes, on macOS bundle identifiers (case-insensitive), whose copies are never kept |
 | `excludeSources` | the LastPass, Bitwarden and 1Password Chrome extensions | Prefixes of Chromium's `chromium/x-source-url`; a copy from a matching source is never kept. Find one with `wl-paste --type chromium/x-source-url` after copying from it |
 
 ## Sharing the screen
@@ -916,24 +916,35 @@ Enabling `programs.claude-code` gives `~/.claude/settings.json` to home-manager.
 
 ## macOS
 
-strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds`, `terminal.package`, `sidecarPackage`, `appPackage`, `colors`, `agents.host.enable` and `agents.host.claude`. The rest do nothing there. It also has its own:
+strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds`, `terminal.package`, `sidecarPackage`, `appPackage`, `colors`, `clipboard`, `agents.host.enable` and `agents.host.claude`. The rest do nothing there. It also has its own:
 
 | Option | Default | |
 |---|---|---|
 | `aerospace.enable` | AeroSpace's `enable` | Write strata's callback and binds into `programs.aerospace.settings`. Your own settings and keys win |
 | `aerospace.package` | `programs.aerospace.package` | The `aerospace` command the daemon runs |
 | `binds.<name>.aerospace` | | The AeroSpace command, for a bind of your own. `key` is spelled as AeroSpace does (`tab`, `leftSquareBracket`) |
-| `binds.<name>.app` | | What the key shows or hides in Strata.app (`"palette"`), instead of an AeroSpace command |
-| `macos.app.enable` | `true` | Run Strata.app, which draws the palette |
+| `binds.<name>.app` | | What the key shows or hides in Strata.app (`"palette"` or `"clipboard"`), instead of an AeroSpace command |
+| `macos.app.enable` | `true` | Run Strata.app, which draws the palette and the cards of timers that rang, and keeps the clipboard's history |
 | `macos.terminalCommand` | from `terminal.package` | Opens a project's first terminal; `{dir}` is its directory. `null`, the default for Ghostty, asks the running Ghostty for a window, and macOS asks once whether strata may control it |
 
-The binds so far are `previous-project`, on `Mod+Tab`, and `palette`, on `Mod+Space`.
+The binds so far are `previous-project`, on `Mod+Tab`, `palette`, on `Mod+Space`, and `clipboard`, on `Mod+V`.
 
 Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with the main mode of your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it.
 
 The palette searches projects, windows, apps and power actions, ranked as on Linux by match and by what you pick often. `Enter` opens the selected one, `↓` `↑`, `Ctrl+N` `Ctrl+P` or `Ctrl+J` `Ctrl+K` move, and `Esc` or a click outside closes. An absolute path (`/…` or `~/…`) opens as a project. Apps come from `/Applications`, `~/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications` and the folders directly in them, and the Finder; one that is running comes to the front instead of starting again. Without the daemon, only apps and power actions are listed.
 
 The power actions are Lock, Sleep, Restart, Shut down and Log out. Until something is typed they come last, however often you use them, so that `Enter` alone never locks the Mac. Restart, Shut down and Log out take a second `Enter`; typing or moving takes the first one back. macOS then asks every app to quit, and one with unsaved work can call it off. The first time, macOS asks whether Strata may control loginwindow. If the palette closed meanwhile, allowing it starts nothing: choose the action again. It may ask again after an update of strata, as it knows the app only by its exact build. If you refused, allow it under System Settings › Privacy & Security › Automation.
+
+[Timers and alarms](usage.md#timers-and-alarms) are typed into the palette as on Linux: `timer 10m tea`, `alarm 7:30`. One that rings shows a card in the top right corner of the focused monitor, with a sound, until you snooze or dismiss it. It is Strata's own card, not a macOS notification, so macOS's focus modes do not hold it back and it shows while you share the screen. A restart of the daemon drops the cards still open.
+
+`Mod+V` shows the [clipboard's history](usage.md#clipboard-history): what was copied since the Mac was last unlocked, in memory only. `Enter` puts a clip back on the clipboard, `Shift+Delete` forgets it, and `Esc` closes or goes back to the search. What is never kept differs a little from Linux:
+
+- Copies marked as secret, transient or generated the way [nspasteboard.org](https://nspasteboard.org) describes, as password managers do.
+- Copies made while a password manager is in front. `clipboard.excludeClasses` takes bundle identifiers here; the default has Passwords, Keychain Access, 1Password, Bitwarden, LastPass and KeePassXC.
+- Copies that Chromium says are from one of `clipboard.excludeSources`.
+- Copies from your iPhone or iPad (Universal Clipboard): which app they are from is not known.
+
+macOS can ask before an app reads what another one copied, the first time right after you copy something. If you refuse, or it asks every time, nothing is kept and the palette says so: allow Strata under System Settings › Privacy & Security › Paste from Other Apps.
 
 Not there: apps' own actions ("Firefox: New Private Window"), which macOS apps do not declare; and the names of the apps that hold off a restart or sleep. Sleep does not wait for them.
 

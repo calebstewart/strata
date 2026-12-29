@@ -228,6 +228,8 @@ nonisolated struct Update: Decodable {
         switch try params.decode(String.self, forKey: .part) {
         case "projects": parts.projects = try params.decode([Project].self, forKey: .value)
         case "aerospace": parts.aerospace = try params.decode(AeroSpace.self, forKey: .value)
+        case "timers": parts.timers = try params.decode([RunningTimer].self, forKey: .value)
+        case "ringing": parts.ringing = try params.decode([RungTimer].self, forKey: .value)
         default: break
         }
     }

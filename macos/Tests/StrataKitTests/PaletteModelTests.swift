@@ -32,6 +32,10 @@ final class FakeBackend: PaletteBackend {
     }
     func focus(window address: String) async throws { focused.append(address) }
     func open(path: String) async throws { paths.append(path) }
+    var started: [TimerRequest] = []
+    var cancelled: [Int] = []
+    func start(_ timer: TimerRequest) async throws { started.append(timer) }
+    func cancel(timer id: Int) async throws { cancelled.append(id) }
     func open(project id: Int) async throws {
         if let openDelay { try await Task.sleep(for: openDelay) }
         if let failure { throw failure }
@@ -67,14 +71,36 @@ final class FakeActions: ActionRunner {
     }
 }
 
+final class FakeClips: ClipSource {
+    var isEnabled = true
+    var clips: [Clip] = []
+    var problem: String?
+    var onChange: () -> Void = {}
+    var looked = 0
+    var copied: [Int] = []
+    func look() { looked += 1 }
+    func copy(_ id: Int) { copied.append(id) }
+    func forget(_ id: Int) { set(clips.filter { $0.id != id }) }
+    func clear() { set([Clip]()) }
+    func set(_ clips: [Clip]) {
+        self.clips = clips
+        onChange()
+    }
+    /// The first is the newest.
+    func set(_ texts: [String]) {
+        set(texts.enumerated().map { Clip(id: $0 + 1, at: .now, content: .text($1)) })
+    }
+}
+
 @Suite struct PaletteModelTests {
     let backend = FakeBackend()
     let apps = FakeApps()
     let actions = FakeActions()
+    let clips = FakeClips()
     let model: PaletteModel
 
     init() {
-        model = PaletteModel(backend: backend, apps: apps, actions: actions)
+        model = PaletteModel(backend: backend, apps: apps, actions: actions, clipboard: clips)
         model.confirmDelay = .zero
         model.update(connected: true)
         model.update(projects: [
@@ -89,7 +115,7 @@ final class FakeActions: ActionRunner {
     private func pause() async { try? await Task.sleep(for: .milliseconds(20)) }
     /// The rows but the system's actions, which are always there.
     private var others: [Entry] {
-        model.rows.map(\.entry).filter { if case .action = $0.target { false } else { true } }
+        model.rows.map(\.entry).filter { !$0.isAction }
     }
     private var names: [String] { others.map(\.label) }
 
@@ -220,7 +246,7 @@ final class FakeActions: ActionRunner {
         await model.choose()
         #expect(actions.ran.isEmpty)
         model.move(.down)
-        #expect(model.selected == "action lock")
+        #expect(model.selected == "action clipboard-history")
         model.update(connected: true)
         await settle()
         #expect(model.message == nil)
@@ -500,6 +526,168 @@ final class FakeActions: ActionRunner {
         await model.choose()
         await model.choose()
         #expect(actions.ran == [.shutDown])
+    }
+
+    @Test func theClipboardIsNewestFirstAndGoesBack() async {
+        clips.set(["new", "old"])
+        model.toggle(.clipboard)
+        await settle()
+        #expect(clips.looked == 1)
+        #expect(names == ["new", "old"])
+        #expect(model.preview?.id == 1)
+        model.move(.down)
+        await model.choose()
+        #expect(clips.copied == [2])
+        #expect(!model.isOpen)
+        #expect(backend.recorded.isEmpty)
+        // The next search is not of clips.
+        model.toggle()
+        await settle()
+        #expect(names.contains("beta") && !names.contains("new"))
+        #expect(model.preview == nil)
+    }
+
+    @Test func clipsThatAreGoneStayNowhere() async {
+        clips.set(["secret"])
+        model.open(.clipboard)
+        await settle()
+        // Locked while it is open: gone before anything is ranked.
+        clips.clear()
+        #expect(model.rows.isEmpty && model.preview == nil)
+        clips.set(["secret"])
+        await settle()
+        #expect(names == ["secret"])
+        model.close()
+        #expect(model.rows.isEmpty && model.selected == nil)
+    }
+
+    @Test func tooMuchForTheDaemonIsSearchedHere() async {
+        backend.first = "never asked"
+        clips.set((0..<200).map { "clip\($0) " + String(repeating: "x", count: 5000) })
+        model.open(.clipboard)
+        model.query = "CLIP199"
+        await settle()
+        // The stand-in for the daemon minds the case.
+        #expect(names.count == 1)
+    }
+
+    @Test func saysWhenTheHistoryIsOff() async {
+        clips.isEnabled = false
+        model.open(.clipboard)
+        await settle()
+        #expect(model.message == "Clipboard history is off")
+    }
+
+    @Test func theClipboardNeedsNoDaemon() async {
+        clips.set(["new", "old"])
+        model.update(connected: false)
+        model.open(.clipboard)
+        await settle()
+        #expect(names == ["new", "old"])
+        #expect(model.message == nil)
+        model.query = "ol"
+        await settle()
+        #expect(names == ["old"])
+        model.query = "timer 5"
+        await settle()
+        #expect(model.message == "No matches")
+        clips.set([Clip]())
+        model.query = ""
+        await settle()
+        #expect(model.message == "Nothing copied since the Mac was unlocked")
+        clips.problem = "not allowed"
+        clips.onChange()
+        await settle()
+        #expect(model.message == "not allowed")
+    }
+
+    @Test func escapeGoesBackToTheSearchItCameFrom() async {
+        model.open()
+        model.query = "Clipboard"
+        await model.choose()
+        #expect(model.isOpen && model.mode == .clipboard && model.query.isEmpty)
+        #expect(backend.recorded == ["action clipboard-history"])
+        model.leave()
+        #expect(model.isOpen && model.mode == .search)
+        model.leave()
+        #expect(!model.isOpen)
+        model.toggle(.clipboard)
+        model.leave()
+        #expect(!model.isOpen)
+        // The other key shows the other list, the same key closes.
+        model.toggle(.clipboard)
+        model.toggle()
+        #expect(model.isOpen && model.mode == .search)
+        model.toggle()
+        #expect(!model.isOpen)
+    }
+
+    @Test func forgettingAClipSelectsTheNext() async {
+        clips.set(["a", "b", "c"])
+        model.open(.clipboard)
+        await settle()
+        model.move(.down)
+        model.forget()
+        await settle()
+        #expect(names == ["a", "c"])
+        #expect(model.selected == "clip 3")
+        model.forget()
+        await settle()
+        #expect(model.selected == "clip 1")
+        model.forget()
+        await settle()
+        #expect(model.rows.isEmpty && model.isOpen)
+    }
+
+    @Test func clearingAndTurningOff() async {
+        clips.set(["a"])
+        model.open()
+        await settle()
+        await model.choose("action clipboard-clear")
+        #expect(clips.clips.isEmpty && !model.isOpen)
+        clips.isEnabled = false
+        model.open()
+        await settle()
+        #expect(!model.rows.contains { $0.id.contains("clipboard") })
+    }
+
+    @Test func aTypedTimerComesFirstAndStarts() async {
+        apps.apps = [App(name: "timer 10m", key: "t", url: URL(filePath: "/t.app"))]
+        model.open()
+        await settle()
+        model.query = "timer 10m"
+        await settle()
+        #expect(names == ["Start a 10 min timer", "timer 10m"])
+        await model.choose()
+        #expect(backend.started == [.timer(seconds: 600, label: nil)])
+        #expect(backend.recorded.isEmpty)
+        #expect(!model.isOpen)
+    }
+
+    @Test func anUnreadTimerSaysWhatToType() async {
+        model.open()
+        model.query = "timer soon"
+        await model.choose()
+        #expect(model.isOpen)
+        #expect(model.message?.hasPrefix("Not a duration") == true)
+        #expect(backend.started.isEmpty)
+        model.query = "timer 5"
+        await model.choose()
+        #expect(backend.started == [.timer(seconds: 300, label: nil)])
+    }
+
+    @Test func aRunningTimerCanBeCancelled() async {
+        let until = Int64(Date.now.addingTimeInterval(570).timeIntervalSince1970 * 1000)
+        model.update(timers: [RunningTimer(id: 4, kind: "timer", label: "tea", seconds: 600, until: until)])
+        model.open()
+        await settle()
+        let row = model.rows.first { $0.id == "timer 4" }
+        #expect(row?.entry.label == "Cancel timer: tea")
+        #expect(row?.entry.hint.hasPrefix("10 min left · ") == true)
+        // Not what Enter alone does.
+        #expect(model.selected == "project 2")
+        await model.choose("timer 4")
+        #expect(backend.cancelled == [4])
     }
 
     @Test func opensEmptyEachTime() async {

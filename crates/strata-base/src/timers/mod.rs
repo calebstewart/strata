@@ -6,18 +6,14 @@
 //! ms) with an optional label, kept in the store (`timers`), so they come
 //! back after a restart of strata-core and after a reboot.
 //!
-//! **Ringing** is one critical notification through the attention router
-//! (app "Timers"), with the freedesktop `alarm-clock-elapsed` sound: a
-//! sticky toast until dismissed, through focus mode as any critical one.
-//! While locked the sound plays and the notification waits in the history,
-//! unread; while the screen is shared it goes to the history only (the
-//! router's rules, unchanged). It offers **Snooze 5 min**, which sets the
-//! same timer again for five minutes, and **Dismiss**. A rung timer leaves
-//! the part and the store; its notification is what is left.
+//! **Ringing** is the daemon's own ([`Ringer`]): a notification on Linux, a
+//! card Strata.app draws on macOS. Either offers **Snooze 5 min**, which
+//! sets the same timer again for five minutes, and **Dismiss**
+//! ([`Timers::answer`]). A rung timer leaves the part and the store.
 //!
 //! **Late.** tokio's clock stops while the machine is suspended, so the
 //! task sleeps until the nearest deadline but never more than a minute at
-//! a time, and wakes at once when logind says the machine woke
+//! a time, and wakes at once when told that the machine woke
 //! ([`Timers::wake`]). A timer that came due meanwhile rings then, and one
 //! that came due while strata-core was not running rings when it starts.
 //! More than a minute late, the body says so ("Late by 12 min: the machine
@@ -39,13 +35,8 @@ use std::time::Duration;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use strata_ipc::RpcError;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::Notify;
 
-use crate::logind::LockSink;
-use crate::notifications::sound::Hint;
-use crate::notifications::{
-    Action, Incoming, Notifications, Outcome, Sink, Source, Timeout, Urgency,
-};
 use crate::state::StateHub;
 use crate::store::Store;
 
@@ -68,25 +59,36 @@ pub const SNOOZE_SECONDS: i64 = 5 * 60;
 /// How often the task looks at the wall clock, at most.
 const TICK_MS: i64 = 60_000;
 
-/// How long after the router refused a notification it is tried again.
+/// How long after the ringer refused a ring it is tried again.
 const RETRY_MS: i64 = 5_000;
 
 /// The longest the task waits for the session's lock state before its
-/// first ring (logind may be missing).
+/// first ring (Linux's logind may be missing).
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Later than this, the notification says how late.
 const LATE_MS: i64 = 60_000;
 
-/// The notifications' app.
-const APP: &str = "Timers";
+/// What a timer says when it rings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ring {
+    pub summary: String,
+    pub body: String,
+}
 
-/// The freedesktop sound theme's name for it (sound-theme-freedesktop has
-/// it, so the bundled fallback does too).
-const SOUND: &str = "alarm-clock-elapsed";
+/// Tells the user that a timer rings.
+pub trait Ringer: Send + Sync {
+    /// Shows and sounds it; the id is what [`Timers::answer`] is told. It
+    /// is asked again a little later after an error.
+    fn ring(&self, ring: Ring) -> Result<u32, RpcError>;
+}
 
-const SNOOZE: &str = "snooze";
-const DISMISS: &str = "dismiss";
+/// What the user did with one that rang.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Snooze,
+    Dismiss,
+}
 
 /// The wall clock in unix ms (a fake in tests).
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -162,16 +164,16 @@ pub struct Start {
 struct Inner {
     /// Running, soonest first.
     running: Vec<Timer>,
-    /// Rung ones whose notification is still open, by its id: what Snooze
+    /// Rung ones not answered yet, by the ringer's id: what Snooze
     /// sets again.
     rung: HashMap<u32, Timer>,
-    /// The router refused a notification: nothing rings again before then.
+    /// The ringer refused one: nothing rings again before then.
     retry_at: Option<i64>,
 }
 
 pub struct Timers {
     hub: Arc<StateHub>,
-    router: Arc<Notifications>,
+    ringer: Arc<dyn Ringer>,
     store: Store,
     clock: Clock,
     /// When this strata-core started (unix ms): a timer due before then came
@@ -180,11 +182,9 @@ pub struct Timers {
     inner: Mutex<Inner>,
     /// Wakes the task: a new timer, a cancel, the machine waking.
     wakeup: Notify,
-    /// The router has been told whether the session is locked.
+    /// The ringer knows whether the session is locked.
     lock_known: AtomicBool,
     lock_told: Notify,
-    sink: Sink,
-    outcomes: Mutex<Option<mpsc::UnboundedReceiver<(u32, Outcome)>>>,
 }
 
 fn wall_clock() -> i64 {
@@ -196,24 +196,23 @@ impl Timers {
     /// [`Timers::run`].
     pub fn new(
         hub: Arc<StateHub>,
-        router: Arc<Notifications>,
+        ringer: Arc<dyn Ringer>,
         store: Store,
     ) -> Result<Arc<Self>, String> {
-        Self::with_clock(hub, router, store, Arc::new(wall_clock))
+        Self::with_clock(hub, ringer, store, Arc::new(wall_clock))
     }
 
     pub fn with_clock(
         hub: Arc<StateHub>,
-        router: Arc<Notifications>,
+        ringer: Arc<dyn Ringer>,
         store: Store,
         clock: Clock,
     ) -> Result<Arc<Self>, String> {
         let running = load(&store.conn()).map_err(|e| format!("cannot read timers: {e}"))?;
-        let (sink, outcomes) = mpsc::unbounded_channel();
         let since = clock();
         let this = Arc::new(Self {
             hub,
-            router,
+            ringer,
             store,
             clock,
             since,
@@ -224,8 +223,6 @@ impl Timers {
             wakeup: Notify::new(),
             lock_known: AtomicBool::new(false),
             lock_told: Notify::new(),
-            sink,
-            outcomes: Mutex::new(Some(outcomes)),
         });
         this.publish(&this.lock());
         Ok(this)
@@ -236,7 +233,6 @@ impl Timers {
     }
 
     /// The running timers, soonest first.
-    #[cfg(test)]
     pub fn list(&self) -> Vec<Timer> {
         self.lock().running.clone()
     }
@@ -323,27 +319,23 @@ impl Timers {
         Ok(())
     }
 
-    /// A sink for the session's lock state (`logind::watch`), placed after
-    /// the router's: the first ring waits for it, so one that came due
-    /// while strata-core was down is routed as locked if it is.
-    pub fn lock_sink(self: &Arc<Self>) -> LockSink {
-        let this = self.clone();
-        Box::new(move |_| {
-            if !this.lock_known.swap(true, Ordering::SeqCst) {
-                this.lock_told.notify_one();
-            }
-        })
+    /// The ringer knows whether the session is locked, or does not care: the
+    /// first ring waits for this, so that one that came due while
+    /// strata-core was down rings as it should behind the lock.
+    pub fn lock_known(&self) {
+        if !self.lock_known.swap(true, Ordering::SeqCst) {
+            self.lock_told.notify_one();
+        }
     }
 
-    /// Looks at the clock again now: the machine woke (logind).
+    /// Looks at the clock again now: the machine woke.
     pub fn wake(&self) {
         self.wakeup.notify_one();
     }
 
-    /// Rings every timer that is due; returns their notifications' ids. A
-    /// timer leaves the part and the store only once its notification is
-    /// out: one the router refused (a database error) stays, and is tried
-    /// again after [`RETRY_MS`].
+    /// Rings every timer that is due; returns the ringer's ids. A timer
+    /// leaves the part and the store only once it rang: one the ringer
+    /// refused stays, and is tried again after [`RETRY_MS`].
     pub fn ring_due(&self) -> Vec<u32> {
         let now = (self.clock)();
         let due: Vec<Timer> = {
@@ -379,10 +371,7 @@ impl Timers {
                     String::new()
                 }
             );
-            match self
-                .router
-                .notify(self.notification(&timer, now), Some(self.sink.clone()))
-            {
+            match self.ringer.ring(self.words(&timer, now)) {
                 Ok(id) => {
                     if let Err(err) = remove(&self.store.conn(), timer.id) {
                         tracing::warn!("cannot forget timer {}: {err}", timer.id);
@@ -409,7 +398,7 @@ impl Timers {
         ids
     }
 
-    fn notification(&self, timer: &Timer, now: i64) -> Incoming {
+    fn words(&self, timer: &Timer, now: i64) -> Ring {
         let summary = timer.label.clone().unwrap_or_else(|| {
             match timer.kind {
                 Kind::Timer => "Timer",
@@ -434,56 +423,40 @@ impl Timers {
             };
             lines.push(format!("Late by {}: {why}", span(late)));
         }
-        Incoming {
-            app: APP.to_owned(),
+        Ring {
             summary,
             body: lines.join("\n"),
-            urgency: Urgency::Critical,
-            source: Source::System,
-            actions: vec![
-                Action {
-                    key: SNOOZE.to_owned(),
-                    label: format!("Snooze {}", span(SNOOZE_SECONDS * 1000)),
-                },
-                Action {
-                    key: DISMISS.to_owned(),
-                    label: "Dismiss".to_owned(),
-                },
-            ],
-            timeout: Timeout::Never,
-            sound: Hint::Named {
-                file: None,
-                name: Some(SOUND.to_owned()),
-            },
-            ..Default::default()
         }
     }
 
-    /// What the user did with a rung timer's notification.
-    pub fn on_outcome(&self, id: u32, outcome: Outcome) {
-        let timer = {
-            let mut inner = self.lock();
-            match &outcome {
-                Outcome::Action(key) if key == SNOOZE => inner.rung.remove(&id),
-                Outcome::Action(_) | Outcome::Closed(_) => {
-                    inner.rung.remove(&id);
-                    None
-                }
-                Outcome::Replied(_) => None,
-            }
+    /// What the user did with a rung timer. Only the first answer counts,
+    /// unless it is one that could not be done.
+    pub fn answer(&self, id: u32, answer: Answer) -> Result<(), RpcError> {
+        let Some(timer) = self.lock().rung.remove(&id) else {
+            return Ok(());
         };
-        let Some(timer) = timer else { return };
+        if answer == Answer::Dismiss {
+            return Ok(());
+        }
         let now = (self.clock)();
-        match self.add(
+        let again = self.add(
             timer.kind,
-            timer.label,
+            timer.label.clone(),
             timer.seconds,
             now + SNOOZE_SECONDS * 1000,
             now,
             true,
-        ) {
-            Ok(t) => tracing::info!("{} {} snoozed as {}", timer.kind.as_str(), timer.id, t.id),
-            Err(err) => tracing::warn!("cannot snooze timer {}: {}", timer.id, err.message),
+        );
+        match again {
+            Ok(t) => {
+                tracing::info!("{} {} snoozed as {}", timer.kind.as_str(), timer.id, t.id);
+                Ok(())
+            }
+            Err(err) => {
+                tracing::warn!("cannot snooze timer {}: {}", timer.id, err.message);
+                self.lock().rung.insert(id, timer);
+                Err(err)
+            }
         }
     }
 
@@ -499,7 +472,7 @@ impl Timers {
 
     /// Rings timers as they come due, for the daemon's lifetime. Starts
     /// with those that came due while strata-core was not running, once
-    /// the router knows whether the session is locked ([`LOCK_WAIT`] at
+    /// the ringer knows whether the session is locked ([`LOCK_WAIT`] at
     /// most).
     pub async fn run(self: Arc<Self>) {
         if !self.lock_known.load(Ordering::SeqCst)
@@ -507,16 +480,8 @@ impl Timers {
                 .await
                 .is_err()
         {
-            tracing::info!("timers: no lock state from logind yet; ringing as unlocked");
+            tracing::info!("timers: no lock state yet; ringing as unlocked");
         }
-        let Some(mut outcomes) = self
-            .outcomes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        else {
-            return;
-        };
         loop {
             self.ring_due();
             let wait = self.next_wait();
@@ -529,7 +494,6 @@ impl Timers {
             tokio::select! {
                 () = sleep => {}
                 () = self.wakeup.notified() => {}
-                Some((id, outcome)) = outcomes.recv() => self.on_outcome(id, outcome),
             }
         }
     }
@@ -561,7 +525,7 @@ fn clean_label(text: &str) -> Option<String> {
 
 /// A span of ms in words, rounded to the second: "10 min", "1 h 30 min",
 /// "45 s", "2 min 5 s".
-pub(crate) fn span(ms: i64) -> String {
+pub fn span(ms: i64) -> String {
     let total = (ms.max(0) + 500) / 1000;
     let (d, h, m, s) = (
         total / 86_400,

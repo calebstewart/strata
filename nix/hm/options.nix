@@ -241,7 +241,12 @@ let
       };
 
       app = lib.mkOption {
-        type = lib.types.nullOr (lib.types.enum [ "palette" ]);
+        type = lib.types.nullOr (
+          lib.types.enum [
+            "palette"
+            "clipboard"
+          ]
+        );
         default = null;
         description = "On macOS, what the key shows or hides in Strata.app, which then holds the key instead of AeroSpace.";
       };
@@ -1307,14 +1312,27 @@ in
 
       excludeClasses = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [
-          "org.keepassxc.KeePassXC"
-          "1Password"
-          "Bitwarden"
-        ];
+        default =
+          if pkgs.stdenv.hostPlatform.isDarwin then
+            [
+              "com.apple.Passwords"
+              "com.apple.keychainaccess"
+              "com.1password.1password"
+              "com.agilebits.onepassword7"
+              "com.bitwarden.desktop"
+              "com.lastpass.LastPass"
+              "org.keepassxc.keepassxc"
+            ]
+          else
+            [
+              "org.keepassxc.KeePassXC"
+              "1Password"
+              "Bitwarden"
+            ];
         description = ''
-          Window classes (case-insensitive) whose copies are never kept: a
-          copy made while one of them is focused. For desktop password
+          Window classes, or bundle identifiers on macOS (case-insensitive),
+          whose copies are never kept: a copy made while one of them is
+          focused. For desktop password
           managers that do not mark their copies.
         '';
       };

@@ -65,10 +65,12 @@ public nonisolated struct AeroSpace: Codable, Equatable, Sendable {
 
 /// The parts of the daemon's state the app follows.
 public nonisolated struct Parts: Decodable, Sendable {
-    public static let names = ["projects", "aerospace"]
+    public static let names = ["projects", "aerospace", "timers", "ringing"]
 
     public var projects: [Project]?
     public var aerospace: AeroSpace?
+    public var timers: [RunningTimer]?
+    public var ringing: [RungTimer]?
 }
 
 /// An entry to rank, and where one ranked.
