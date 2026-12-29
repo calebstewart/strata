@@ -1231,4 +1231,56 @@ mod bus {
             assert!(why.contains("does not take Snaps"), "{why}");
         }
     }
+
+    /// A sender strata cannot tell passes neither by the name it owns nor as
+    /// a browser with web apps.
+    #[tokio::test]
+    async fn an_unknown_sender_is_refused() {
+        let Some((_dir, _bus, address)) = private_bus().await else {
+            eprintln!("no dbus-daemon, skipping");
+            return;
+        };
+        let hub = Arc::new(StateHub::new());
+        let badges = Badges::new(
+            hub.clone(),
+            Dialogs::new(hub.clone(), Arc::new(super::NoPlace)),
+            [],
+        );
+        tokio::spawn(badges.clone().run());
+        let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let _server = start(
+            builder,
+            badges.clone(),
+            Arc::new(|_| Caller::unknown()),
+            Arc::new(|id: &str| id.to_owned()),
+            super::web_apps(
+                &[("chrome-aaaa-Default", "chromium --app-id=aaaa")],
+                Some("/usr/lib/chromium/chromium"),
+            ),
+        )
+        .await
+        .expect("a bus");
+        part_until(&hub, |p| p["server"] == "owned").await;
+        let app = connect(&address).await;
+        app.request_name("org.example.Chat").await.unwrap();
+        for uri in [
+            "application://org.example.Chat.desktop",
+            "application://chrome-aaaa-Default.desktop",
+        ] {
+            send(&app, None, uri, count(1)).await;
+        }
+        for _ in 0..300 {
+            if badges.list()["refused"].as_array().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let list = badges.list();
+        let refused = list["refused"].as_array().unwrap();
+        assert_eq!(refused.len(), 2, "{list}");
+        for r in refused {
+            let why = r["reason"].as_str().unwrap();
+            assert!(why.contains("cannot tell who is calling"), "{why}");
+        }
+    }
 }

@@ -1442,4 +1442,91 @@ mod bus {
         }
         assert!(ok, "the app id was never freed");
     }
+
+    /// A connection the bus gives a dead process's pid for: a child connects
+    /// the socket (which is when the kernel notes the peer's pid) and exits,
+    /// and the test goes on with it.
+    async fn handed_over(address: &str) -> zbus::Connection {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::process::CommandExt;
+        let path = address
+            .strip_prefix("unix:path=")
+            .and_then(|a| a.split(',').next())
+            .unwrap()
+            .to_owned();
+        // SAFETY: socket(2) takes plain integers; the descriptor is new and
+        // owned by the stream alone.
+        let socket = unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+            std::os::unix::net::UnixStream::from_raw_fd(fd)
+        };
+        let fd = socket.as_raw_fd();
+        // SAFETY: sockaddr_un is plain data, valid as zeros.
+        let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        assert!(path.len() < addr.sun_path.len(), "{path}");
+        for (to, from) in addr.sun_path.iter_mut().zip(path.bytes()) {
+            *to = from as libc::c_char;
+        }
+        let mut child = std::process::Command::new("true");
+        // SAFETY: connect(2) is async-signal-safe, and the closure allocates
+        // nothing.
+        unsafe {
+            child.pre_exec(move || {
+                let len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+                if libc::connect(fd, std::ptr::from_ref(&addr).cast(), len) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+        assert!(child.status().unwrap().success());
+        socket.set_nonblocking(true).unwrap();
+        zbus::connection::Builder::unix_stream(tokio::net::UnixStream::from_std(socket).unwrap())
+            .build()
+            .await
+            .unwrap()
+    }
+
+    /// A sandboxed app could open the connection, hand it to a child and
+    /// exit (#586): owning the bus name does not make it a host app.
+    #[tokio::test]
+    async fn a_caller_that_is_gone_is_refused() {
+        let Some((_dir, _bus, address)) = private_bus().await else {
+            eprintln!("no dbus-daemon, skipping");
+            return;
+        };
+        let hub = Arc::new(StateHub::new());
+        let dialogs = Dialogs::new(hub, Arc::new(NoPlace));
+        let projects = Projects::new(dialogs, [("org.example.App".to_owned(), true)], None);
+        let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let _server = start(
+            builder,
+            projects,
+            crate::extapp::proc_caller_of(),
+            Arc::new(|id: &str| id.to_owned()),
+        )
+        .await
+        .expect("the name is free");
+
+        let app = handed_over(&address).await;
+        app.request_name("org.example.App").await.unwrap();
+        let err = call::<String>(&app, "Register", &("org.example.App",))
+            .await
+            .expect_err("a caller strata cannot see was taken");
+        assert_eq!(
+            error_name(err),
+            "art.calebstew.Strata.Projects1.Error.UnknownApp"
+        );
+        app.release_name("org.example.App").await.unwrap();
+        drop(app);
+
+        // The same claim from a live host process holds.
+        let app = connect(&address).await;
+        app.request_name("org.example.App").await.unwrap();
+        let approval: String = call(&app, "Register", &("org.example.App",)).await.unwrap();
+        assert_eq!(approval, "approved");
+    }
 }

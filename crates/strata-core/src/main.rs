@@ -1081,7 +1081,7 @@ async fn run(config: Config) -> Result<(), String> {
         desk: projects.clone(),
         given: given_tokens,
         proc: project::terminal::ProcFs::default(),
-        caller_of: extapp::proc_caller_of(Arc::new(portal::background::Proc)),
+        caller_of: extapp::proc_caller_of(),
         hub: hub.clone(),
     });
     tokio::spawn(start_notification_server(
@@ -1526,7 +1526,7 @@ async fn start_tiles(tiles: Arc<tiles::Tiles>) {
             return;
         }
     };
-    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let caller_of = extapp::proc_caller_of();
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = tiles::dbus::start(builder, tiles, caller_of, app_name).await {
@@ -1548,7 +1548,7 @@ async fn start_badges(badges: Arc<badges::Badges>) {
             return;
         }
     };
-    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let caller_of = extapp::proc_caller_of();
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = badges::dbus::start(
@@ -1590,7 +1590,7 @@ async fn start_projects_bus(
             return;
         }
     };
-    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let caller_of = extapp::proc_caller_of();
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) =
@@ -1614,7 +1614,7 @@ async fn start_commands(commands: Arc<commands::Commands>) {
             return;
         }
     };
-    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let caller_of = extapp::proc_caller_of();
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = commands::dbus::start(builder, commands, caller_of, app_name).await {
@@ -1634,7 +1634,7 @@ async fn start_permissions1(batch: Arc<permissions1::Batch>) {
             return;
         }
     };
-    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let caller_of = extapp::proc_caller_of();
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = permissions1::dbus::start(builder, batch, caller_of, app_name).await {
@@ -1656,7 +1656,7 @@ async fn start_sharing(sharing: Arc<sendto::Sharing>) {
             return;
         }
     };
-    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let caller_of = extapp::proc_caller_of();
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = sendto::dbus::start(builder, sharing, caller_of, app_name).await {

@@ -51,6 +51,7 @@ The app calls strata, and strata answers with signals sent to the app's connecti
 - **A Flatpak** must name its own Flatpak id (from `/proc/<pid>/root/.flatpak-info`).
 - **Anything else** must own the well-known bus name equal to the app id when it registers (`org.example.Backup`), or run in a systemd unit named for it, as desktop launchers do (`app-<id>-<n>.scope`, `app-<id>.service`). strata reads the unit as xdg-desktop-portal does.
 - **A Snap** is refused with `UnknownApp`: strata cannot check which one is calling. So is a script run from a Snap's terminal, such as a classic Snap editor's, because it is in the Snap's unit. Start it in one of its own: `systemd-run --user --scope strata tile …`.
+- **A caller strata can't look at** is refused with `UnknownApp`. The process that opens the bus connection must still be running when you call: don't open it in a parent that exits and hand it to a child.
 
 A tile's identity is `<app-id>/<tile-id>`. That is the key for its approval and its name in Nix. Every process outside a sandbox runs as you, so these checks keep honest apps from colliding with each other, not a hostile one from posing as another. Only Flatpaks are kept apart for real, as with the portals. [App permissions](permissions.md) has the whole model.
 
