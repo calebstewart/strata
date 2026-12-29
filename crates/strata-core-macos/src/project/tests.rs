@@ -390,5 +390,25 @@ fn publishes_what_the_agents_and_the_shell_read() {
     assert_eq!(aerospace["activeWorkspace"], "a");
     assert_eq!(aerospace["activeProject"], id);
     assert_eq!(aerospace["monitors"][0]["focused"], true);
+    assert_eq!(aerospace["monitors"][0]["project"], id);
+    // Home, as every numbered workspace is.
+    let home = projects.iter().find(|p| p["home"] == true).unwrap();
+    assert_eq!(aerospace["monitors"][1]["project"], home["id"]);
     assert_eq!(aerospace["connected"], true);
+}
+
+#[test]
+fn opens_on_the_monitor_asked_for() {
+    let t = setup();
+    t.open(&t.repo("a"));
+    t.open(&t.repo("b"));
+    // Not on show: it goes there, and the focused monitor keeps its own.
+    t.s.open_on("M2", "a", false).unwrap();
+    assert_eq!(t.shown(), ["b", "*a"]);
+    t.s.open_on("M1", "1", false).unwrap();
+    assert_eq!(t.shown(), ["*2", "a"]);
+    // On show on the other: focused there, not pulled across.
+    t.s.open_on("M1", "a", false).unwrap();
+    assert_eq!(t.shown(), ["2", "*a"]);
+    assert!(t.s.open_on("M3", "a", false).is_err());
 }

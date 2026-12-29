@@ -35,6 +35,16 @@ extension Daemon: PaletteBackend {
         try await run("project.open", ["project": id])
     }
 
+    private nonisolated struct OpenParams: Encodable {
+        var project: Int
+        var monitor: String
+    }
+
+    /// Shows it on `monitor`, unless another one shows it.
+    public func open(project id: Int, on monitor: String) async throws {
+        try await run("project.open", OpenParams(project: id, monitor: monitor))
+    }
+
     public func open(path: String) async throws {
         try await run("project.open", ["path": path])
     }

@@ -59,18 +59,40 @@ public nonisolated struct AeroSpace: Codable, Equatable, Sendable {
     public nonisolated struct Monitor: Codable, Equatable, Sendable {
         public var name: String
         public var focused: Bool
+        /// The project it shows.
+        public var project: Int?
     }
     public var monitors: [Monitor]
 }
 
+public nonisolated struct Agent: Decodable, Equatable, Sendable {
+    nonisolated struct Live: Decodable, Equatable, Sendable {
+        nonisolated struct Held: Decodable, Equatable, Sendable {}
+        /// Messages from other sessions that wait for the user.
+        var held: [Held]?
+    }
+
+    var state: String
+    /// It is done, and its work was not reviewed since.
+    var awaitingReview: Bool?
+    var live: Live?
+
+    var isFinished: Bool { awaitingReview ?? false }
+    var hasFailed: Bool { state == "failed" }
+    var needsYou: Bool {
+        state == "needs_permission" || state == "waiting_input" || !(live?.held ?? []).isEmpty
+    }
+}
+
 /// The parts of the daemon's state the app follows.
 public nonisolated struct Parts: Decodable, Sendable {
-    public static let names = ["projects", "aerospace", "timers", "ringing"]
+    public static let names = ["projects", "aerospace", "timers", "ringing", "agents"]
 
     public var projects: [Project]?
     public var aerospace: AeroSpace?
     public var timers: [RunningTimer]?
     public var ringing: [RungTimer]?
+    public var agents: [Agent]?
 }
 
 /// An entry to rank, and where one ranked.

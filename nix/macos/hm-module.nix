@@ -93,8 +93,41 @@ in
     default = true;
     description = ''
       Run Strata.app, which draws strata's surfaces on macOS: so far the
-      palette of projects, windows, apps and power actions, on {option}`binds.palette`, the clipboard's history,
-      on {option}`binds.clipboard`, and the cards of timers that rang.
+      palette of projects, windows, apps and power actions, on
+      {option}`binds.palette`, the clipboard's history, on
+      {option}`binds.clipboard`, the cards of timers that rang, and the
+      status line.
+    '';
+  };
+
+  options.programs.strata.macos.statusLine.enable = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      Draw Strata.app's status line, 3px along the top of every monitor. With
+      {option}`aerospace.enable`, AeroSpace's `gaps.outer.top` is 3 to keep it
+      free, unless you set that yourself.
+    '';
+  };
+
+  options.programs.strata.macos.hideMenuBar = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      Have Strata.app hide macOS's menu bar completely, so that not even the
+      pointer brings it back. The palette's "Show or hide the menu bar" does.
+      It turns on macOS's own auto-hide, which stays on when this is turned
+      off again: see System Settings › Menu Bar.
+    '';
+  };
+
+  options.programs.strata.macos.hideDock = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      Have the Dock hide until the pointer reaches its edge, as
+      `targets.darwin.defaults."com.apple.dock".autohide`. It applies when the
+      Dock next starts: at the next login, or after `killall Dock`.
     '';
   };
 
@@ -145,6 +178,10 @@ in
         };
       })
 
+      (lib.mkIf (cfg.enable && cfg.macos.hideDock) {
+        targets.darwin.defaults."com.apple.dock".autohide = lib.mkDefault true;
+      })
+
       (lib.mkIf (cfg.enable && app.enable) {
         launchd.agents.strata-app = {
           enable = true;
@@ -167,6 +204,8 @@ in
                     ;
                   excludeApps = cfg.clipboard.excludeClasses;
                 };
+                statusLine = cfg.macos.statusLine.enable;
+                inherit (cfg.macos) hideMenuBar;
                 theme = {
                   dark = theme.scheme cfg.colors == "dark";
                   projects = theme.projectColours cfg.colors;
@@ -179,6 +218,8 @@ in
                     text3
                     accent
                     error
+                    notify
+                    attention
                     ;
                 };
               }}"

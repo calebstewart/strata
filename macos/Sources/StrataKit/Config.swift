@@ -24,16 +24,21 @@ public nonisolated struct Config: Decodable, Equatable, Sendable {
     public var binds: [Bind] = []
     public var theme = Theme()
     public var clipboard = ClipRules()
+    public var statusLine = true
+    /// Off without a configuration: it changes a setting of macOS.
+    public var hideMenuBar = false
 
     public init() {}
 
-    private enum Keys: CodingKey { case binds, theme, clipboard }
+    private enum Keys: CodingKey { case binds, theme, clipboard, statusLine, hideMenuBar }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         binds = try c.decodeIfPresent([Bind].self, forKey: .binds) ?? []
         theme = try c.decodeIfPresent(Theme.self, forKey: .theme) ?? Theme()
         clipboard = try c.decodeIfPresent(ClipRules.self, forKey: .clipboard) ?? ClipRules()
+        statusLine = try c.decodeIfPresent(Bool.self, forKey: .statusLine) ?? true
+        hideMenuBar = try c.decodeIfPresent(Bool.self, forKey: .hideMenuBar) ?? false
     }
 
     public static func load(_ path: String) throws -> Config {

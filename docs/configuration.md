@@ -924,7 +924,10 @@ strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601
 | `aerospace.package` | `programs.aerospace.package` | The `aerospace` command the daemon runs |
 | `binds.<name>.aerospace` | | The AeroSpace command, for a bind of your own. `key` is spelled as AeroSpace does (`tab`, `leftSquareBracket`) |
 | `binds.<name>.app` | | What the key shows or hides in Strata.app (`"palette"` or `"clipboard"`), instead of an AeroSpace command |
-| `macos.app.enable` | `true` | Run Strata.app, which draws the palette and the cards of timers that rang, and keeps the clipboard's history |
+| `macos.app.enable` | `true` | Run Strata.app, which draws the palette, the status line and the cards of timers that rang, and keeps the clipboard's history |
+| `macos.statusLine.enable` | `true` | Draw the status line. AeroSpace's `gaps.outer.top` is then 3, unless you set it: anything less puts windows under the line |
+| `macos.hideMenuBar` | `true` | Hide macOS's menu bar completely |
+| `macos.hideDock` | `true` | Have the Dock hide until the pointer reaches its edge. Applies from the next login, or after `killall Dock` |
 | `macos.terminalCommand` | from `terminal.package` | Opens a project's first terminal; `{dir}` is its directory. `null`, the default for Ghostty, asks the running Ghostty for a window, and macOS asks once whether strata may control it |
 
 The binds so far are `previous-project`, on `Mod+Tab`, `palette`, on `Mod+Space`, and `clipboard`, on `Mod+V`.
@@ -933,7 +936,7 @@ Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs
 
 The palette searches projects, windows, apps and power actions, ranked as on Linux by match and by what you pick often. `Enter` opens the selected one, `↓` `↑`, `Ctrl+N` `Ctrl+P` or `Ctrl+J` `Ctrl+K` move, and `Esc` or a click outside closes. An absolute path (`/…` or `~/…`) opens as a project. Apps come from `/Applications`, `~/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications` and the folders directly in them, and the Finder; one that is running comes to the front instead of starting again. Without the daemon, only apps and power actions are listed.
 
-The power actions are Lock, Sleep, Restart, Shut down and Log out. Until something is typed they come last, however often you use them, so that `Enter` alone never locks the Mac. Restart, Shut down and Log out take a second `Enter`; typing or moving takes the first one back. macOS then asks every app to quit, and one with unsaved work can call it off. The first time, macOS asks whether Strata may control loginwindow. If the palette closed meanwhile, allowing it starts nothing: choose the action again. It may ask again after an update of strata, as it knows the app only by its exact build. If you refused, allow it under System Settings › Privacy & Security › Automation.
+The power actions are Lock, Sleep, Restart, Shut down and Log out, with showing or hiding the menu bar beside them. Until something is typed they come last, however often you use them, so that `Enter` alone never locks the Mac. Restart, Shut down and Log out take a second `Enter`; typing or moving takes the first one back. macOS then asks every app to quit, and one with unsaved work can call it off. The first time, macOS asks whether Strata may control loginwindow. If the palette closed meanwhile, allowing it starts nothing: choose the action again. It may ask again after an update of strata, as it knows the app only by its exact build. If you refused, allow it under System Settings › Privacy & Security › Automation.
 
 [Timers and alarms](usage.md#timers-and-alarms) are typed into the palette as on Linux: `timer 10m tea`, `alarm 7:30`. One that rings shows a card in the top right corner of the focused monitor, with a sound, until you snooze or dismiss it. It is Strata's own card, not a macOS notification, so macOS's focus modes do not hold it back and it shows while you share the screen. A restart of the daemon drops the cards still open.
 
@@ -945,6 +948,17 @@ The power actions are Lock, Sleep, Restart, Shut down and Log out. Until somethi
 - Copies from your iPhone or iPad (Universal Clipboard): which app they are from is not known.
 
 macOS can ask before an app reads what another one copied, the first time right after you copy something. If you refuse, or it asks every time, nothing is kept and the palette says so: allow Strata under System Settings › Privacy & Security › Paste from Other Apps.
+
+The status line is 3px along the top of every monitor:
+
+- **Projects**: one part per open project in its own colour, bright for the one this monitor shows and dim for the rest. Home is grey and comes last. A click shows the project on that monitor, or goes to the monitor that shows it already. Clicks do nothing while the menu bar shows.
+- **Cyan**: an agent finished, and you have not reviewed its work yet.
+- **Red**: an agent failed.
+- **Pulsing mauve**: an agent needs you. It is steady with macOS's Reduce Motion on.
+
+It is empty while the daemon is not running. It has no labels to hover for, and no battery or camera segment as on Linux.
+
+With `macos.hideMenuBar`, Strata turns on macOS's own "automatically hide the menu bar" and makes the bar transparent, so that the pointer at the top edge does not show it. The menus still open from the keyboard (`Ctrl+F2`), and "Show or hide the menu bar" in the palette brings the bar back until Strata next starts. The transparency is a private macOS call: if an update of macOS breaks it, the bar shows when the pointer reaches the top. Auto-hide stays on when you turn the option off or remove Strata: turn it off under System Settings › Menu Bar.
 
 Not there: apps' own actions ("Firefox: New Private Window"), which macOS apps do not declare; and the names of the apps that hold off a restart or sleep. Sleep does not wait for them.
 

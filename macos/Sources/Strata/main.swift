@@ -2,7 +2,8 @@ import AppKit
 import StrataKit
 
 // Strata.app: strata's surfaces on macOS. It draws the daemon's state and
-// keeps none but the clipboard's history, so it can restart at any time. So far, the palette and the timers' cards (#601).
+// keeps none but the clipboard's history, so it can restart at any time. So
+// far, the palette, the timers' cards and the status line (#601).
 
 var config = Config()
 var showPalette = false
@@ -46,8 +47,10 @@ let daemon = Daemon(socket: Daemon.defaultSocket())
 let clipboard = Clipboard(board: SystemBoard(), rules: config.clipboard) {
     NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 }
+let menuBar = MenuBar()
 let palette = PaletteModel(
-    backend: daemon, apps: InstalledApps(), actions: SystemActions(), clipboard: clipboard)
+    backend: daemon, apps: InstalledApps(), actions: SystemActions(menuBar: menuBar),
+    clipboard: clipboard)
 let panel = PalettePanel(model: palette, theme: config.theme)
 var aerospace: AeroSpace?
 let ringing = RingPanel(theme: config.theme, place: { focusedScreen(aerospace) }) { id, snooze in
@@ -59,6 +62,17 @@ let ringing = RingPanel(theme: config.theme, place: { focusedScreen(aerospace) }
         }
     }
 }
+let statusLine =
+    config.statusLine
+    ? StatusLine(theme: config.theme) { project, monitor in
+        Task {
+            do {
+                try await daemon.open(project: project, on: monitor)
+            } catch {
+                log("cannot open a project: \(error)")
+            }
+        }
+    } : nil
 
 palette.onOpenChange = { open in
     if open, let screen = focusedScreen(aerospace) {
@@ -70,6 +84,7 @@ palette.onOpenChange = { open in
 palette.frontWindow = frontWindow
 daemon.onConnected = { connected in
     palette.update(connected: connected)
+    statusLine?.update(connected: connected)
     // A daemon that restarts forgets them, and could not be told an answer.
     if !connected { ringing.update([]) }
 }
@@ -78,6 +93,7 @@ daemon.onParts = { parts in
     if let changed = parts.aerospace { aerospace = changed }
     if let timers = parts.timers { palette.update(timers: timers) }
     if let rung = parts.ringing { ringing.update(rung) }
+    statusLine?.update(parts)
 }
 daemon.connect()
 clipboard.start()
@@ -93,6 +109,19 @@ for bind in config.binds {
         log("cannot use \(keys) for the \(bind.app.rawValue)")
     }
 }
+menuBar.onChange = { statusLine?.takesClicks = $0 }
+statusLine?.takesClicks = menuBar.isHidden
+if config.hideMenuBar {
+    menuBar.hide()
+}
+// How launchd stops the app.
+signal(SIGTERM, SIG_IGN)
+let terminated = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+terminated.setEventHandler {
+    menuBar.release()
+    exit(0)
+}
+terminated.resume()
 if showPalette {
     palette.open()
 }

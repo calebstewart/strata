@@ -182,6 +182,10 @@ impl ProjectService {
     }
 
     fn publish(&self, inner: &Inner) {
+        let rows = match self.rows() {
+            Ok(rows) => rows,
+            Err(err) => return tracing::warn!("cannot read projects: {}", err.message),
+        };
         let infos = match self.infos(inner) {
             Ok(infos) => infos,
             Err(err) => return tracing::warn!("cannot read projects: {}", err.message),
@@ -201,6 +205,9 @@ impl ProjectService {
                         "name": m.name,
                         "workspace": shown.map(|w| &w.name),
                         "focused": shown.is_some_and(|w| w.focused),
+                        "project": shown
+                            .and_then(|w| rows.iter().find(|p| p.owns(&w.name)))
+                            .map(|p| p.id),
                     })
                 }).collect::<Vec<_>>(),
             }),
@@ -300,6 +307,35 @@ impl ProjectService {
 
     pub fn open_key(&self, key: &str, terminal: bool) -> Result<OpenResult, RpcError> {
         let project = self.resolve(&self.lock(), Some(key))?;
+        self.open(project, terminal)
+    }
+
+    /// Goes to `monitor` first, so that a project shows there. One on show
+    /// elsewhere stays where it is.
+    pub fn open_on(
+        &self,
+        monitor: &str,
+        key: &str,
+        terminal: bool,
+    ) -> Result<OpenResult, RpcError> {
+        let project = {
+            let mut inner = self.lock();
+            self.read(&mut inner)?;
+            let project = self.resolve(&inner, Some(key))?;
+            let s = &inner.snapshot;
+            let there = s
+                .monitors
+                .iter()
+                .find(|m| m.name == monitor)
+                .and_then(|m| s.shown_on(m.id))
+                .ok_or_else(|| RpcError::not_found(format!("no monitor {monitor}")))?;
+            // Home has a workspace on every monitor.
+            let stays = !project.is_home() && s.monitor_showing(&project.workspace).is_some();
+            if !there.focused && !stays {
+                self.wm.focus(&there.name)?;
+            }
+            project
+        };
         self.open(project, terminal)
     }
 
@@ -622,6 +658,8 @@ struct NoParams {}
 struct OpenParams {
     path: Option<PathBuf>,
     project: Option<Key>,
+    /// Where to show `project`, instead of the focused monitor.
+    monitor: Option<String>,
     #[serde(default = "yes")]
     terminal: bool,
 }
@@ -693,6 +731,12 @@ fn method<P, R>(
 
 pub fn register(registry: &mut Registry, s: &Arc<ProjectService>) {
     method(registry, s, "project.open", |s, p: OpenParams| {
+        if let Some(monitor) = p.monitor {
+            return match (p.path, p.project) {
+                (None, Some(key)) => s.open_on(&monitor, &key.text(), p.terminal),
+                _ => Err(RpcError::invalid_params("monitor needs a project")),
+            };
+        }
         match (p.path, p.project) {
             (Some(path), None) if path.is_absolute() => s.open_path(&path, p.terminal),
             (Some(_), None) => Err(RpcError::invalid_params(

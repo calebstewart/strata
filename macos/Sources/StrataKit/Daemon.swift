@@ -230,6 +230,7 @@ nonisolated struct Update: Decodable {
         case "aerospace": parts.aerospace = try params.decode(AeroSpace.self, forKey: .value)
         case "timers": parts.timers = try params.decode([RunningTimer].self, forKey: .value)
         case "ringing": parts.ringing = try params.decode([RungTimer].self, forKey: .value)
+        case "agents": parts.agents = try params.decode([Agent].self, forKey: .value)
         default: break
         }
     }
