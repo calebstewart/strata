@@ -1077,3 +1077,128 @@ async fn a_tiles_answers_in_nix_and_the_store_come_first() {
     let written: Vec<String> = r.answers().into_iter().map(|a| a.1).collect();
     assert_eq!(written, [format!("{APP}/new")]);
 }
+
+// Over a private bus (skipped without dbus-daemon).
+
+/// `camera` as `Permissions1.Request` answers `app` for it. The bus has no
+/// permission store, so a row that would be asked about says `store`.
+async fn camera_over_the_bus(app: &zbus::Connection) -> (String, String) {
+    let reply = app
+        .call_method(
+            Some(NAME),
+            PATH,
+            Some(INTERFACE),
+            "Request",
+            &(
+                APP,
+                vec!["camera"],
+                HashMap::<&str, zbus::zvariant::Value>::new(),
+            ),
+        )
+        .await
+        .unwrap();
+    type Results = HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>>;
+    let (request, results): (u32, Results) = reply.body().deserialize().unwrap();
+    assert_eq!(request, 0);
+    let said = |key: &str| {
+        <&str>::try_from(&*results["camera"][key])
+            .unwrap()
+            .to_owned()
+    };
+    (said("result"), said("reason"))
+}
+
+/// `PickColor` passed on by `frontend` for `app`, as `id`.
+async fn passed_on(frontend: &zbus::Connection, app: &zbus::Connection, id: &str) {
+    let app = app.unique_name().unwrap()[1..].replace('.', "_");
+    let handle = format!("/org/freedesktop/portal/desktop/request/{app}/t");
+    frontend
+        .call_method(
+            Some(crate::portal::NAME),
+            crate::portal::PATH,
+            Some("org.freedesktop.impl.portal.Screenshot"),
+            "PickColor",
+            &(
+                zbus::zvariant::ObjectPath::try_from(handle).unwrap(),
+                id,
+                "",
+                HashMap::<&str, zbus::zvariant::Value>::new(),
+            ),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_id_the_portal_passed_on_is_one_it_knows() {
+    use crate::notifications::tests::{connect, private_bus};
+    let Some((_dir, _bus, address)) = private_bus().await else {
+        eprintln!("no dbus-daemon, skipping");
+        return;
+    };
+    let builder = || zbus::connection::Builder::address(address.as_str()).unwrap();
+    let callers = crate::portal::callers::Callers::new();
+    let r = rig();
+    let _backend = crate::portal::start(
+        builder(),
+        r.hub.clone(),
+        r.dialogs.clone(),
+        crate::portal::settings::Settings::new(std::path::PathBuf::new()),
+        None,
+        crate::portal::tests::FakeCapture::new(),
+        None,
+        None,
+        None,
+        Arc::new(crate::portal::chooser::Defaults { mimeapps: None }),
+        None,
+        crate::portal::tests::sandboxes(),
+        callers.clone(),
+    )
+    .await
+    .unwrap();
+    // Every caller is a host process with no unit of its own.
+    let _service = dbus::start(
+        builder(),
+        Batch::new(r.dialogs.clone(), []),
+        Arc::new(|_| crate::extapp::Caller::default()),
+        Arc::new(|id: &str| id.to_owned()),
+        callers,
+    )
+    .await
+    .unwrap();
+    let unknown = ("unsupported".to_owned(), "unidentified".to_owned());
+    let known = ("pending".to_owned(), "store".to_owned());
+    let app = connect(&address).await;
+    app.request_name(APP).await.unwrap();
+    assert_eq!(camera_over_the_bus(&app).await, unknown);
+
+    // Only the frontend is believed.
+    let stranger = connect(&address).await;
+    let frontend = connect(&address).await;
+    frontend
+        .request_name("org.freedesktop.portal.Desktop")
+        .await
+        .unwrap();
+    passed_on(&stranger, &app, APP).await;
+    assert_eq!(camera_over_the_bus(&app).await, unknown);
+    // Another connection's id is not this one's.
+    passed_on(&frontend, &stranger, APP).await;
+    assert_eq!(camera_over_the_bus(&app).await, unknown);
+
+    passed_on(&frontend, &app, APP).await;
+    assert_eq!(camera_over_the_bus(&app).await, known);
+
+    // A frontend that restarts has forgotten what was registered with it.
+    frontend
+        .release_name("org.freedesktop.portal.Desktop")
+        .await
+        .unwrap();
+    let restarted = connect(&address).await;
+    restarted
+        .request_name("org.freedesktop.portal.Desktop")
+        .await
+        .unwrap();
+    assert_eq!(camera_over_the_bus(&app).await, unknown);
+    passed_on(&restarted, &app, "").await;
+    assert_eq!(camera_over_the_bus(&app).await, unknown);
+}

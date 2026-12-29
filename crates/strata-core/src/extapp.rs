@@ -261,14 +261,25 @@ impl Caller {
     /// reads an answer stored for it: a Flatpak (whose claim was checked), or
     /// a host process in a unit the portal reads as `app`, which has a
     /// desktop entry (`has_entry`). Owning the bus name says nothing to the
-    /// portal. An id the app registered itself
-    /// (`org.freedesktop.host.portal.Registry`) cannot be seen from here.
-    pub fn portal_knows(&self, app: &str, has_entry: impl Fn(&str) -> bool) -> bool {
+    /// portal. `learned` is the id the portal gave a host app's connection in
+    /// a call it passed on ([`crate::portal::callers`]), empty when it found
+    /// none: that comes before the unit, which an id the app registered
+    /// itself replaces.
+    pub fn portal_knows(
+        &self,
+        app: &str,
+        learned: Option<&str>,
+        has_entry: impl Fn(&str) -> bool,
+    ) -> bool {
         !self.unknown
             && !app.is_empty()
             && match &self.flatpak {
                 Some(f) => f == app,
-                None => !self.snap && self.unit.as_deref() == Some(app) && has_entry(app),
+                None if self.snap => false,
+                None => match learned {
+                    Some(id) => id == app,
+                    None => self.unit.as_deref() == Some(app) && has_entry(app),
+                },
             }
     }
 }
@@ -665,18 +676,25 @@ mod tests {
             unit: id.map(str::to_owned),
             ..Caller::default()
         };
-        assert!(host(Some("a.b")).portal_knows("a.b", |id| id == "a.b"));
-        assert!(!host(Some("a.b")).portal_knows("a.b", |_| false));
-        assert!(!host(Some("c.d")).portal_knows("a.b", |_| true));
-        assert!(!host(None).portal_knows("a.b", |_| true));
+        assert!(host(Some("a.b")).portal_knows("a.b", None, |id| id == "a.b"));
+        assert!(!host(Some("a.b")).portal_knows("a.b", None, |_| false));
+        assert!(!host(Some("c.d")).portal_knows("a.b", None, |_| true));
+        assert!(!host(None).portal_knows("a.b", None, |_| true));
         // The empty id is every app the portal cannot tell.
-        assert!(!host(Some("")).portal_knows("", |_| true));
+        assert!(!host(Some("")).portal_knows("", None, |_| true));
+        // What the portal said of the connection comes before the unit, and
+        // it checked the desktop entry itself.
+        assert!(host(None).portal_knows("a.b", Some("a.b"), |_| false));
+        assert!(host(Some("c.d")).portal_knows("a.b", Some("a.b"), |_| true));
+        assert!(!host(Some("a.b")).portal_knows("a.b", Some("c.d"), |_| true));
+        assert!(!host(Some("a.b")).portal_knows("a.b", Some(""), |_| true));
+        assert!(!host(None).portal_knows("", Some(""), |_| true));
         let flatpak = Caller {
             flatpak: Some("a.b".into()),
             ..Caller::default()
         };
-        assert!(flatpak.portal_knows("a.b", |_| false));
-        assert!(!flatpak.portal_knows("c.d", |_| true));
+        assert!(flatpak.portal_knows("a.b", None, |_| false));
+        assert!(!flatpak.portal_knows("c.d", None, |_| true));
     }
 
     #[test]
@@ -694,7 +712,8 @@ mod tests {
             ..Caller::default()
         };
         assert!(matches!(may_claim(&caller), Err(ClaimError::Unknown(_))));
-        assert!(!caller.portal_knows("a.b", |_| true));
+        assert!(!caller.portal_knows("a.b", None, |_| true));
+        assert!(!caller.portal_knows("a.b", Some("a.b"), |_| true));
         assert!(may_claim(&Caller::default()).is_ok());
     }
 
@@ -830,6 +849,7 @@ mod tests {
             ..Caller::unknown()
         };
         assert!(may_claim(&caller).is_err());
-        assert!(!caller.portal_knows("a.b", |_| true));
+        assert!(!caller.portal_knows("a.b", None, |_| true));
+        assert!(!caller.portal_knows("a.b", Some("a.b"), |_| true));
     }
 }

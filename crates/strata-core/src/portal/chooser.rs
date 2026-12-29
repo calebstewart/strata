@@ -39,6 +39,7 @@ use zbus::object_server::ObjectServer;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::Connection;
 
+use super::callers::Callers;
 use super::dialog::{Answer, Ask, Dialogs};
 use super::request::{self, Response};
 
@@ -398,14 +399,16 @@ struct Waiting {
 pub struct Interface {
     pub dialogs: Arc<Dialogs>,
     pub defaults: Arc<Defaults>,
+    callers: Arc<Callers>,
     waiting: Arc<Mutex<HashMap<String, Waiting>>>,
 }
 
 impl Interface {
-    pub fn new(dialogs: Arc<Dialogs>, defaults: Arc<Defaults>) -> Self {
+    pub fn new(dialogs: Arc<Dialogs>, defaults: Arc<Defaults>, callers: Arc<Callers>) -> Self {
         Self {
             dialogs,
             defaults,
+            callers,
             waiting: Arc::default(),
         }
     }
@@ -431,6 +434,7 @@ impl Interface {
         choices: Vec<String>,
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        self.callers.learn(&header, &handle, &app_id);
         let owner = header.sender().map(|s| s.to_string());
         let dirs = data_dirs();
         let chooser = Chooser::new(choices, &options, |t| type_label(t, &dirs));

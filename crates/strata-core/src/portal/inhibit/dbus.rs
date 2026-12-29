@@ -18,6 +18,7 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::Connection;
 
 use super::{BoxFuture, Bus, Inhibits, Portal, Request};
+use crate::portal::callers::Callers;
 use crate::portal::request::from_owner;
 use crate::portal::session::Sessions;
 use crate::portal::PATH;
@@ -28,6 +29,7 @@ const MAX_REASON: usize = 256;
 pub struct InhibitPortal {
     core: Arc<Inhibits>,
     sessions: Arc<Sessions>,
+    callers: Arc<Callers>,
 }
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Inhibit")]
@@ -44,6 +46,7 @@ impl InhibitPortal {
         #[zbus(header)] header: Header<'_>,
         #[zbus(object_server)] server: &ObjectServer,
     ) -> zbus::fdo::Result<()> {
+        self.callers.learn(&header, &handle, &app_id);
         let frontend = header.sender().map(|s| s.to_string());
         let reason: String = match options.get("reason").map(|v| &**v) {
             Some(Value::Str(s)) => s.as_str().chars().take(MAX_REASON).collect(),
@@ -89,12 +92,13 @@ impl InhibitPortal {
 
     async fn create_monitor(
         &self,
-        _handle: OwnedObjectPath,
+        handle: OwnedObjectPath,
         session_handle: OwnedObjectPath,
         app_id: String,
         _window: String,
         #[zbus(header)] header: Header<'_>,
     ) -> u32 {
+        self.callers.learn(&header, &handle, &app_id);
         let owner = header.sender().map(|s| s.to_string());
         let session = session_handle.to_string();
         if !self
@@ -238,6 +242,7 @@ pub async fn serve(
     connection: &Connection,
     core: Arc<Inhibits>,
     sessions: Arc<Sessions>,
+    callers: Arc<Callers>,
 ) -> zbus::Result<()> {
     connection
         .object_server()
@@ -246,6 +251,7 @@ pub async fn serve(
             InhibitPortal {
                 core: core.clone(),
                 sessions: sessions.clone(),
+                callers,
             },
         )
         .await?;

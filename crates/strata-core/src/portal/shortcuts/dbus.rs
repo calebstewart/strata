@@ -10,6 +10,7 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::Connection;
 
 use super::{Bound, BoxFuture, Emitter, Requested, Shortcuts};
+use crate::portal::callers::Callers;
 use crate::portal::dialog::Dialogs;
 use crate::portal::request::{self, Response};
 use crate::portal::session::Sessions;
@@ -19,6 +20,7 @@ pub struct Interface {
     pub core: Arc<Shortcuts>,
     pub dialogs: Arc<Dialogs>,
     pub sessions: Arc<Sessions>,
+    pub callers: Arc<Callers>,
 }
 
 type Shortcut = (String, HashMap<String, OwnedValue>);
@@ -71,11 +73,12 @@ impl Interface {
     async fn create_session(
         &self,
         #[zbus(header)] header: Header<'_>,
-        _handle: OwnedObjectPath,
+        handle: OwnedObjectPath,
         session_handle: OwnedObjectPath,
         app_id: String,
         _options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        self.callers.learn(&header, &handle, &app_id);
         let owner = header.sender().map(|s| s.to_string());
         tracing::info!(
             "shortcuts: session for {}",

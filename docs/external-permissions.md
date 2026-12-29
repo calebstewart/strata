@@ -88,12 +88,13 @@ The answer is for the tile id: as with the tile's own card, a tile that register
 | A Flatpak | asked | asked |
 | A Flatpak with `--device=all` | `unsupported`, `direct` | asked |
 | Not sandboxed, in a systemd unit named for it, with a `<app-id>.desktop` whose program is installed | asked | asked |
+| Not sandboxed, with the app id registered with the portal, once strata has seen it ([below](#an-id-registered-with-the-portal)) | asked | asked |
 | Not sandboxed, known only by its bus name | `unsupported`, `unidentified` | `unsupported`, `unidentified` |
 
 This is settled first, whatever Nix or the store say. An app that gets `unsupported` can still use the portal, which asks on its own card.
 
 - **The unit.** Owning a bus name is enough for strata's own permissions, but says nothing to the portal, which reads a host app's id off its unit: `app-<app-id>-<random>.scope` or `app-<app-id>.service`, with `-` in the id written `\x2d` ([How to name a service's unit](external-tiles.md#a-services-unit)). strata's launcher starts apps in such a unit. From a terminal: `systemd-run --user --scope --unit=app-org.example.Tracker-1.scope tracker`.
-- **`org.freedesktop.host.portal.Registry`.** strata cannot see an id an app registered with the portal itself. Such an app without a unit of its own gets `unidentified`, and one that registers another id than its unit's is asked about here, but the portal does not read the answer. The portal's documentation expects to deprecate that interface in favour of units.
+- **`org.freedesktop.host.portal.Registry`.** An id registered with the portal itself comes before the unit's, for the portal and here, once strata has seen it: [An id registered with the portal](#an-id-registered-with-the-portal).
 - **`--device=all`** gives a Flatpak the camera without the portal, so denying it here would stop nothing. One that has it on a condition (`--device-if=all:…`) is treated the same.
 - **Ask every time.** When you set one to ask in the palette's Permissions mode, it is left off the card (`pending`, reason `ask`), and the portal keeps asking.
 - **The portal's card.** If the portal is already asking for the same permission, its card stays up, and its answer replaces the one given here.
@@ -101,6 +102,18 @@ This is settled first, whatever Nix or the store say. An app that gets `unsuppor
 This spares cards. It is not a security boundary for an app outside a sandbox, which can open the camera, name its own unit or write to the permission store itself. [App permissions](permissions.md) has the whole model.
 
 The other portals' permissions are not asked for here. A Flatpak that asks to run in the background, for one, is allowed by the portal without a card unless you said otherwise, so there is nothing to spare.
+
+#### An id registered with the portal
+
+An app outside a sandbox can tell the portal its id with `org.freedesktop.host.portal.Registry`, as GTK 4 and Qt 6 can. The portal has no way to ask for that id, so strata learns it from the portal's calls to strata: one that has a request handle, such as a file dialog or a screenshot, carries it with the app's connection. A notification or a setting read has no handle and tells strata nothing. Until then strata goes by the unit, so an app without one gets `unidentified`, and one that registered another id than its unit's is asked about here though the portal does not read the answer.
+
+To be sure strata knows, make a portal call that shows nothing before `Request`:
+
+1. `Register` the app id with `org.freedesktop.host.portal.Registry`, before any other portal call on the connection.
+2. Call `CreateMonitor` on `org.freedesktop.portal.Inhibit` and wait for its `Response`. Close the session it returns if you have no use for it.
+3. Call `Permissions1.Request`, on the same connection. The app must still own the bus name or run in the unit ([Who the app is](#who-the-app-is)).
+
+What strata learned holds for that connection, until the portal or strata-core restarts. A restarted portal has forgotten the registration as well. The portal's documentation expects to deprecate the interface in favour of units, so name the unit if you can.
 
 ## Who the app is
 

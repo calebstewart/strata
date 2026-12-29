@@ -1104,7 +1104,8 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(start_tray(tray));
     tokio::spawn(start_tiles(external_tiles));
     tokio::spawn(start_commands(app_commands));
-    tokio::spawn(start_permissions1(permission_batch));
+    let portal_callers = portal::callers::Callers::new();
+    tokio::spawn(start_permissions1(permission_batch, portal_callers.clone()));
     tokio::spawn(start_sharing(sharing));
     tokio::spawn(start_badges(app_badges));
     tokio::spawn(start_projects_bus(
@@ -1126,6 +1127,7 @@ async fn run(config: Config) -> Result<(), String> {
             Some(tokens),
         ),
         portal_files,
+        portal_callers,
     ));
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -1372,6 +1374,7 @@ async fn start_portal(
     background: Arc<portal::background::Background>,
     notifications: Arc<portal::notification::Intake>,
     files: Arc<portal::files::rpc::Files>,
+    callers: Arc<portal::callers::Callers>,
 ) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
@@ -1395,6 +1398,7 @@ async fn start_portal(
         portal::chooser::Defaults::from_env(),
         Some(files),
         portal::permissions::sandbox::system(),
+        callers,
     )
     .await
     {
@@ -1638,7 +1642,10 @@ async fn start_commands(commands: Arc<commands::Commands>) {
 
 /// Serves Permissions1 on a session bus connection of its own, for as long
 /// as strata-core runs (see permissions1).
-async fn start_permissions1(batch: Arc<permissions1::Batch>) {
+async fn start_permissions1(
+    batch: Arc<permissions1::Batch>,
+    callers: Arc<portal::callers::Callers>,
+) {
     let builder = match zbus::connection::Builder::session() {
         Ok(builder) => builder,
         Err(err) => {
@@ -1649,7 +1656,9 @@ async fn start_permissions1(batch: Arc<permissions1::Batch>) {
     let caller_of = extapp::proc_caller_of();
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
-    if let Some(connection) = permissions1::dbus::start(builder, batch, caller_of, app_name).await {
+    if let Some(connection) =
+        permissions1::dbus::start(builder, batch, caller_of, app_name, callers).await
+    {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(connection);

@@ -35,6 +35,7 @@ use zbus::message::Header;
 use zbus::object_server::ObjectServer;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
+use super::callers::Callers;
 use super::request::{self, Response};
 use crate::screenshot::{file_uri, BoxFuture, Screenshots, Target};
 
@@ -140,7 +141,7 @@ impl Capture for Programs {
     }
 }
 
-pub struct Interface(pub Arc<dyn Capture>);
+pub struct Interface(pub Arc<dyn Capture>, pub Arc<Callers>);
 
 fn owned(value: Value<'_>) -> OwnedValue {
     // Only a value holding a file descriptor can fail to convert.
@@ -162,6 +163,7 @@ impl Interface {
         #[zbus(object_server)] server: &ObjectServer,
         #[zbus(header)] header: Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        self.1.learn(&header, &handle, app_id);
         let capture = self.0.clone();
         let app = app_id.to_owned();
         let work = async move {
@@ -196,6 +198,7 @@ impl Interface {
         #[zbus(object_server)] server: &ObjectServer,
         #[zbus(header)] header: Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        self.1.learn(&header, &handle, app_id);
         let capture = self.0.clone();
         let app = app_id.to_owned();
         let work = async move {

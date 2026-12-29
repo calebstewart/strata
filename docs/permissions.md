@@ -18,7 +18,7 @@ Every answer is kept under an app id. For a sandboxed app the sandbox says what 
 The unit is the outermost one under your user manager, named by [systemd's convention](https://systemd.io/DESKTOP_ENVIRONMENTS/#xdg-standardization-for-applications): `app-<id>-<random>.scope` or `app-<id>.service`, with an optional launcher part before the id and `-` inside the id written `\x2d`. strata starts apps in such units.
 
 - **From a terminal**, a program is in the terminal's unit. Under a terminal strata started, the portal takes it for the terminal. Under tmux, which makes units of its own, it has no id.
-- **An app can register an id itself.** GTK 4, Qt 6, Firefox and Chromium all contain the call. The portal has no way to ask for that id, so strata cannot see it. The portal's documentation expects to deprecate the interface.
+- **An app can register an id itself.** GTK 4, Qt 6, Firefox and Chromium all contain the call. The portal has no way to ask for that id, so strata learns it from a call with a request handle that the portal passes on to it for the app's connection, and only [Permissions1](external-permissions.md#an-id-registered-with-the-portal) uses it. The portal's documentation expects to deprecate the interface.
 - **Chromium moves itself** to a unit it names, `app-org.chromium.Chromium-<pid>.scope`, or `app-com.google.Chrome-<pid>.scope` in Chrome. So strata's research browser is `com.google.Chrome` or Chromium to the portals, whatever its window class. An app built on Chromium inherits the name unless it changes it. With no `org.chromium.Chromium.desktop` installed, that leaves it with no id: Spotify is one. Electron uses the app's own name since version 41 ([electron#49988](https://github.com/electron/electron/pull/49988)), and Brave still has the wrong one ([brave-browser#62542](https://github.com/brave/brave-browser/issues/62542)).
 
 ### Which id an app has
@@ -36,7 +36,7 @@ desktop entry  org.chromium.Chromium.desktop: none the portal can use (missing, 
 portal's id    none: it shares the answers of "Unidentified apps"
 Nix key        none for the portals' permissions
 
-An app can register another id with the portal itself, which strata cannot see.
+An app can register another id with the portal itself, which this command does not show.
 ```
 
 - **For a program in a terminal**, give its own pid. A window's is the terminal's, and under tmux the two are in different units.
@@ -93,7 +93,7 @@ The card says it before you answer: "Not enforced if denied", for the same permi
 |---|---|---|---|
 | **[Tiles](external-tiles.md), [commands](external-commands.md), [share targets](external-share.md), [a badge's pulse](external-badges.md)** | asked, for its own id | asked; held by strata | refused |
 | **[Projects1](external-projects.md)** | asked; no terminal | asked, terminal included; advisory | refused |
-| **[Several at once](external-permissions.md)** | everything | camera and screenshot only when its unit names it | refused |
+| **[Several at once](external-permissions.md)** | everything | camera and screenshot only when the portal knows it by that id: from its unit, or registered and seen by strata | refused |
 
 ## Where strata differs
 

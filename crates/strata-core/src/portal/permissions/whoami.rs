@@ -7,7 +7,9 @@
 //! process is read as the claim checks read it ([`crate::extapp`]): where the
 //! portal would fail (the process is gone, its root cannot be read) this
 //! fails too, rather than call the process a host app. An id the app
-//! registered itself (`org.freedesktop.host.portal.Registry`) cannot be seen.
+//! registered itself (`org.freedesktop.host.portal.Registry`) is not looked
+//! for: [`crate::portal::callers`] has those by bus connection, and only for
+//! connections a portal call came from.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

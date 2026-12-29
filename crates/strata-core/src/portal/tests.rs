@@ -501,6 +501,7 @@ async fn the_name_is_owned_once() {
         no_defaults(),
         None,
         sandboxes(),
+        Default::default(),
     )
     .await;
     assert!(first.is_some());
@@ -521,6 +522,7 @@ async fn the_name_is_owned_once() {
         no_defaults(),
         None,
         sandboxes(),
+        Default::default(),
     )
     .await
     .is_none());
@@ -633,6 +635,7 @@ async fn settings_backend(
         no_defaults(),
         None,
         sandboxes(),
+        Default::default(),
     )
     .await
     .unwrap();
@@ -883,6 +886,7 @@ async fn screenshot_backend(address: &str, capture: Arc<FakeCapture>) -> (Backen
         no_defaults(),
         None,
         sandboxes(),
+        Default::default(),
     )
     .await
     .unwrap();
@@ -937,6 +941,7 @@ async fn a_screenshot_returns_its_uri() {
         "file:///run/user/1000/strata/screenshots/a.png"
     );
     assert_eq!(*capture.asked.lock().unwrap(), vec![Target::Window]);
+    assert_eq!(told(&backend, &client).as_deref(), Some("org.example.App"));
     // The request went with the call.
     assert!(call(&client, &backend.connection, handle, REQUEST)
         .await
@@ -986,10 +991,11 @@ async fn pick_color_returns_the_colour() {
         return;
     };
     let capture = FakeCapture::new();
-    let (_backend, client) = screenshot_backend(&address, capture.clone()).await;
+    let (backend, client) = screenshot_backend(&address, capture.clone()).await;
     let handle = "/org/freedesktop/portal/desktop/request/1_1/p";
     let (code, results) = shoot(&client, "PickColor", handle, options(&[])).await;
     assert_eq!(code, 0);
+    assert_eq!(told(&backend, &client).as_deref(), Some("org.example.App"));
     let color: (f64, f64, f64) = results["color"].try_clone().unwrap().try_into().unwrap();
     assert_eq!(color, (1.0, 0.5, 0.0));
 
@@ -1189,6 +1195,7 @@ async fn access_backend(address: &str) -> (Arc<StateHub>, Arc<Dialogs>, Backend,
         no_defaults(),
         None,
         sandboxes(),
+        Default::default(),
     )
     .await
     .unwrap();
@@ -1196,6 +1203,14 @@ async fn access_backend(address: &str) -> (Arc<StateHub>, Arc<Dialogs>, Backend,
 }
 
 type Reply = (u32, HashMap<String, OwnedValue>);
+
+/// The app id a call from `frontend` told of the connection its handle
+/// names, `:1.1` in these tests.
+fn told(backend: &Backend, frontend: &Connection) -> Option<String> {
+    backend
+        .callers
+        .get(frontend.unique_name().unwrap().as_str(), ":1.1")
+}
 
 /// As [`listed`], for a dialog asked over the bus: waits in time, not
 /// turns, since the call crosses dbus-daemon.
@@ -1245,10 +1260,15 @@ async fn an_access_dialog_is_answered_through_the_shell() {
         eprintln!("no dbus-daemon, skipping");
         return;
     };
-    let (hub, dialogs, _backend, client) = access_backend(&address).await;
+    let (hub, dialogs, backend, client) = access_backend(&address).await;
     let handle = "/org/freedesktop/portal/desktop/request/1_1/cam";
-    let call = tokio::spawn(access_dialog(client, handle, remember_and_scope()));
+    let call = tokio::spawn(access_dialog(client.clone(), handle, remember_and_scope()));
     let id = listed_from_bus(&hub).await;
+    // Known while the card is still up.
+    assert_eq!(
+        told(&backend, &client).as_deref(),
+        Some("org.chromium.Chromium")
+    );
     let view = &part(&hub, "portalDialogs")[0];
     assert_eq!(view["kind"], "access");
     assert_eq!(view["appId"], "org.chromium.Chromium");
@@ -1395,7 +1415,7 @@ async fn global_shortcuts_are_bound_and_activated_over_the_bus() {
     let dialogs = Dialogs::new(hub.clone(), Arc::new(Fixed(None)));
     let core = shortcuts::Shortcuts::new(None, hub.clone(), Arc::new(NoBinds), Arc::new(NoKeys));
     let builder = zbus::connection::Builder::address(address.as_str()).unwrap();
-    let _backend = start(
+    let backend = start(
         builder,
         hub.clone(),
         dialogs.clone(),
@@ -1408,6 +1428,7 @@ async fn global_shortcuts_are_bound_and_activated_over_the_bus() {
         no_defaults(),
         None,
         sandboxes(),
+        Default::default(),
     )
     .await
     .unwrap();
@@ -1436,6 +1457,8 @@ async fn global_shortcuts_are_bound_and_activated_over_the_bus() {
         .await
         .unwrap();
     assert_eq!(created.0, 0);
+    // An app the frontend found no id for.
+    assert_eq!(told(&backend, &client).as_deref(), Some(""));
 
     let mut options: HashMap<String, OwnedValue> = HashMap::new();
     options.insert(
@@ -1767,6 +1790,7 @@ async fn chooser_backend(address: &str, existing: HashMap<String, Vec<String>>) 
         }),
         None,
         sandboxes(),
+        Default::default(),
     )
     .await
     .unwrap();
@@ -1826,6 +1850,10 @@ async fn an_app_is_chosen_in_the_palette() {
     let id = listed_from_bus(&b.hub).await;
     let view = &part(&b.hub, "portalDialogs")[0];
     assert_eq!(view["kind"], "appChooser");
+    assert_eq!(
+        told(&b.backend, &b.client).as_deref(),
+        Some("org.gnome.Nautilus")
+    );
     assert_eq!(view["appId"], "org.gnome.Nautilus");
     assert_eq!(view["monitor"], "DP-1");
     assert_eq!(

@@ -37,6 +37,7 @@ use zbus::object_server::ObjectServer;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::access::{choices_view, chosen, parse_choices, Choice};
+use super::callers::Callers;
 use super::dialog::{Answer, Ask};
 use super::request::{self, Response};
 
@@ -459,6 +460,7 @@ pub fn uri(path: &Path) -> String {
 
 pub struct Interface {
     pub files: Arc<rpc::Files>,
+    pub callers: Arc<Callers>,
 }
 
 impl Interface {
@@ -474,6 +476,7 @@ impl Interface {
         title: String,
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        self.callers.learn(header, &handle, &app_id);
         let owner = header.sender().map(|s| s.to_string());
         let request = match Request::new(method, title, &options) {
             Ok(r) => Arc::new(r),

@@ -3061,7 +3061,7 @@ fn whoami_text(reply: &Value) -> String {
     if kind == "host" {
         lines.push(String::new());
         lines.push(
-            "An app can register another id with the portal itself, which strata cannot see."
+            "An app can register another id with the portal itself, which this command does not show."
                 .to_owned(),
         );
     }
@@ -3188,7 +3188,7 @@ mod tests {
             text.contains("programs.strata.permissions.<kind>.\"discord\""),
             "{text}"
         );
-        assert!(text.contains("strata cannot see"), "{text}");
+        assert!(text.contains("this command does not show"), "{text}");
         assert!(!text.contains('\u{1b}'), "{text}");
 
         // The unit's id is not offered as a key when the portal drops it.
