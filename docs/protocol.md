@@ -1735,8 +1735,10 @@ macOS has no `hyprland` part. It has this one:
   "error": null,
   "activeWorkspace": "strata",
   "activeProject": 2,
-  "monitors": [{"id": 1, "name": "DELL U2723QE", "workspace": "strata", "focused": true}]
+  "monitors": [{"id": 1, "name": "DELL U2723QE", "workspace": "strata", "focused": true, "project": 2}]
 }
 ```
+
+A monitor's `project` is the one whose workspace it shows (Home for a numbered one), or `null`. Each status line lights its own monitor's.
 
 While `connected` is false, `error` says why, and the rest is what was last read.

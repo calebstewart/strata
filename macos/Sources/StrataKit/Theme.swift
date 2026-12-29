@@ -12,6 +12,9 @@ public nonisolated struct Theme: Decodable, Equatable, Sendable {
     public var text3 = "7f849c"
     public var accent = "89b4fa"
     public var error = "f38ba8"
+    /// Something to look at, and an agent that waits for you.
+    public var notify = "94e2d5"
+    public var attention = "cba6f7"
     /// In the order the daemon hands out projects' `color`.
     public var projects = ["89b4fa", "fab387", "a6e3a1", "f2cdcd", "b4befe"]
 

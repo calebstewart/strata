@@ -390,5 +390,9 @@ fn publishes_what_the_agents_and_the_shell_read() {
     assert_eq!(aerospace["activeWorkspace"], "a");
     assert_eq!(aerospace["activeProject"], id);
     assert_eq!(aerospace["monitors"][0]["focused"], true);
+    assert_eq!(aerospace["monitors"][0]["project"], id);
+    // Home, as every numbered workspace is.
+    let home = projects.iter().find(|p| p["home"] == true).unwrap();
+    assert_eq!(aerospace["monitors"][1]["project"], home["id"]);
     assert_eq!(aerospace["connected"], true);
 }

@@ -1,6 +1,6 @@
 # strata's part of AeroSpace's config, written into home-manager's
 # `programs.aerospace.settings` beside your own: the callback that tells the
-# daemon a workspace changed, and strata's keys.
+# daemon a workspace changed, the space for the status line, and strata's keys.
 #
 # All of it is at `mkDefault`, so a setting or key of your own wins.
 {
@@ -129,6 +129,10 @@ in
         "call"
         "wm.changed"
       ];
+      # As high as the status line (macos/Sources/StrataKit/StatusLine.swift).
+      gaps = lib.mkIf (cfg.macos.app.enable && cfg.macos.statusLine.enable) {
+        outer.top = lib.mkDefault 3;
+      };
       mode.main.binding = lib.listToAttrs (
         map (bind: lib.nameValuePair (combo bind) (lib.mkDefault bind.aerospace)) written
       );

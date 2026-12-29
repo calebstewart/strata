@@ -6,6 +6,7 @@ import IOKit.pwr_mgt
 public nonisolated enum SystemAction: String, CaseIterable, Sendable {
     case lock
     case sleep = "suspend"
+    case menuBar = "menubar"
     case restart = "reboot"
     case shutDown = "poweroff"
     case logOut = "logout"
@@ -17,6 +18,7 @@ public nonisolated enum SystemAction: String, CaseIterable, Sendable {
         case .restart: "Restart"
         case .shutDown: "Shut down"
         case .logOut: "Log out"
+        case .menuBar: "Show or hide the menu bar"
         }
     }
 
@@ -28,13 +30,14 @@ public nonisolated enum SystemAction: String, CaseIterable, Sendable {
         case .restart: "reboot"
         case .shutDown: "shutdown power off poweroff"
         case .logOut: "logout sign out exit session"
+        case .menuBar: "menubar tray"
         }
     }
 
     /// It ends every app, so it takes a second Enter.
     var confirms: Bool {
         switch self {
-        case .lock, .sleep: false
+        case .lock, .sleep, .menuBar: false
         case .restart, .shutDown, .logOut: true
         }
     }
@@ -46,6 +49,7 @@ public nonisolated enum SystemAction: String, CaseIterable, Sendable {
         case .restart: "arrow.clockwise"
         case .shutDown: "power"
         case .logOut: "rectangle.portrait.and.arrow.right"
+        case .menuBar: "menubar.rectangle"
         }
     }
 }
@@ -59,7 +63,11 @@ public protocol ActionRunner: AnyObject {
 
 /// Runs them from the app, not the daemon: they must work when that is down.
 public final class SystemActions: ActionRunner {
-    public init() {}
+    private let menuBar: MenuBar
+
+    public init(menuBar: MenuBar) {
+        self.menuBar = menuBar
+    }
 
     public func prepare(_ action: SystemAction) async throws {
         if let event = Self.event(for: action) { try await Self.askToSend(event) }
@@ -69,6 +77,7 @@ public final class SystemActions: ActionRunner {
         switch action {
         case .lock: try Self.lock()
         case .sleep: try Self.sleep()
+        case .menuBar: if menuBar.isHidden { menuBar.show() } else { menuBar.hide() }
         case .restart, .shutDown, .logOut:
             if let event = Self.event(for: action) { try await Self.tellLoginWindow(event) }
         }
@@ -79,7 +88,7 @@ public final class SystemActions: ActionRunner {
     private static func event(for action: SystemAction) -> AEEventID? {
         let code: String
         switch action {
-        case .lock, .sleep: return nil
+        case .lock, .sleep, .menuBar: return nil
         case .restart: code = "rest"
         case .shutDown: code = "shut"
         case .logOut: code = "rlgo"

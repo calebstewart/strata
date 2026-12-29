@@ -80,6 +80,13 @@ in
             };
           };
         };
+        plain = config {
+          programs.strata.macos = {
+            statusLine.enable = false;
+            hideMenuBar = false;
+          };
+        };
+        dock = module: (home module).config.targets.darwin.defaults."com.apple.dock".autohide;
         refused = module: !(builtins.tryEval (made module).activationPackage.drvPath).success;
         # Without a history its key is AeroSpace's to use.
         forgetful = made {
@@ -102,6 +109,9 @@ in
       assert !refused { };
       assert (builtins.tryEval forgetful.activationPackage.drvPath).success;
       assert refused { programs.aerospace.settings.mode.main.binding.alt-v = "layout tiling"; };
+      assert dock { };
+      assert !dock { targets.darwin.defaults."com.apple.dock".autohide = false; };
+      assert dock { programs.strata.macos.hideDock = false; } == null;
       assert !(off.config.launchd.agents ? strata-app);
       assert (builtins.tryEval off.activationPackage.drvPath).success;
       assert refused {
@@ -132,6 +142,8 @@ in
           {"app": "palette", "key": "space", "mods": ["ALT"]}
         ]' ${config { }}
         jq -e '.clipboard | .enabled and .maxEntries == 100 and (.excludeApps | index("com.apple.Passwords") != null)' ${config { }}
+        jq -e '.statusLine and .hideMenuBar and (.theme.attention | length == 6)' ${config { }}
+        jq -e '(.statusLine or .hideMenuBar) | not' ${plain}
         jq -e '.binds == [{"app": "palette", "key": "d", "mods": ["ALT"]}]' ${rebound}
         jq -e '.theme | .dark and (.surface | test("^[0-9a-f]{6}$")) and (.projects | length > 0)' ${config { }}
         touch $out
@@ -163,6 +175,10 @@ in
             aerospace = "close";
           };
         };
+        unlined = settings {
+          programs.aerospace.enable = true;
+          programs.strata.macos.statusLine.enable = false;
+        };
         off = settings {
           programs.aerospace.enable = true;
           programs.strata.aerospace.enable = false;
@@ -176,11 +192,19 @@ in
             "call"
             "wm.changed"
           ];
+          gaps.outer.top = 3;
           mode.main.binding.alt-tab = previous;
         };
+      assert unlined == removeAttrs added [ "gaps" ];
+      assert
+        (settings {
+          programs.aerospace.enable = true;
+          programs.aerospace.settings.gaps.outer.top = 8;
+        }).gaps.outer.top == 8;
       assert
         kept == {
           gaps.inner.horizontal = 5;
+          gaps.outer.top = 3;
           exec-on-workspace-change = [ "mine" ];
           mode.main.binding = {
             alt-h = "focus-monitor left";

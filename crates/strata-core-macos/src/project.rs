@@ -182,6 +182,10 @@ impl ProjectService {
     }
 
     fn publish(&self, inner: &Inner) {
+        let rows = match self.rows() {
+            Ok(rows) => rows,
+            Err(err) => return tracing::warn!("cannot read projects: {}", err.message),
+        };
         let infos = match self.infos(inner) {
             Ok(infos) => infos,
             Err(err) => return tracing::warn!("cannot read projects: {}", err.message),
@@ -201,6 +205,9 @@ impl ProjectService {
                         "name": m.name,
                         "workspace": shown.map(|w| &w.name),
                         "focused": shown.is_some_and(|w| w.focused),
+                        "project": shown
+                            .and_then(|w| rows.iter().find(|p| p.owns(&w.name)))
+                            .map(|p| p.id),
                     })
                 }).collect::<Vec<_>>(),
             }),
