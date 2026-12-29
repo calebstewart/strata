@@ -14,7 +14,7 @@ strata groups everything into **projects**: a git repo with its own workspace, t
 - **Agents**: run Claude Code sessions, answer them, review their diffs and merge, all from the desktop
 - **Lock and idle**: a PAM and fingerprint lock screen and an idle chain, built in, with a keep-awake switch
 
-> The desktop is for Linux: NixOS with home-manager, Hyprland 0.57 or newer (Lua config), Alacritty, Chromium and Claude Code. Built for a Framework 13 and a Framework Desktop. A [macOS version](https://github.com/calebstewart/strata/issues/601) is being built; so far it only opens and switches projects from the command line.
+> The desktop is for Linux: NixOS with home-manager, Hyprland 0.57 or newer (Lua config), Alacritty, Chromium and Claude Code. Built for a Framework 13 and a Framework Desktop. A [macOS version](https://github.com/calebstewart/strata/issues/601) is being built; so far it opens and switches projects, from a palette or the command line, and hosts agents.
 
 ## Install
 

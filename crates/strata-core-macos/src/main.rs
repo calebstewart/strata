@@ -21,6 +21,7 @@ use strata_agents::github::Github;
 use strata_agents::process::Processes;
 use strata_agents::upgrade::CommandRestarter;
 use strata_agents::AgentService;
+use strata_base::palette;
 use strata_base::rpc::{self, Registry};
 use strata_base::spawn::ProcessSpawner;
 use strata_base::state::StateHub;
@@ -133,7 +134,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(agents.clone().run());
 
     let projects = project::ProjectService::new(
-        store,
+        store.clone(),
         hub.clone(),
         Box::new(aerospace::AeroSpace::new(config.aerospace)),
         Arc::new(ProcessSpawner),
@@ -146,6 +147,7 @@ async fn run(config: Config) -> Result<(), String> {
     let mut registry = Registry::new();
     rpc::register_core(&mut registry, hub.clone());
     project::register(&mut registry, &projects);
+    palette::register(&mut registry, store);
     strata_agents::rpc::register(&mut registry, agents);
 
     tokio::spawn(async move {
