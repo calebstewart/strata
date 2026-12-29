@@ -72,4 +72,9 @@ pub trait WindowManager: Send + Sync {
     /// Shows a workspace on the focused monitor, creating it if needed.
     fn summon(&self, workspace: &str) -> Result<(), RpcError>;
     fn focus_window(&self, id: u32) -> Result<(), RpcError>;
+    /// Whether the last move may still be put right, so that what shows now
+    /// may be nobody's choice.
+    fn settling(&self) -> bool {
+        false
+    }
 }

@@ -111,6 +111,11 @@ impl ProjectService {
     fn read(&self, inner: &mut Inner) -> Result<(), RpcError> {
         inner.snapshot = self.wm.snapshot()?;
         inner.error = None;
+        // What shows for good is there the next time, which is before the
+        // next move at the latest.
+        if self.wm.settling() {
+            return Ok(());
+        }
         let rows = self.rows()?;
         for ws in inner.snapshot.workspaces.iter().filter(|w| w.visible) {
             if store::is_numbered(&ws.name) {

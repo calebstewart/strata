@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 use crate::wm::{Monitor, Window, Workspace};
 
@@ -5,9 +7,12 @@ use crate::wm::{Monitor, Window, Workspace};
 /// the first and 6 to the second, as with
 /// `workspace-to-monitor-force-assignment`.
 #[derive(Clone)]
-struct Fake(Arc<Mutex<Snapshot>>);
+struct Fake(Arc<Mutex<Snapshot>>, Arc<AtomicBool>);
 
 impl WindowManager for Fake {
+    fn settling(&self) -> bool {
+        self.1.load(Ordering::Relaxed)
+    }
     fn snapshot(&self) -> Result<Snapshot, RpcError> {
         let mut s = self.0.lock().unwrap().clone();
         // An empty workspace nothing shows does not exist, unless assigned.
@@ -79,15 +84,18 @@ fn setup() -> Setup {
         id,
         name: format!("M{id}"),
     };
-    let wm = Fake(Arc::new(Mutex::new(Snapshot {
-        monitors: vec![monitor(1), monitor(2)],
-        workspaces: vec![
-            workspace("1", 1, false, false),
-            workspace("2", 1, true, true),
-            workspace("6", 2, true, false),
-        ],
-        windows: vec![],
-    })));
+    let wm = Fake(
+        Arc::new(Mutex::new(Snapshot {
+            monitors: vec![monitor(1), monitor(2)],
+            workspaces: vec![
+                workspace("1", 1, false, false),
+                workspace("2", 1, true, true),
+                workspace("6", 2, true, false),
+            ],
+            windows: vec![],
+        })),
+        Arc::default(),
+    );
     let dir = tempfile::tempdir().unwrap();
     let terminals = Arc::new(Terminals::default());
     let hub = Arc::new(StateHub::new());
@@ -299,6 +307,24 @@ fn previous_goes_back_and_forth_on_the_focused_monitor() {
     assert_eq!(t.shown(), ["*2", "6"]);
     t.focus_monitor(2);
     assert!(t.s.previous().unwrap().is_none());
+}
+
+#[test]
+fn what_shows_while_the_focus_settles_is_not_remembered() {
+    let t = setup();
+    let (a, b, c) = (t.repo("a"), t.repo("b"), t.repo("c"));
+    for path in [&b, &a, &c] {
+        t.open(path);
+    }
+    t.window(7, "b");
+    // macOS goes to b for a moment.
+    t.wm.1.store(true, Ordering::Relaxed);
+    t.wm.summon("b").unwrap();
+    t.s.refresh();
+    t.wm.summon("c").unwrap();
+    t.wm.1.store(false, Ordering::Relaxed);
+    t.s.refresh();
+    assert_eq!(t.s.previous().unwrap().unwrap().project.name, "a");
 }
 
 #[test]
