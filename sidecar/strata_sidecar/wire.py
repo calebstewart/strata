@@ -7,7 +7,7 @@ own stream-json, which the Python SDK parses into these objects:
     {"type": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
      "name": "Bash", "input": {"command": "cargo test"}}], "model": ..., ...}
 
-strata-core maps them onto agent states (crates/strata-core/src/agents/sdk.rs)
+strata-core maps them onto agent states (crates/strata-agents/src/sdk.rs)
 and ignores what it does not know, so a newer SDK's messages pass through
 under a type made from their class name.
 

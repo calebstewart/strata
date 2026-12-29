@@ -265,10 +265,10 @@ let
             fallback = "${pkgs.sound-theme-freedesktop}/share/sounds";
           };
         };
-        # Hosted agents' worktrees (crates/strata-core/src/agents/worktree.rs).
+        # Hosted agents' worktrees (crates/strata-agents/src/worktree.rs).
         git = lib.getExe config.programs.git.package;
         # A screenshot pasted into an agent's reply box
-        # (crates/strata-core/src/agents/attachment.rs).
+        # (crates/strata-agents/src/attachment.rs).
         clipboard = lib.getExe' pkgs.wl-clipboard "wl-paste";
         # Clipboard history (crates/strata-core/src/clipboard): read with
         # `clipboard` above, put back with `screenshots.copy`.
@@ -363,14 +363,14 @@ let
       }
       # The intake orchestrator's GitHub tools read with `gh auth token`'s
       # token when strata-core has no GITHUB_TOKEN; without this, `gh` on
-      # PATH (crates/strata-core/src/agents/github.rs).
+      # PATH (crates/strata-agents/src/github.rs).
       // lib.optionalAttrs (config.programs.gh.enable or false) {
         gh = lib.getExe config.programs.gh.package;
       }
       # A hand-off (agent.handOff) resumes the session in a terminal with the
       # Claude Code the agent host runs; without one, `claude` on PATH.
       // lib.optionalAttrs (cfg.agents.host.claude != null) { inherit (cfg.agents.host) claude; }
-      # The agent host's build (crates/strata-core/src/agents/upgrade.rs): a
+      # The agent host's build (crates/strata-agents/src/upgrade.rs): a
       # switch leaves the running sidecar alone, so strata-core restarts one
       # that reports another build once no hosted agent is busy. A new
       # sidecar is a new path here, so the switch restarts strata-core.

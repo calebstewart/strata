@@ -11,12 +11,12 @@
 //! `palette.frecency` lists the stored scores (debugging, and a client that
 //! wants to rank for itself). See docs/protocol.md.
 
-pub(crate) mod launch;
 pub(crate) mod rank;
+
+pub(crate) use strata_base::launch::{self, random_suffix};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rusqlite::{params, Connection};
@@ -144,33 +144,6 @@ impl Palette {
     }
 }
 
-/// The command that starts `argv` (not in a terminal) the way `app.launch`
-/// does: through the configured launcher, in a scope of its own named after
-/// `name`. For what strata-core starts by itself (the design viewer).
-pub fn scoped_command(
-    config: &TerminalConfig,
-    argv: &[String],
-    name: &str,
-) -> Result<Vec<String>, String> {
-    launch::command(config, argv, name, false, &random_suffix())
-}
-
-/// Eight hex digits, unique enough to keep two launches of the same app from
-/// colliding on a unit name.
-pub(crate) fn random_suffix() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64 ^ (d.as_secs() << 20))
-        .unwrap_or(0);
-    let mixed = (nanos
-        ^ COUNTER
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_mul(0x9E37_79B9))
-    .wrapping_mul(0x2545_F491_4F6C_DD1D);
-    format!("{:08x}", (mixed >> 32) as u32)
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RankParams {
@@ -271,8 +244,7 @@ mod tests {
 
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(include_str!("../store/migrations/0003_palette.sql"))
-            .unwrap();
+        conn.execute_batch(crate::store::MIGRATIONS[2].sql).unwrap();
         conn
     }
 

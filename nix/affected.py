@@ -12,9 +12,9 @@ kept up to date by hand:
 
 - crates/<c>/src/<m>/... -> `cargo nextest run --workspace` with the
   filterset `package(<c>) & test(/^<m>::/)`. The top-level
-  module, not the file's: agents/worktree.rs is tested in agents/tests.rs.
-  A crate root, Cargo.toml, build.rs or strata-ipc -> that crate, or the
-  workspace.
+  module, not the file's: attention/turns.rs is tested with attention.
+  A crate root, Cargo.toml, build.rs or strata-agents (most of its tests are
+  in one tests.rs) -> that crate. strata-ipc or strata-base -> the workspace.
 - shell/... -> each nix/tests/*.nix wrapper that names the file (its
   directory and its stem), and qml-tokens.
 - nix/tests/<t>.qml or .nix -> the checks built from it, by flake.nix.
@@ -158,7 +158,7 @@ def plan_for(root, changed, deleted):
         covered = bool(hits)
 
         if path in ("Cargo.toml", "Cargo.lock", ".config/nextest.toml") or path.startswith(
-            "crates/strata-ipc/"
+            ("crates/strata-ipc/", "crates/strata-base/")
         ):
             plan.workspace = True
             covered = True
@@ -166,7 +166,8 @@ def plan_for(root, changed, deleted):
             crate = parts[1]
             if parts[2] == "src" and len(parts) > 3:
                 top = parts[3]
-                if top in ("main.rs", "lib.rs"):
+                # strata-agents: most of its tests are the whole crate's, in tests.rs.
+                if top in ("main.rs", "lib.rs") or crate == "strata-agents":
                     plan.crate(crate)
                 else:
                     plan.crate(crate, top.removesuffix(".rs"))

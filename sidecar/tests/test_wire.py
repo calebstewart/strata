@@ -1,5 +1,5 @@
 """SDK messages to wire JSON: the shape strata-core reads
-(crates/strata-core/src/agents/fixtures/agent-sdk/turn.jsonl)."""
+(crates/strata-agents/src/fixtures/agent-sdk/turn.jsonl)."""
 
 from __future__ import annotations
 

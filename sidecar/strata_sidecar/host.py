@@ -128,7 +128,7 @@ class Hosted:
 
 
 # A session-reference block strata-core adds after a prompt's text
-# (crates/strata-core/src/agents/session_refs.rs): its opening line (every
+# (crates/strata-agents/src/session_refs.rs): its opening line (every
 # value quoted, so no line break), its sentence (one line) and its closing
 # tag, each on a line of its own.
 SESSION_REF = re.compile(r"(?m)^<strata-session-ref [^\n]*>\n[^\n]*\n</strata-session-ref>$\n*")

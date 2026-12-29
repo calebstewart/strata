@@ -1,5 +1,5 @@
 // The agent host's chip: shown while the host runs another build than
-// strata-core expects (the agentHost part, crates/strata-core/src/agents/
+// strata-core expects (the agentHost part, crates/strata-agents/src/
 // upgrade.rs). The agent window puts it at the right end of its tab bar,
 // and the inbox in its header.
 //

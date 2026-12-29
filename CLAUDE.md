@@ -1,7 +1,8 @@
 # strata
 
 A Hyprland desktop: `crates/` (Rust: strata-core, the `strata` CLI,
-strata-lockd, strata-remote, strata-ipc), `shell/` (Quickshell QML),
+strata-lockd, strata-remote, strata-ipc, and what other desktops can share:
+strata-agents and strata-base, which also build on macOS), `shell/` (Quickshell QML),
 `sidecar/` (the Python agent host), `nix/` (packages, the home-manager and
 NixOS modules, the tests under `nix/tests/`), `docs/` and `site/` (the docs
 site).
@@ -37,8 +38,9 @@ tests are picked up without editing it. By hand, the same thing is:
 
 | Changed | Run | Takes |
 |---|---|---|
-| `crates/<c>/src/<module>/…` | `cargo nextest run --workspace <module>::` (the top-level module: `agents/worktree.rs` is tested in `agents/tests.rs`) | a few seconds after the build |
-| strata-ipc, Cargo.toml, Cargo.lock | `cargo nextest run --workspace` | about 10 s after the build |
+| `crates/<c>/src/<module>/…` | `cargo nextest run --workspace <module>::` (the top-level module) | a few seconds after the build |
+| `crates/strata-agents/…` | `cargo nextest run --workspace -E 'package(strata-agents)'` (most of its tests are in `tests.rs`) | about 10 s after the build |
+| strata-ipc, strata-base, Cargo.toml, Cargo.lock | `cargo nextest run --workspace` | about 10 s after the build |
 | `shell/…/Foo.qml` or `.js` | `nix build --no-link -L .#checks.x86_64-linux.<check>` for each `nix/tests/*.nix` wrapper that copies Foo, plus `qml-tokens` | 1–20 s |
 | `nix/tests/<t>.qml` | `.#checks.x86_64-linux.<t>` | 1–20 s |
 | `sidecar/strata_sidecar/<m>.py` | `cd sidecar && python -m unittest tests.test_<m>` | under 2 s |
@@ -129,8 +131,8 @@ alone:
 - the `conversation` QML check (scroll and follow);
 - the `design-page` QML check (its waits of 3 s for a pick in the page;
   seen on a CI runner, in `test_7_text_index_edges`);
-- `notifications::markup::tests::many_script_tags_stay_fast` and
-  `agents::messages::highlight::tests::hostile_input_is_quick` (time limits).
+- `markup::tests::many_script_tags_stay_fast` and
+  `messages::highlight::tests::hostile_input_is_quick` (time limits).
 
 Nextest retries the two time-limit tests by name (`.config/nextest.toml`)
 and reports one that then passed as FLAKY.

@@ -88,6 +88,9 @@ mod tests {
     use super::*;
     use crate::agents::live::Live;
     use crate::agents::AgentInfo;
+    use crate::store::Store;
+    use serde_json::json;
+    use std::path::Path;
 
     fn agent(state: AgentState, hosted: bool, ran_ms: Option<i64>) -> AgentInfo {
         AgentInfo {
@@ -180,5 +183,155 @@ mod tests {
             let to = a.state;
             assert_eq!(ended(&t(from, a)), None, "{from:?} -> {to:?}");
         }
+    }
+
+    /// Records the sounds asked for, by first name.
+    #[derive(Default)]
+    struct HeardTurns(std::sync::Mutex<Vec<String>>);
+
+    impl crate::notifications::sound::Chime for HeardTurns {
+        fn chime(&self, request: crate::notifications::sound::Request) {
+            self.0
+                .lock()
+                .unwrap()
+                .extend(request.names.into_iter().take(1));
+        }
+    }
+
+    impl HeardTurns {
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+
+    /// An agent host that agrees to everything.
+    struct Host;
+
+    impl crate::agents::host::HostConnection for Host {
+        fn call(&self, _: &'static str, _: serde_json::Value) -> crate::rpc::HandlerFuture {
+            Box::pin(async { Ok(json!({})) })
+        }
+    }
+
+    /// Runs git in `dir` for a test, apart from the user's own git config.
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn scratch_repo() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap().join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        run_git(&repo, &["init", "--quiet", "--initial-branch", "main"]);
+        std::fs::write(repo.join("README"), "hello\n").unwrap();
+        run_git(&repo, &["add", "README"]);
+        run_git(&repo, &["commit", "--quiet", "--message", "init"]);
+        (dir, repo.to_str().unwrap().to_owned())
+    }
+
+    async fn settle() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    /// #421: a hosted turn that ran long and ended is heard (done, or failed),
+    /// a short one is not, and one a usage limit ended is left to its toast.
+    #[tokio::test]
+    async fn long_hosted_turns_are_heard_when_they_end() {
+        let proc_root = tempfile::tempdir().unwrap();
+        let hub = Arc::new(crate::state::StateHub::new());
+        let service = AgentService::new(
+            Store::open_in_memory().unwrap(),
+            hub.clone(),
+            crate::agents::adapter::Adapters::builtin(),
+            proc_root.path(),
+        );
+        let router =
+            crate::notifications::Notifications::new(Store::open_in_memory().unwrap(), hub)
+                .unwrap();
+        let heard = Arc::new(HeardTurns::default());
+        router.set_chime(heard.clone());
+        let task = tokio::spawn(run(service.clone(), router.clone()));
+        settle().await;
+        service
+            .host_attach(Arc::new(Host), vec![], None, crate::agents::now_ms())
+            .unwrap();
+        let (_dir, repo) = scratch_repo();
+        let spawned = service.spawn(repo, Some("go".into()), None).await.unwrap();
+        let id = spawned.agent.clone();
+        let started = service
+            .list()
+            .into_iter()
+            .find(|a| a.id == id)
+            .and_then(|a| a.live?.turn_started_at)
+            .expect("the turn's start");
+        let done = json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": "Done.", "terminal_reason": "completed"});
+        let failed = json!({"type": "result", "subtype": "error_during_execution",
+        "is_error": true, "errors": ["boom"]});
+        let limited = json!({"type": "result", "subtype": "success", "is_error": true,
+        "api_error_status": 429, "result": null});
+        // A turn of a minute that ends well: heard.
+        service
+            .host_message(&spawned.session, &done, started + 60_000)
+            .unwrap();
+        settle().await;
+        assert_eq!(heard.take(), ["complete"]);
+
+        // The next turn, short: not heard.
+        // A reply's text starts the next turn when it arrives.
+        let reply = json!({"type": "assistant", "content": [{"type": "text", "text": "On it."}]});
+        let prompt = |at: i64| {
+            service.host_message(&spawned.session, &reply, at).unwrap();
+        };
+        prompt(started + 100_000);
+        service
+            .host_message(&spawned.session, &failed, started + 105_000)
+            .unwrap();
+        settle().await;
+        assert!(heard.take().is_empty());
+
+        // A long one that fails: heard.
+        prompt(started + 200_000);
+        service
+            .host_message(&spawned.session, &failed, started + 300_000)
+            .unwrap();
+        settle().await;
+        assert_eq!(heard.take(), ["dialog-error"]);
+
+        // A long one a usage limit ends: left to the limit's toast.
+        prompt(started + 400_000);
+        service
+            .host_message(&spawned.session, &limited, started + 500_000)
+            .unwrap();
+        settle().await;
+        let state = service
+            .list()
+            .into_iter()
+            .find(|a| a.id == id)
+            .unwrap()
+            .state;
+        assert_eq!(state, AgentState::Failed);
+        assert!(heard.take().is_empty());
+        task.abort();
     }
 }

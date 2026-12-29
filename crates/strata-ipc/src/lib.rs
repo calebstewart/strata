@@ -5,6 +5,7 @@
 //! line. `docs/protocol.md` is the reference; this crate is the Rust
 //! spelling of it, shared so the daemon and the CLI cannot drift apart.
 
+#[cfg(target_os = "linux")]
 pub mod fdstore;
 pub mod unit;
 

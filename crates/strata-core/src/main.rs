@@ -79,7 +79,12 @@
 //!
 //! The wire protocol is documented in docs/protocol.md.
 
-mod agents;
+// Shared with other desktops' daemons, under the names they had here.
+use strata_agents as agents;
+#[cfg(test)]
+use strata_base::test_support;
+use strata_base::{rpc, spawn, state, store};
+
 mod attention;
 mod awake;
 mod badges;
@@ -98,6 +103,7 @@ mod firmware;
 mod grants;
 mod hypr;
 mod hyprdialog;
+mod keyring;
 mod keys;
 mod location;
 mod logind;
@@ -111,17 +117,11 @@ mod portal;
 mod power;
 mod project;
 mod recording;
-mod rpc;
 mod screenshot;
 mod secrets;
 mod sendto;
 mod share;
-mod spawn;
-mod state;
-mod store;
 mod sysmon;
-#[cfg(test)]
-mod test_support;
 mod tiles;
 mod timers;
 mod tray;
@@ -341,7 +341,7 @@ async fn run(config: Config) -> Result<(), String> {
     agents.use_claude(config.claude.clone());
     agents.use_approve(config.design.approve.clone());
     if config.remote.enable {
-        agents.use_remote(Arc::new(agents::remote::Keyring));
+        agents.use_remote(Arc::new(keyring::Keyring));
     }
     match agents::attachment::Stage::default_dir() {
         Some(dir) => agents.use_attachments(agents::attachment::Stage::new(

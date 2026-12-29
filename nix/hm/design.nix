@@ -61,7 +61,7 @@ in
     };
 
     # What the agent window's approve bar asks for (#386,
-    # crates/strata-core/src/agents/approve.rs). A project's own setting
+    # crates/strata-agents/src/approve.rs). A project's own setting
     # (`strata project approve`, the palette) wins over these.
     approve = {
       pullRequest = lib.mkOption {

@@ -629,8 +629,10 @@
                 expect ".#checks.$sys.design-page" nix/tests/design-page/app.js
                 expect ".#checks.$sys.design-page" sidecar/strata_sidecar/design.py
                 expect "python -m unittest tests.test_design" sidecar/strata_sidecar/design.py
-                expect "package(strata-core) & (test(/^agents::/) | test(/^notifications::/))" \
-                  crates/strata-core/src/agents/worktree.rs crates/strata-core/src/notifications/sound.rs
+                expect "package(strata-core) & (test(/^attention::/) | test(/^notifications::/))" \
+                  crates/strata-core/src/attention/turns.rs crates/strata-core/src/notifications/sound.rs
+                expect "package(strata-agents)" crates/strata-agents/src/worktree.rs
+                expect "cargo nextest run --workspace" crates/strata-base/src/state.rs
                 expect "cargo nextest run --workspace" crates/strata-ipc/src/lib.rs
                 expect ".#checks.$sys.hm-lua" nix/hm/portals.nix
                 refuse "hm-hyprlang" nix/hm/portals.nix
