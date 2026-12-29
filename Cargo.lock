@@ -1718,6 +1718,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "futures-util",
+ "libc",
  "serde",
  "serde_json",
  "strata-ipc",

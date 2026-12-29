@@ -124,18 +124,34 @@ fn agent_pid() -> Option<i64> {
     None
 }
 
-/// `comm` and parent pid, from `ps`: macOS has no `/proc`.
+/// `comm` and parent pid, from the kernel: macOS has no `/proc`.
 #[cfg(target_os = "macos")]
 fn stat(pid: i64) -> Option<(String, i64)> {
-    let out = std::process::Command::new("/bin/ps")
-        .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let (ppid, path) = text.trim().split_once(' ')?;
-    // A path, or a login shell's name with a dash before it.
-    let comm = path.trim().rsplit('/').next()?.trim_start_matches('-');
-    Some((comm.to_owned(), ppid.parse().ok()?))
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: all zeroes is a valid `proc_bsdinfo` (integers only), and
+    // `proc_pidinfo` writes at most `size` bytes to it.
+    let (info, read) = unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let read = libc::proc_pidinfo(
+            pid.try_into().ok()?,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        );
+        (info, read)
+    };
+    if read != size {
+        return None;
+    }
+    let comm: Vec<u8> = info
+        .pbi_comm
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| *c as u8)
+        .collect();
+    let comm = String::from_utf8_lossy(&comm).into_owned();
+    Some((comm, info.pbi_ppid.into()))
 }
 
 /// `comm` and parent pid from `/proc/<pid>/stat`.
