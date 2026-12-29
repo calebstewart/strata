@@ -93,7 +93,7 @@ in
     default = true;
     description = ''
       Run Strata.app, which draws strata's surfaces on macOS: so far the
-      palette, on {option}`binds.palette`.
+      palette of projects, windows and apps, on {option}`binds.palette`.
     '';
   };
 
