@@ -158,8 +158,8 @@ pub fn known(name: &str) -> Option<Table> {
 pub struct Grant {
     pub table: &'static str,
     pub id: String,
-    /// `""` is every unsandboxed app: the frontend stores their answers
-    /// under the empty id.
+    /// `""` is every unsandboxed app the frontend cannot identify: it
+    /// stores their answers under the empty id.
     pub app: String,
     pub values: Vec<String>,
     /// What a restore token shares, when its data says.

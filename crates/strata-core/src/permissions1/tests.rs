@@ -149,6 +149,8 @@ fn asker(app: &str, owner: &str) -> Asker {
         app: app.to_owned(),
         name: "Agents".to_owned(),
         sandboxed: false,
+        portal: true,
+        all_devices: false,
     }
 }
 
@@ -243,23 +245,39 @@ fn items_are_checked() {
     ));
     let many: Vec<String> = (0..=ITEMS_MAX).map(|i| format!("p{i}")).collect();
     assert!(matches!(check_items(&many), Err(Refused::Invalid(_))));
-    assert!(check_items(&ids(&["projects", "camera"])).is_ok());
+    assert!(check_items(&ids(&["projects", "background"])).is_ok());
 }
 
 #[test]
 fn known_is_the_registry() {
-    assert_eq!(known(), ["projects", "attention", "commands", "share"]);
+    assert_eq!(
+        known(),
+        [
+            "projects",
+            "attention",
+            "commands",
+            "share",
+            "camera",
+            "screenshot"
+        ]
+    );
 }
 
 #[tokio::test]
 async fn the_card_lists_what_is_asked_with_its_surfaces_lines() {
     let r = rig();
-    let (request, results) = r.ask(&["commands", "projects", "camera"]).await.unwrap();
+    let (request, results) = r
+        .ask(&["commands", "projects", "background"])
+        .await
+        .unwrap();
     assert!(request > 0);
     assert_eq!(result(&results, "projects"), ("pending", Some("asking")));
     assert_eq!(result(&results, "commands"), ("pending", Some("asking")));
     // Never shown, never described.
-    assert_eq!(result(&results, "camera"), ("unsupported", Some("unknown")));
+    assert_eq!(
+        result(&results, "background"),
+        ("unsupported", Some("unknown"))
+    );
     let card = r.card().await;
     assert_eq!(card["kind"], KIND);
     assert_eq!(card["appId"], APP);
@@ -423,7 +441,7 @@ async fn granted_items_are_locked_and_denied_ones_left_out() {
 async fn nothing_to_ask_shows_no_card() {
     let r = rig();
     r.set("strata-projects", "projects", "yes");
-    let (request, results) = r.ask(&["projects", "camera"]).await.unwrap();
+    let (request, results) = r.ask(&["projects", "background"]).await.unwrap();
     assert_eq!(request, 0);
     assert_eq!(result(&results, "projects"), ("approved", Some("stored")));
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -599,4 +617,163 @@ async fn an_answer_is_stored_whole_when_the_app_leaves_meanwhile() {
     assert_eq!(r.answers().len(), 3);
     // Nobody to tell.
     assert!(r.signals.0.lock().unwrap().is_empty());
+}
+
+const PORTALS: [&str; 2] = ["camera", "screenshot"];
+
+#[tokio::test]
+async fn the_portals_are_stored_where_the_portal_reads_them() {
+    let r = rig();
+    let (request, results) = r.ask(&["screenshot", "camera", "projects"]).await.unwrap();
+    assert_eq!(request, 1);
+    assert_eq!(result(&results, "camera"), ("pending", Some("asking")));
+    let items = r.card().await["body"]["items"].clone();
+    let names: Vec<&str> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Projects", "Camera", "Screenshot"]);
+    r.answer(0, json!({"answer": "allow", "allowed": ["camera"]}))
+        .await;
+    let (_, _, results) = r.answered().await.remove(0);
+    assert_eq!(result(&results, "camera"), ("approved", None));
+    assert_eq!(
+        result(&results, "screenshot"),
+        ("pending", Some("unticked"))
+    );
+    assert_eq!(
+        r.answers(),
+        [(
+            "devices".to_owned(),
+            "camera".to_owned(),
+            APP.to_owned(),
+            true,
+            String::new()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn deny_all_denies_the_portals_too() {
+    let r = rig();
+    r.ask(&PORTALS).await.unwrap();
+    r.answer(0, json!({"answer": "deny"})).await;
+    let (_, _, results) = r.answered().await.remove(0);
+    for id in PORTALS {
+        assert_eq!(result(&results, id), ("denied", None));
+    }
+    let stored: Vec<(String, bool)> = r.answers().into_iter().map(|a| (a.0, a.3)).collect();
+    assert_eq!(
+        stored,
+        [
+            ("devices".to_owned(), false),
+            ("screenshot".to_owned(), false)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_app_the_portal_does_not_know_gets_no_portal_row() {
+    // Nix and the store have answers the portal would never read for it.
+    let r = rig_with(Store::default(), &[("camera", APP, true)]);
+    r.set("screenshot", "screenshot", "yes");
+    let mut a = asker(APP, OWNER);
+    a.portal = false;
+    let (request, results) = r.batch.request(&a, &ids(&PORTALS)).await.unwrap();
+    assert_eq!(request, 0);
+    for id in PORTALS {
+        assert_eq!(result(&results, id), ("unsupported", Some("unidentified")));
+    }
+    // strata's own are asked for all the same.
+    let (request, _) = r
+        .batch
+        .request(&a, &ids(&["camera", "projects"]))
+        .await
+        .unwrap();
+    assert_eq!(request, 1);
+    assert_eq!(r.card().await["body"]["granted"], json!([]));
+    r.answer(0, json!({"answer": "deny"})).await;
+    r.answered().await;
+    let tables: Vec<String> = r.answers().into_iter().map(|a| a.0).collect();
+    assert_eq!(tables, ["strata-projects"]);
+}
+
+#[tokio::test]
+async fn a_flatpak_with_every_device_gets_no_camera_row() {
+    let r = rig();
+    let mut a = asker(APP, OWNER);
+    a.sandboxed = true;
+    a.all_devices = true;
+    let (_, results) = r.batch.request(&a, &ids(&PORTALS)).await.unwrap();
+    assert_eq!(result(&results, "camera"), ("unsupported", Some("direct")));
+    assert_eq!(result(&results, "screenshot"), ("pending", Some("asking")));
+    assert_eq!(r.card().await["body"]["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn ask_every_time_is_kept() {
+    let r = rig();
+    r.set("devices", "camera", "ask");
+    let (request, results) = r.ask(&PORTALS).await.unwrap();
+    assert_eq!(request, 1);
+    assert_eq!(result(&results, "camera"), ("pending", Some("ask")));
+    // Chosen for the other while the card is up.
+    r.set("screenshot", "screenshot", "ask");
+    r.answer(0, json!({"answer": "allow", "allowed": ["screenshot"]}))
+        .await;
+    let (_, _, results) = r.answered().await.remove(0);
+    for id in PORTALS {
+        assert_eq!(result(&results, id), ("pending", Some("ask")));
+    }
+    assert!(r.answers().is_empty());
+}
+
+#[test]
+fn a_portals_values_are_read_as_the_portal_does() {
+    let of = |p: &Permission, v: &[&str]| Held::of(p, Some(&ids(v)));
+    let camera = &grants::CAMERA;
+    assert_eq!(of(camera, &["yes"]), Held::Approved);
+    assert_eq!(of(camera, &["no"]), Held::Denied);
+    assert_eq!(of(camera, &["ask"]), Held::Ask);
+    for unset in [&["yes", "x"][..], &["maybe"], &[]] {
+        assert_eq!(of(camera, unset), Held::None, "{unset:?}");
+    }
+    assert_eq!(Held::of(camera, None), Held::None);
+    // strata's own tables have no `ask`.
+    assert_eq!(of(&grants::PROJECTS, &["ask"]), Held::None);
+}
+
+#[tokio::test]
+async fn the_portals_answers_in_nix_are_the_batchs() {
+    let nix = |table: &str, id: &str, allow: &str| crate::portal::permissions::NixGrant {
+        table: table.into(),
+        id: id.into(),
+        app: APP.into(),
+        values: vec![allow.into()],
+    };
+    let answers: Vec<_> = nix_portal(&[
+        nix("devices", "camera", "yes"),
+        nix("devices", "microphone", "yes"),
+        nix("screenshot", "screenshot", "no"),
+        nix("background", "background", "yes"),
+        nix("strata-projects", "projects", "yes"),
+    ])
+    .collect();
+    assert_eq!(
+        answers,
+        [
+            ("camera".to_owned(), APP.to_owned(), true),
+            ("screenshot".to_owned(), APP.to_owned(), false)
+        ]
+    );
+    let r = rig_with(
+        Store::default(),
+        &[("camera", APP, true), ("screenshot", APP, false)],
+    );
+    let (request, results) = r.ask(&PORTALS).await.unwrap();
+    assert_eq!(request, 0);
+    assert_eq!(result(&results, "camera"), ("approved", Some("nix")));
+    assert_eq!(result(&results, "screenshot"), ("denied", Some("nix")));
 }

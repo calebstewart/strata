@@ -13,6 +13,13 @@
 //! `name` is what the palette's Permissions mode calls the grant
 //! (shell/palette/permissions.js `names`, and "Palette commands").
 //!
+//! [`CAMERA`] and [`SCREENSHOT`] are the portals' own (#578): the answer is
+//! read by xdg-desktop-portal, so [`crate::permissions1`] asks for them only
+//! where the portal looks the app up under the id it claims. Background is
+//! not here: with nothing stored, the portal lets a Flatpak run in the
+//! background without asking, so a row would spare no card and unticking it
+//! would stop nothing.
+//!
 //! Only grants that are one per app are here. An overlay tile's is one per
 //! tile, and its card names the tile's label and kind, which are known only
 //! when it registers, so tiles are not (yet) asked for ahead.
@@ -51,6 +58,9 @@ pub struct Permission {
     pub lines: &'static [Line],
     /// A Flatpak may not have it at all.
     pub host_only: bool,
+    /// xdg-desktop-portal's: it reads the answer itself, under the id it
+    /// knows the app by.
+    pub portal: bool,
 }
 
 impl Permission {
@@ -148,6 +158,7 @@ pub const PROJECTS: Permission = Permission {
         },
     ],
     host_only: false,
+    portal: false,
 };
 
 /// A badge's urgent pulse (#561, [`crate::badges`]).
@@ -163,6 +174,7 @@ pub const ATTENTION: Permission = Permission {
         host_only: false,
     }],
     host_only: false,
+    portal: false,
 };
 
 /// Palette commands (#523, [`crate::commands`]).
@@ -178,6 +190,7 @@ pub const COMMANDS: Permission = Permission {
         host_only: false,
     }],
     host_only: false,
+    portal: false,
 };
 
 /// Share targets (#574, [`crate::sendto`]).
@@ -193,10 +206,53 @@ pub const SHARE: Permission = Permission {
         host_only: false,
     }],
     host_only: false,
+    portal: false,
+};
+
+fn camera_line(_: &str) -> String {
+    "Use your camera without asking each time. The status line shows while a camera is in use."
+        .to_owned()
+}
+
+fn screenshot_line(_: &str) -> String {
+    "Take a screenshot of anything on your screen, at any time, without asking".to_owned()
+}
+
+/// The Camera portal's answer (#578; xdg-desktop-portal's `src/camera.c`).
+pub const CAMERA: Permission = Permission {
+    id: "camera",
+    name: "Camera",
+    table: "devices",
+    store_id: StoreId::Fixed("camera"),
+    labelled: false,
+    lines: &[Line {
+        key: "camera",
+        text: camera_line,
+        host_only: false,
+    }],
+    host_only: false,
+    portal: true,
+};
+
+/// The Screenshot portal's answer (#578; `src/screenshot.c`), which it reads
+/// only for a screenshot taken without the user choosing it.
+pub const SCREENSHOT: Permission = Permission {
+    id: "screenshot",
+    name: "Screenshot",
+    table: "screenshot",
+    store_id: StoreId::Fixed("screenshot"),
+    labelled: false,
+    lines: &[Line {
+        key: "screenshot",
+        text: screenshot_line,
+        host_only: false,
+    }],
+    host_only: false,
+    portal: true,
 };
 
 /// Every grant an app can ask for ahead, in the order a card lists them.
-pub const ALL: &[Permission] = &[PROJECTS, ATTENTION, COMMANDS, SHARE];
+pub const ALL: &[Permission] = &[PROJECTS, ATTENTION, COMMANDS, SHARE, CAMERA, SCREENSHOT];
 
 pub fn get(id: &str) -> Option<&'static Permission> {
     ALL.iter().find(|p| p.id == id)
@@ -231,12 +287,35 @@ mod tests {
             assert_eq!(get(p.id).map(|q| q.table), Some(p.table));
         }
         assert!(get("tiles").is_none());
+        // The portal allows it unasked (see the module docs).
+        assert!(get("background").is_none());
+    }
+
+    #[test]
+    fn the_portals_are_kept_where_the_portal_reads_them() {
+        for p in ALL.iter().filter(|p| p.portal) {
+            let id = p.store_id("a.b");
+            assert!(crate::portal::permissions::NIX_TABLES.contains(&p.table));
+            assert!(crate::portal::permissions::known(p.table).is_some_and(|t| t.ask));
+            assert!(matches!(
+                (p.table, id.as_str()),
+                ("devices", "camera") | ("screenshot", "screenshot")
+            ));
+        }
+        assert_eq!(ALL.iter().filter(|p| p.portal).count(), 2);
     }
 
     #[test]
     fn the_nix_kinds_are_the_ids() {
         // programs.strata.permissions.<id>, and Config's nix_* readers.
-        let kinds = ["projects", "attention", "commands", "share"];
+        let kinds = [
+            "projects",
+            "attention",
+            "commands",
+            "share",
+            "camera",
+            "screenshot",
+        ];
         assert_eq!(ALL.iter().map(|p| p.id).collect::<Vec<_>>(), kinds);
     }
 

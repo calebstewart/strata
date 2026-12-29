@@ -755,10 +755,12 @@ async fn action_rig_with(desk: FakeDesk, ident: Ident) -> ActionRig {
         700 => crate::extapp::Caller {
             flatpak: Some(APP.into()),
             unit: Some(APP.into()),
+            ..Default::default()
         },
         800 => crate::extapp::Caller {
             flatpak: None,
             unit: Some(APP.into()),
+            ..Default::default()
         },
         _ => crate::extapp::Caller::default(),
     });
@@ -814,10 +816,12 @@ fn a_window_is_the_apps_by_its_pid_tree_flatpak_or_unit() {
         700 => crate::extapp::Caller {
             flatpak: Some("a.b".into()),
             unit: Some("a.b".into()),
+            ..Default::default()
         },
         800 => crate::extapp::Caller {
             flatpak: None,
             unit: Some("a.b".into()),
+            ..Default::default()
         },
         _ => crate::extapp::Caller::default(),
     });

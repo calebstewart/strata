@@ -11,7 +11,8 @@
 //! instances whose app is forbidden. It publishes the instances in the
 //! background, with the message each set with `SetStatus`, as
 //! `BackgroundApps` on `org.freedesktop.background.Monitor`. An app's own
-//! `RequestBackground` is asked with the Access card (#291), not here.
+//! `RequestBackground` is asked with the Access card (#291), not here, and
+//! only when the stored answer is `ask`: with none, it is allowed.
 //! `EnableAutostart` is deprecated and the frontend no longer calls it;
 //! strata doesn't serve it.
 //!
@@ -104,6 +105,11 @@ pub trait Windows: Send + Sync {
 pub trait Sandbox: Send + Sync {
     /// The Flatpak app `pid` runs in, if any.
     fn app_of(&self, pid: i64) -> Option<String>;
+    /// Whether the Flatpak `pid` runs in has every device
+    /// (`--device=all`), `/dev/video*` among them.
+    fn all_devices(&self, _pid: i64) -> bool {
+        false
+    }
     /// The Flatpak apps with a process whose pid in its own sandbox is
     /// `pid`.
     fn apps_with_inner_pid(&self, pid: i64) -> Vec<String>;
@@ -373,6 +379,22 @@ pub fn flatpak_info(text: &str) -> (Option<String>, Option<String>) {
     (name, instance)
 }
 
+/// Whether a `.flatpak-info` file's `[Context] devices` has `all`. It is
+/// the running instance's, so the user's overrides count.
+pub fn flatpak_all_devices(text: &str) -> bool {
+    let mut section = "";
+    for line in text.lines().map(str::trim) {
+        if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = s;
+        } else if let Some((k, v)) = line.split_once('=') {
+            if section == "Context" && k.trim() == "devices" {
+                return v.split(';').any(|d| d.trim() == "all");
+            }
+        }
+    }
+    false
+}
+
 /// A process's pid in its innermost pid namespace, from `/proc/<pid>/status`
 /// (`NSpid:`, outermost first), only when it is in a namespace of its own.
 pub fn inner_pid(status: &str) -> Option<i64> {
@@ -406,6 +428,10 @@ impl Sandbox for Proc {
             return None;
         }
         flatpak_info(&Self::info(pid)?).0
+    }
+
+    fn all_devices(&self, pid: i64) -> bool {
+        pid > 0 && Self::info(pid).is_some_and(|t| flatpak_all_devices(&t))
     }
 
     fn apps_with_inner_pid(&self, pid: i64) -> Vec<String> {

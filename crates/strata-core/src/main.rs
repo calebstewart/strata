@@ -546,6 +546,7 @@ async fn run(config: Config) -> Result<(), String> {
     let nix_attention = config.nix_attention();
     let nix_projects = config.nix_projects();
     let nix_share = config.nix_share();
+    let nix_grants = portal::permissions::nix_grants(&config.permissions, &nix_tiles);
     // Permissions1 (one card for several): the same Nix answers.
     let nix_batch: Vec<(String, String, bool)> = [
         (grants::PROJECTS.id, &nix_projects),
@@ -558,9 +559,9 @@ async fn run(config: Config) -> Result<(), String> {
         apps.iter()
             .map(move |(app, allow)| (id.to_owned(), app.clone(), *allow))
     })
+    .chain(permissions1::nix_portal(&nix_grants))
     .collect();
     let theme_path = config.theme.clone().map(PathBuf::from);
-    let nix_grants = portal::permissions::nix_grants(&config.permissions, &nix_tiles);
     let projects = project::ProjectService::new(
         config,
         store,

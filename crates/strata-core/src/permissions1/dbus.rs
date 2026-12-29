@@ -112,18 +112,25 @@ impl Service {
                     return Err(PermissionsError::UnknownApp(m));
                 }
             };
-        let name = {
+        let sandboxed = caller.flatpak.is_some();
+        let all_devices = caller.all_devices;
+        let (name, portal) = {
             let app_name = self.app_name.clone();
             let id = app_id.clone();
-            tokio::task::spawn_blocking(move || app_name(&id))
-                .await
-                .unwrap_or_else(|_| app_id.clone())
+            tokio::task::spawn_blocking(move || {
+                let entry = |id: &str| crate::desktop::find(id).is_some();
+                (app_name(&id), caller.portal_knows(&id, entry))
+            })
+            .await
+            .unwrap_or_else(|_| (app_id.clone(), false))
         };
         let asker = Asker {
             owner: sender.clone(),
             app: app_id.clone(),
             name,
-            sandboxed: caller.flatpak.is_some(),
+            sandboxed,
+            portal,
+            all_devices,
         };
         let (request, results) = self
             .batch
@@ -200,7 +207,11 @@ pub async fn start(
     let tables: HashMap<&'static str, Arc<dyn Grants>> = grants::ALL
         .iter()
         .map(|p| {
-            let g: Arc<dyn Grants> = Arc::new(extapp::Store::new(store.clone(), p.table));
+            let g: Arc<dyn Grants> = Arc::new(if p.portal {
+                extapp::Store::portal(store.clone(), p.table)
+            } else {
+                extapp::Store::new(store.clone(), p.table)
+            });
             (p.id, g)
         })
         .collect();

@@ -277,7 +277,7 @@ pub fn scope_app_id(cgroup: &str) -> Option<String> {
 }
 
 /// systemd's `\xNN` escapes undone.
-fn unescape(s: &str) -> Option<String> {
+pub(crate) fn unescape(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

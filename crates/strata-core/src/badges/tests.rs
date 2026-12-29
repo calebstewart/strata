@@ -632,6 +632,7 @@ mod web {
         Caller {
             flatpak: None,
             unit: Some(unit.into()),
+            ..Default::default()
         }
     }
 
@@ -802,6 +803,7 @@ mod web {
         let flatpak = |id: &str| Caller {
             flatpak: Some(id.into()),
             unit: None,
+            ..Default::default()
         };
         let some = Some(Path::new("/app/chromium/chromium"));
         assert_eq!(
@@ -1046,6 +1048,7 @@ mod bus {
             Arc::new(|_| Caller {
                 flatpak: None,
                 unit: Some("chromium-browser".into()),
+                ..Default::default()
             }),
             Arc::new(|id: &str| id.to_owned()),
             super::web_apps(

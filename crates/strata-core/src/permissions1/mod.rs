@@ -22,6 +22,14 @@
 //! use is left off its row and named in `omitted`. With nothing left to
 //! ask, no card goes up.
 //!
+//! **The portals' own** (#578, [`Permission::portal`]): the camera and
+//! screenshots. xdg-desktop-portal reads those answers itself, so an app it
+//! would not look up under the claimed id ([`Asker::portal`]) gets
+//! `unsupported`, and so does the camera for a Flatpak that has every device
+//! without the portal. That is settled before Nix and the store. An `ask` the
+//! user set stays: the item is left off the card, and the portal asks each
+//! time.
+//!
 //! **The answer.** Allow selected stores `yes` for the ticked rows and
 //! nothing for the others, which stay pending (the surface's own card asks
 //! when the app first uses it). Deny all stores `no` for every row. Not now
@@ -103,6 +111,13 @@ pub enum Reason {
     Sandboxed,
     /// The permission store did not answer.
     Store,
+    /// The portal does not know the app by the id it claims, so it would
+    /// not read an answer.
+    Unidentified,
+    /// The app's sandbox gives it the device without the portal.
+    Direct,
+    /// The user chose to be asked every time.
+    Ask,
 }
 
 impl Reason {
@@ -117,6 +132,9 @@ impl Reason {
             Self::Unknown => "unknown",
             Self::Sandboxed => "sandboxed",
             Self::Store => "store",
+            Self::Unidentified => "unidentified",
+            Self::Direct => "direct",
+            Self::Ask => "ask",
         }
     }
 }
@@ -159,6 +177,70 @@ pub struct Asker {
     /// From its desktop entry, else its id.
     pub name: String,
     pub sandboxed: bool,
+    /// xdg-desktop-portal looks it up as `app`
+    /// ([`crate::extapp::Caller::portal_knows`]).
+    pub portal: bool,
+    /// A Flatpak with `--device=all`.
+    pub all_devices: bool,
+}
+
+impl Asker {
+    /// Why the app cannot be given `p` at all, if it cannot.
+    fn unsupported(&self, p: &Permission) -> Option<Reason> {
+        if p.host_only && self.sandboxed {
+            Some(Reason::Sandboxed)
+        } else if p.portal && !self.portal {
+            Some(Reason::Unidentified)
+        } else if p.id == grants::CAMERA.id && self.all_devices {
+            Some(Reason::Direct)
+        } else {
+            None
+        }
+    }
+}
+
+/// An item's answer in the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Approved,
+    Denied,
+    /// The portals' `ask`: ask each time, and keep no answer.
+    Ask,
+    None,
+}
+
+impl Held {
+    /// A portal's values as the portal reads them: exactly one of `yes`,
+    /// `no` and `ask`, and anything else is no answer.
+    fn of(p: &Permission, values: Option<&[String]>) -> Self {
+        if p.portal {
+            return match values {
+                Some([v]) if v == "yes" => Self::Approved,
+                Some([v]) if v == "no" => Self::Denied,
+                Some([v]) if v == "ask" => Self::Ask,
+                _ => Self::None,
+            };
+        }
+        match Approval::from_values(values) {
+            Approval::Approved => Self::Approved,
+            Approval::Denied => Self::Denied,
+            Approval::Pending => Self::None,
+        }
+    }
+}
+
+/// The portals' permissions Nix answers, for [`Batch::new`]: (permission id,
+/// app id, allowed), from the checked entries
+/// ([`crate::portal::permissions::nix_grants`]).
+pub fn nix_portal(
+    nix: &[crate::portal::permissions::NixGrant],
+) -> impl Iterator<Item = (String, String, bool)> + '_ {
+    nix.iter().filter_map(|n| {
+        let p = grants::ALL
+            .iter()
+            .find(|p| p.portal && p.table == n.table && p.store_id(&n.app) == n.id)?;
+        Some((p.id.to_owned(), n.app.clone(), n.values == ["yes"]))
+    })
 }
 
 /// The signal, to one connection.
@@ -275,10 +357,10 @@ impl Batch {
     }
 
     /// The store's answer for `app`: `None` when it did not answer.
-    async fn lookup(&self, p: &Permission, app: &str) -> Option<Approval> {
+    async fn lookup(&self, p: &Permission, app: &str) -> Option<Held> {
         let grants = self.grants_for(p)?;
         match grants.lookup(&p.store_id(app), app).await {
-            Ok(values) => Some(Approval::from_values(values.as_deref())),
+            Ok(values) => Some(Held::of(p, values.as_deref())),
             Err(err) => {
                 tracing::warn!(
                     "permissions1: the permission store did not answer for {app}'s {} ({err})",
@@ -315,11 +397,8 @@ impl Batch {
                 results.insert(id.clone(), Item::new(Outcome::Unsupported, Reason::Unknown));
                 continue;
             };
-            if p.host_only && asker.sandboxed {
-                results.insert(
-                    id.clone(),
-                    Item::new(Outcome::Unsupported, Reason::Sandboxed),
-                );
+            if let Some(why) = asker.unsupported(p) {
+                results.insert(id.clone(), Item::new(Outcome::Unsupported, why));
                 continue;
             }
             let (_, omitted) = p.lines(&name, asker.sandboxed);
@@ -330,12 +409,13 @@ impl Batch {
                 }
                 Some(false) => Item::new(Outcome::Denied, Reason::Nix),
                 None => match self.lookup(p, app).await {
-                    Some(Approval::Approved) => {
+                    Some(Held::Approved) => {
                         granted.push((p, Reason::Stored));
                         Item::new(Outcome::Approved, Reason::Stored)
                     }
-                    Some(Approval::Denied) => Item::new(Outcome::Denied, Reason::Stored),
-                    Some(Approval::Pending) => {
+                    Some(Held::Denied) => Item::new(Outcome::Denied, Reason::Stored),
+                    Some(Held::Ask) => Item::new(Outcome::Pending, Reason::Ask),
+                    Some(Held::None) => {
                         ask.push(p);
                         Item::new(Outcome::Pending, Reason::Asking)
                     }
@@ -504,17 +584,21 @@ impl Batch {
             // Answered elsewhere meanwhile (its own card, Permissions
             // mode): that answer stands.
             match self.lookup(p, app).await {
-                Some(Approval::Approved) => {
+                Some(Held::Approved) => {
                     item.outcome = Outcome::Approved;
                     item.reason = Some(Reason::Stored);
                     continue;
                 }
-                Some(Approval::Denied) => {
+                Some(Held::Denied) => {
                     item.outcome = Outcome::Denied;
                     item.reason = Some(Reason::Stored);
                     continue;
                 }
-                Some(Approval::Pending) => {}
+                Some(Held::Ask) => {
+                    item.reason = Some(Reason::Ask);
+                    continue;
+                }
+                Some(Held::None) => {}
                 None => {
                     item.reason = Some(Reason::Store);
                     continue;
