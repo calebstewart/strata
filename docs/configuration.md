@@ -916,16 +916,20 @@ Enabling `programs.claude-code` gives `~/.claude/settings.json` to home-manager.
 
 ## macOS
 
-strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds`, `terminal.package`, `sidecarPackage`, `agents.host.enable` and `agents.host.claude`. The rest do nothing there. It also has its own:
+strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds`, `terminal.package`, `sidecarPackage`, `appPackage`, `colors`, `agents.host.enable` and `agents.host.claude`. The rest do nothing there. It also has its own:
 
 | Option | Default | |
 |---|---|---|
 | `aerospace.enable` | AeroSpace's `enable` | Write strata's callback and binds into `programs.aerospace.settings`. Your own settings and keys win |
 | `aerospace.package` | `programs.aerospace.package` | The `aerospace` command the daemon runs |
 | `binds.<name>.aerospace` | | The AeroSpace command, for a bind of your own. `key` is spelled as AeroSpace does (`tab`, `leftSquareBracket`) |
+| `binds.<name>.app` | | What the key shows or hides in Strata.app (`"palette"`), instead of an AeroSpace command |
+| `macos.app.enable` | `true` | Run Strata.app, which draws the palette |
 | `macos.terminalCommand` | from `terminal.package` | Opens a project's first terminal; `{dir}` is its directory. `null`, the default for Ghostty, asks the running Ghostty for a window, and macOS asks once whether strata may control it |
 
-The only bind so far is `previous-project`, on `Mod+Tab`.
+The binds so far are `previous-project`, on `Mod+Tab`, and `palette`, on `Mod+Space`.
+
+Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it. So far its palette lists projects: type to filter, `Enter` switches, `Esc` closes.
 
 `agents.host.enable` runs the agent host as the launchd agent `strata-sidecar`, which logs to `~/Library/Logs/strata-sidecar.log`. See [Agents](agents.md#on-macos) for what hosted agents lack there. The daemon and the agent host start through a login `zsh`, so agents have the `PATH` your terminal has. If Claude Code is not installed by `programs.claude-code`, only `agents.host.enable = true` is needed as long as `claude` is on that `PATH`.
 

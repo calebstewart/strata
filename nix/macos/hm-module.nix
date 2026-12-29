@@ -10,6 +10,8 @@ let
   cfg = config.programs.strata;
   terminal = lib.getName cfg.terminal.package;
   host = cfg.agents.host;
+  app = cfg.macos.app;
+  theme = import ../theme.nix { inherit lib; };
   logs = "${config.home.homeDirectory}/Library/Logs";
 
   # launchd gives its agents a PATH of the system's directories only. git's
@@ -86,6 +88,15 @@ in
     '';
   };
 
+  options.programs.strata.macos.app.enable = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      Run Strata.app, which draws strata's surfaces on macOS: so far the
+      palette, on {option}`binds.palette`.
+    '';
+  };
+
   config = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
     lib.mkMerge [
       (lib.mkIf cfg.enable {
@@ -115,6 +126,47 @@ in
             KeepAlive = true;
             RunAtLoad = true;
             StandardErrorPath = "${logs}/strata-core.log";
+          };
+        };
+      })
+
+      (lib.mkIf (cfg.enable && app.enable) {
+        programs.strata.binds = lib.mkIf cfg.keymap.enable {
+          palette = lib.mapAttrs (_: lib.mkDefault) {
+            key = "space";
+            app = "palette";
+          };
+        };
+
+        launchd.agents.strata-app = {
+          enable = true;
+          config = {
+            ProgramArguments = [
+              "${cfg.appPackage}/Applications/Strata.app/Contents/MacOS/Strata"
+              "--config"
+              "${(pkgs.formats.json { }).generate "strata-app.json" {
+                binds = map (bind: { inherit (bind) app key mods; }) (
+                  lib.filter (bind: bind.enable && bind.app != null) (lib.attrValues cfg.binds)
+                );
+                theme = {
+                  dark = theme.scheme cfg.colors == "dark";
+                  projects = theme.projectColours cfg.colors;
+                  inherit (theme.roles cfg.colors)
+                    surface
+                    surfaceHigh
+                    foreground
+                    text2
+                    text3
+                    accent
+                    ;
+                };
+              }}"
+            ];
+            KeepAlive = true;
+            RunAtLoad = true;
+            # Not slowed down like background work: it answers keys.
+            ProcessType = "Interactive";
+            StandardErrorPath = "${logs}/strata-app.log";
           };
         };
       })

@@ -47,8 +47,13 @@ let
   binds = lib.filter (bind: bind.enable) (
     lib.mapAttrsToList (name: bind: bind // { inherit name; }) cfg.binds
   );
-  missing = lib.filter (bind: bind.aerospace == null) binds;
+  # Strata.app holds the others itself (./hm-module.nix).
+  written = lib.filter (bind: bind.app == null) binds;
+  missing = lib.filter (bind: bind.aerospace == null) written;
   combos = map combo binds;
+  taken = lib.filter (c: (aerospace.settings.mode.main.binding or { }) ? ${c}) (
+    map combo (lib.filter (bind: bind.app != null) binds)
+  );
   duplicates = lib.unique (lib.filter (c: lib.count (other: other == c) combos > 1) combos);
 in
 {
@@ -95,6 +100,10 @@ in
         assertion = cfg.aerospace.enable -> duplicates == [ ];
         message = "programs.strata.binds has more than one binding on: ${lib.concatStringsSep ", " duplicates}.";
       }
+      {
+        assertion = taken == [ ];
+        message = "Strata.app and programs.aerospace.settings both bind ${lib.concatStringsSep ", " taken}: rebind or drop one (programs.strata.binds).";
+      }
     ];
 
     programs.strata.binds = lib.mkIf cfg.keymap.enable {
@@ -111,7 +120,7 @@ in
         "wm.changed"
       ];
       mode.main.binding = lib.listToAttrs (
-        map (bind: lib.nameValuePair (combo bind) (lib.mkDefault bind.aerospace)) binds
+        map (bind: lib.nameValuePair (combo bind) (lib.mkDefault bind.aerospace)) written
       );
     };
   };

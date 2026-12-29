@@ -239,6 +239,12 @@ let
         example = "exec-and-forget strata project open ~/notes";
         description = "On macOS, the AeroSpace command to run, or several in order.";
       };
+
+      app = lib.mkOption {
+        type = lib.types.nullOr (lib.types.enum [ "palette" ]);
+        default = null;
+        description = "On macOS, what the key shows or hides in Strata.app, which then holds the key instead of AeroSpace.";
+      };
     };
   };
 in
@@ -279,6 +285,16 @@ in
       description = ''
         The agent host (`strata-sidecar`), which runs the agents strata starts
         itself through the Agent SDK. See {option}`agents.host.enable`.
+      '';
+    };
+
+    appPackage = lib.mkOption {
+      type = lib.types.package;
+      default = ownPackages.strata-app;
+      defaultText = lib.literalExpression "strata.packages.\${system}.strata-app";
+      description = ''
+        Strata.app, which draws strata's surfaces on macOS. See
+        {option}`macos.app.enable`.
       '';
     };
 

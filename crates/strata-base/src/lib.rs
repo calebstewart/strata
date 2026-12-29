@@ -5,6 +5,7 @@
 pub mod config;
 pub mod launch;
 pub mod markup;
+pub mod palette;
 pub mod rpc;
 pub mod spawn;
 pub mod state;

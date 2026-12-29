@@ -1,0 +1,34 @@
+import SwiftUI
+
+/// strata's colours, as nix/theme.nix derives them from the palette: six hex
+/// digits each. The defaults are its default palette's.
+public nonisolated struct Theme: Decodable, Equatable, Sendable {
+    public var dark = true
+    public var surface = "181825"
+    public var surfaceHigh = "313244"
+    public var foreground = "cdd6f4"
+    public var text2 = "a6adc8"
+    public var text3 = "7f849c"
+    public var accent = "89b4fa"
+    /// In the order the daemon hands out projects' `color`.
+    public var projects = ["89b4fa", "fab387", "a6e3a1", "f2cdcd", "b4befe"]
+
+    public init() {}
+
+    func project(_ index: Int?) -> Color {
+        guard let index, index >= 0, !projects.isEmpty else { return Color(hex: text3) }
+        return Color(hex: projects[index % projects.count])
+    }
+}
+
+extension Color {
+    nonisolated init(hex: String) {
+        let value = UInt32(hex, radix: 16) ?? 0
+        self.init(
+            .sRGB,
+            red: Double(value >> 16 & 0xFF) / 255,
+            green: Double(value >> 8 & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255
+        )
+    }
+}
