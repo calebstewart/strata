@@ -12,6 +12,8 @@ let
   cfg = config.programs.strata;
 in
 {
+  imports = [ ./aerospace.nix ];
+
   options.programs.strata = {
     enable = lib.mkEnableOption "strata, a desktop for projects and coding agents";
 
@@ -21,8 +23,6 @@ in
       defaultText = lib.literalExpression "strata.packages.\${system}.strata";
       description = "The package with strata-core-macos and the strata command.";
     };
-
-    aerospacePackage = lib.mkPackageOption pkgs "aerospace" { };
 
     terminal = lib.mkOption {
       type = lib.types.nonEmptyListOf lib.types.str;
@@ -57,7 +57,7 @@ in
           (lib.getExe' cfg.package "strata-core-macos")
           "--config"
           "${(pkgs.formats.json { }).generate "strata-core-macos.json" {
-            aerospace = lib.getExe' cfg.aerospacePackage "aerospace";
+            aerospace = lib.getExe' cfg.aerospace.package "aerospace";
             inherit (cfg) terminal;
           }}"
         ];
