@@ -75,13 +75,13 @@ pub struct ScreenSaver {
     pub activity: mpsc::UnboundedSender<()>,
 }
 
-/// The app id of the caller's systemd scope, if it has one.
-async fn scope_app(connection: &zbus::Connection, sender: &str) -> Option<String> {
+/// The app id of the caller's systemd unit, if it has one.
+async fn unit_app(connection: &zbus::Connection, sender: &str) -> Option<String> {
     let dbus = zbus::fdo::DBusProxy::new(connection).await.ok()?;
     let name = zbus::names::BusName::try_from(sender).ok()?;
     let pid = dbus.get_connection_unix_process_id(name).await.ok()?;
     let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
-    screensaver::scope_app_id(&cgroup)
+    screensaver::unit_app_id(&cgroup)
 }
 
 /// Whether `owner` (a unique name, which the bus never reuses) is still
@@ -116,7 +116,7 @@ impl ScreenSaver {
         reason_for_inhibit: String,
     ) -> zbus::fdo::Result<u32> {
         let owner = sender(&header)?;
-        let who = screensaver::who(scope_app(connection, &owner).await, &application_name);
+        let who = screensaver::who(unit_app(connection, &owner).await, &application_name);
         let why = screensaver::why(&reason_for_inhibit);
         match self.holders.inhibit(&owner, &who, &why).await {
             Ok(cookie) => {
