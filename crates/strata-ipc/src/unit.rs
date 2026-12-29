@@ -109,6 +109,11 @@ mod tests {
             ("app-org.example.Agents-17.scope", "org.example.Agents"),
             ("app-firefox-17.scope", "firefox"),
             ("app-strata-firefox-.scope", "firefox"),
+            // As strata names its units: no launcher part.
+            ("app-firefox.service", "firefox"),
+            ("app-strata\\x2dresearch.service", "strata-research"),
+            ("app-strata\\x2ddesign-ab12.scope", "strata-design"),
+            ("app-app-ab12.scope", "app"),
             ("app-nm\\x2dapplet-17.scope", "nm-applet"),
             (
                 "app-strata-org.gnome.Nautilus\\x2dPreview-3.scope",

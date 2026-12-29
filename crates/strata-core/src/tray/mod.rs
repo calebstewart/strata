@@ -30,7 +30,7 @@
 //! app comes from the owner's pid instead: the Flatpak it runs in (as the
 //! portal frontend names apps, so it matches the `background` part's
 //! `appId`), else the systemd scope strata launched it in
-//! (`app-strata-<id>-<n>.scope`), read as the portal frontend reads it
+//! (`app-<id>-<n>.scope`), read as the portal frontend reads it
 //! ([`crate::extapp::portal_unit_id`]). Else `appId` is ""
 //! and the shell guesses from the item's `Id` and title.
 //!

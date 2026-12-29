@@ -343,7 +343,7 @@ mod tests {
                 "systemd-run",
                 "--user",
                 "--scope",
-                "--unit=app-strata-strata\\x2dscratch-abc",
+                "--unit=app-strata\\x2dscratch-abc",
                 "--",
                 "/bin/tmux",
                 "-L",

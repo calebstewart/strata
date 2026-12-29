@@ -5,7 +5,7 @@
 //! id, and the claim is checked. A Flatpak must name its own id
 //! (`.flatpak-info`, as the Background portal reads it); a host process must
 //! own the claimed well-known name, or run in a systemd unit named for the
-//! app (`app-<id>.service`, `app-…-<id>-….scope`), read as
+//! app (`app-<id>.service`, `app-<id>-….scope`), read as
 //! xdg-desktop-portal reads it ([`portal_unit_id`]). A Snap is refused: it is
 //! sandboxed, and nothing here checks which Snap it is, so it must not pass
 //! as a host app. So is a caller strata cannot tell ([`Caller::unknown`]): one

@@ -382,7 +382,7 @@ in
         description = ''
           The terminal's desktop file id, without `.desktop`. Every terminal
           strata starts runs in a scope named after it
-          (`app-strata-<id>-<random>.scope`, systemd's convention for
+          (`app-<id>-<random>.scope`, systemd's convention for
           desktop apps), so portals and anything else that reads the app id
           off the cgroup see the terminal's own.
         '';

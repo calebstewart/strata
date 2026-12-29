@@ -1806,17 +1806,17 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # With the lock on, the apps wait for the first unlock (strata-lockd starts
   # strata-unlocked.target), so the login keyring is open when they start.
   # The units are named after systemd's convention for apps
-  # (`app-strata-<desktop id>.service`, `-` in the id as `\x2d`; app-unit.nix),
+  # (`app-<desktop id>.service`, `-` in the id as `\x2d`; app-unit.nix),
   # so the app id can be read off their cgroups.
-  research='app-strata-strata\x2dresearch'
-  for unit in "$research" app-strata-signal 'app-strata-org.example.Chat\x2dApp'; do
+  research='app-strata\x2dresearch'
+  for unit in "$research" app-signal 'app-org.example.Chat\x2dApp'; do
     test -e "$units/$unit.service" || { echo "missing $unit.service"; ls "$units"; exit 1; }
     test -e "$units/strata-unlocked.target.wants/$unit.service" \
       || { echo "$unit is not wanted by strata-unlocked.target"; exit 1; }
     test ! -e "$units/graphical-session.target.wants/$unit.service" \
       || { echo "$unit starts at login, before the keyring is unlocked"; exit 1; }
   done
-  ! ls "$units" | grep -E '^strata-(comms-|research)' \
+  ! ls "$units" | grep -E '^(strata-(comms-|research)|app-strata-)' \
     || { echo "units under their old names remain"; exit 1; }
   test -e "$units/strata-unlocked.target" || { echo "missing strata-unlocked.target"; exit 1; }
   grep -qF -- "--unlocked-unit strata-unlocked.target" "$units/strata-lockd.service" \
@@ -1837,7 +1837,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   # The media space is off by default: no rule, bind or unit.
   ! grep -qE 'special:media|media"\)' "$hypr" \
     || { echo "media is rendered while off"; exit 1; }
-  test ! -e "$units/app-strata-spotify.service" || { echo "Spotify has a unit while media is off"; exit 1; }
+  test ! -e "$units/app-spotify.service" || { echo "Spotify has a unit while media is off"; exit 1; }
   # On, media and the custom spaces each get theirs, in both formats.
   shypr=${spacesFiles}/.config/hypr/${hyprFile}
   sunits=${spacesFiles}/.config/systemd/user
@@ -1875,21 +1875,21 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   ! grep -qF '["special:quiet"]' "$shypr" || { echo "a space with escape = false is in Esc's table"; exit 1; }
   # Spotify starts on the first key press, not at login, natively on Wayland;
   # notes' app at login (the first unlock); quiet's only on its key.
-  for unit in app-strata-spotify app-strata-obsidian app-strata-quiet; do
+  for unit in app-spotify app-obsidian app-quiet; do
     test -e "$sunits/$unit.service" || { echo "missing $unit.service"; ls "$sunits"; exit 1; }
   done
-  test -e "$sunits/strata-unlocked.target.wants/app-strata-obsidian.service" \
+  test -e "$sunits/strata-unlocked.target.wants/app-obsidian.service" \
     || { echo "a custom space's app does not start at the first unlock"; exit 1; }
-  for unit in app-strata-spotify app-strata-quiet; do
+  for unit in app-spotify app-quiet; do
     test ! -e "$sunits/strata-unlocked.target.wants/$unit.service" \
       || { echo "$unit starts at login with autostart off"; exit 1; }
   done
-  grep -qxF 'Environment="NIXOS_OZONE_WL=1"' "$sunits/app-strata-spotify.service" \
-    || { echo "Spotify's unit does not ask for Wayland:"; cat "$sunits/app-strata-spotify.service"; exit 1; }
-  grep -qxF 'Description=strata media: spotify' "$sunits/app-strata-spotify.service" \
+  grep -qxF 'Environment="NIXOS_OZONE_WL=1"' "$sunits/app-spotify.service" \
+    || { echo "Spotify's unit does not ask for Wayland:"; cat "$sunits/app-spotify.service"; exit 1; }
+  grep -qxF 'Description=strata media: spotify' "$sunits/app-spotify.service" \
     || { echo "Spotify's unit is misnamed"; exit 1; }
   mstart=$(grep -o '/nix/store/[^" ]*-strata-media-start' "$shypr" | head -1)
-  grep -qxF "exec ${pkgs.systemd}/bin/systemctl --user start app-strata-spotify.service" "$mstart" \
+  grep -qxF "exec ${pkgs.systemd}/bin/systemctl --user start app-spotify.service" "$mstart" \
     || { echo "the media key does not start Spotify's unit:"; cat "$mstart"; exit 1; }
   ${
     if spotifyDefaults then
@@ -1912,7 +1912,7 @@ pkgs.runCommand "strata-hm-${configType}" { } ''
   ${if disabledSpaceShares then "" else ''echo "a disabled space may not share a class"; exit 1''}
   # Mod+Return's terminal gets a scope named for the terminal, as strata-core's do.
   terminal=$(grep -o '/nix/store/[^" ]*-strata-terminal' "$hypr" | head -1)
-  grep -qF -- "--unit=app-strata-Alacritty-\"\$suffix\" --" "$terminal" \
+  grep -qF -- "--unit=app-Alacritty-\"\$suffix\" --" "$terminal" \
     || { echo "Mod+Return's terminal scope is not named for the terminal:"; cat "$terminal"; exit 1; }
 
   # The screen-share picker (#289): xdph runs a wrapper that runs `strata

@@ -271,7 +271,7 @@ let
             example = "legcord";
             description = ''
               The app's desktop file id, without `.desktop`. Its unit is
-              named after it (`app-strata-<id>.service`, a `-` in the id
+              named after it (`app-<id>.service`, a `-` in the id
               written `\x2d`), so portals and notifications see the app's own
               id.
             '';
@@ -342,7 +342,7 @@ let
         example = appsExample;
         description = ''
           Apps of the space, each in its own user unit
-          (`app-strata-<appId>.service`), started at login unless its
+          (`app-<appId>.service`), started at login unless its
           `autostart` is off, so the space is restored after a reboot. A
           plain string is the command, with the attribute name as the app's
           desktop id. Windows land in the space through {option}`classes`,
@@ -425,7 +425,7 @@ in
           default = true;
           description = ''
             Start the research browser's unit
-            (`app-strata-strata\x2dresearch.service`), and those of
+            (`app-strata\x2dresearch.service`), and those of
             {option}`apps`, when the key is pressed, so closing the browser
             and pressing the key again does not land in an empty space.
             Starting a running unit does nothing. The unit exists even with

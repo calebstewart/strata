@@ -377,7 +377,7 @@ mod tests {
         let ran = spawner.0.lock().unwrap();
         assert_eq!(ran.len(), 1);
         assert_eq!(&ran[0][..3], ["systemd-run", "--user", "--scope"]);
-        assert!(ran[0][3].starts_with("--unit=app-strata-firefox-"));
+        assert!(ran[0][3].starts_with("--unit=app-firefox-"));
         assert_eq!(&ran[0][4..], ["--", "firefox"]);
     }
 
@@ -395,7 +395,7 @@ mod tests {
         .unwrap();
         let ran = spawner.0.lock().unwrap();
         assert!(
-            ran[0][3].starts_with(r"--unit=app-strata-my\x2dtool-"),
+            ran[0][3].starts_with(r"--unit=app-my\x2dtool-"),
             "{:?}",
             ran[0]
         );
