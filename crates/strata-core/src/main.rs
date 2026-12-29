@@ -470,6 +470,7 @@ async fn run(config: Config) -> Result<(), String> {
         _ => None,
     };
     let share_hypr = hypr.clone();
+    let whoami_hypr = hypr.clone();
     let dialog_hypr = hypr.clone();
     // Capture in use (#288): read once the project service exists, below.
     let capture_program = config.capture.pw_dump.clone();
@@ -951,6 +952,16 @@ async fn run(config: Config) -> Result<(), String> {
     let permissions = portal::permissions::Permissions::new(portal::permissions::sandbox::system());
     permissions.set_nix(nix_grants, nix_ledger_path());
     portal::permissions::rpc::register(&mut registry, permissions.clone());
+    // Whom the portal takes a running app for (#589).
+    portal::permissions::whoami::register(
+        &mut registry,
+        portal::permissions::whoami::Whoami {
+            hypr: whoami_hypr,
+            sandbox: Arc::new(portal::background::Proc),
+            proc: "/proc".into(),
+            has_entry: desktop::glib_finds,
+        },
+    );
     portal::background::rpc::register(&mut registry, background.clone());
     // The system tray (#343).
     let tray = tray::Tray::new(hub.clone(), Arc::new(tray::icon::Disk));

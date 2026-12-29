@@ -74,6 +74,7 @@ pub mod rpc;
 pub mod sandbox;
 #[cfg(test)]
 mod tests;
+pub mod whoami;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;

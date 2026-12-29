@@ -15,17 +15,7 @@ pub fn portal_unit_id(cgroup: &str) -> Option<String> {
     if in_snap(cgroup) {
         return None;
     }
-    let path = cgroup.lines().rev().find_map(|l| l.strip_prefix("0::"))?;
-    let mut parts = path
-        .trim()
-        .split('/')
-        .filter(|p| !p.is_empty())
-        .skip_while(|p| p.ends_with(".slice"));
-    let manager = parts.next()?;
-    if !(manager.starts_with("user@") && manager.ends_with(".service")) {
-        return None;
-    }
-    let unit = parts.find(|p| !p.ends_with(".slice"))?;
+    let unit = user_unit(cgroup)?;
     let alnum = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric());
     let name = unit.strip_prefix("app-")?;
     let name = if let Some(base) = name.strip_suffix(".scope") {
@@ -55,6 +45,23 @@ pub fn portal_unit_id(cgroup: &str) -> Option<String> {
         id
     };
     unescape(id).filter(|id| !id.is_empty())
+}
+
+/// The outermost unit under the user's manager in a `/proc/<pid>/cgroup`
+/// (systemd's `sd_pid_get_user_unit`), whatever its name: the one
+/// [`portal_unit_id`] reads.
+pub fn user_unit(cgroup: &str) -> Option<&str> {
+    let path = cgroup.lines().rev().find_map(|l| l.strip_prefix("0::"))?;
+    let mut parts = path
+        .trim()
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .skip_while(|p| p.ends_with(".slice"));
+    let manager = parts.next()?;
+    if !(manager.starts_with("user@") && manager.ends_with(".service")) {
+        return None;
+    }
+    parts.find(|p| !p.ends_with(".slice"))
 }
 
 /// Whether a `/proc/<pid>/cgroup` is a Snap's, told as xdg-desktop-portal
@@ -159,6 +166,26 @@ mod tests {
         ] {
             assert_eq!(portal_unit_id(none), None, "{none}");
         }
+    }
+
+    #[test]
+    fn the_users_unit_is_told_whatever_its_name() {
+        let at = "0::/user.slice/user-1000.slice/user@1000.service";
+        for (path, want) in [
+            ("/app.slice/dbus.service", Some("dbus.service")),
+            (
+                "/app.slice/app-a.b-1.scope/x.scope",
+                Some("app-a.b-1.scope"),
+            ),
+            ("/app.slice/snap.a.b-1.scope", Some("snap.a.b-1.scope")),
+            ("/app.slice", None),
+        ] {
+            assert_eq!(user_unit(&format!("{at}{path}\n")), want, "{path}");
+        }
+        assert_eq!(
+            user_unit("0::/user.slice/user-1000.slice/session-2.scope"),
+            None
+        );
     }
 
     #[test]

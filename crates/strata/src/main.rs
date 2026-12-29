@@ -113,6 +113,9 @@ enum Command {
     /// nm-applet…).
     #[command(subcommand)]
     Tray(TrayCommand),
+    /// App permissions: how the desktop portals tell a running app apart.
+    #[command(subcommand)]
+    Permissions(PermissionsCommand),
     /// Location (#431): whether apps may have it through GeoClue, and
     /// whether one is reading it. Without a subcommand, shows it.
     Location {
@@ -873,6 +876,30 @@ enum MuteTo {
     On,
     Off,
     Toggle,
+}
+
+#[derive(Subcommand)]
+enum PermissionsCommand {
+    /// Show the app id the portals find for a running app: its systemd
+    /// unit, the id read from it, whether that has a desktop entry, and the
+    /// key for programs.strata.permissions.
+    Whoami {
+        /// A pid, or a window's address (`0x…`, from `strata window list`).
+        #[arg(value_parser = whoami_target)]
+        target: Value,
+    },
+}
+
+/// `permissions.whoami`'s params for a pid or a window's address.
+fn whoami_target(text: &str) -> Result<Value, String> {
+    let hex = |h: &str| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit());
+    if text.strip_prefix("0x").is_some_and(hex) {
+        return Ok(json!({ "window": text }));
+    }
+    match text.parse::<u32>() {
+        Ok(pid) if pid > 0 => Ok(json!({ "pid": pid })),
+        _ => Err("not a pid or a window's address (0x…, from `strata window list`)".into()),
+    }
 }
 
 #[derive(Subcommand)]
@@ -2036,6 +2063,10 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             print_or(json_out, &reply, || describe_sound(&reply));
         }
+        Command::Permissions(PermissionsCommand::Whoami { target }) => {
+            let reply = call(&mut client, "permissions.whoami", target)?;
+            print_or(json_out, &reply, || whoami_text(&reply));
+        }
         Command::Location { command } => {
             let reply = match command {
                 None => call(&mut client, "location.get", Value::Null)?,
@@ -2964,6 +2995,79 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
+/// `strata permissions whoami`: what the portal goes by, and what comes of
+/// it.
+fn whoami_text(reply: &Value) -> String {
+    let text = |k: &str| reply[k].as_str().map(clean);
+    let mut lines = Vec::new();
+    let mut row = |label: &str, value: String| lines.push(format!("{label:<14} {value}"));
+    row("pid", reply["pid"].to_string());
+    let window = &reply["window"];
+    if let Some(address) = window["address"].as_str() {
+        let class = clean(window["class"].as_str().unwrap_or(""));
+        let x11 = if window["x11"] == true {
+            " (X11: the app gave the pid itself)"
+        } else {
+            ""
+        };
+        row("window", format!("{} {class}{x11}", clean(address)));
+    }
+    let kind = reply["kind"].as_str().unwrap_or("?");
+    row(
+        "runs as",
+        match kind {
+            "flatpak" => "a Flatpak".into(),
+            "snap" => "a Snap".into(),
+            "host" => "a host app (outside a sandbox)".into(),
+            other => clean(other),
+        },
+    );
+    row(
+        "unit",
+        text("unit").unwrap_or_else(|| "none under your user manager".into()),
+    );
+    if kind == "host" {
+        row(
+            "unit's id",
+            text("unitId").unwrap_or_else(|| "none: not named for an app".into()),
+        );
+    }
+    if let (Some(id), Some(found)) = (text("unitId"), reply["desktopEntry"].as_bool()) {
+        let found = if found {
+            "found"
+        } else {
+            "none the portal can use (missing, hidden, or its program is not there)"
+        };
+        row("desktop entry", format!("{id}.desktop: {found}"));
+    }
+    let app = text("app");
+    row(
+        "portal's id",
+        match app.as_deref() {
+            Some("") => "none: it shares the answers of \"Unidentified apps\"".into(),
+            Some(id) => id.to_owned(),
+            None => "snap.<name>, as `snap routine portal-info <pid>` names it".into(),
+        },
+    );
+    row(
+        "Nix key",
+        match (text("nixKey"), app.as_deref()) {
+            (Some(key), _) => format!("programs.strata.permissions.<kind>.\"{key}\""),
+            (None, Some("")) => "none for the portals' permissions".into(),
+            (None, Some(_)) => "none: Nix does not take this id".into(),
+            (None, None) => "the portal's id, for the portals' permissions".into(),
+        },
+    );
+    if kind == "host" {
+        lines.push(String::new());
+        lines.push(
+            "An app can register another id with the portal itself, which strata cannot see."
+                .to_owned(),
+        );
+    }
+    lines.join("\n")
+}
+
 /// `strata badges`: one line per badge shown (with `all`, every badge and
 /// its sender), then with `refused` the claims refused lately.
 fn badges_text(reply: &Value, all: bool, refused: bool) -> String {
@@ -3058,6 +3162,57 @@ fn print_or(json_out: bool, reply: &Value, human: impl FnOnce() -> String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whoami_takes_a_pid_or_a_windows_address() {
+        assert_eq!(whoami_target("71"), Ok(json!({"pid": 71})));
+        assert_eq!(whoami_target("0x5c2e"), Ok(json!({"window": "0x5c2e"})));
+        for bad in ["0", "-1", "0x", "0xzz", "5c2e", "discord", "4294967296", ""] {
+            assert!(whoami_target(bad).is_err(), "{bad}");
+        }
+        assert!(Cli::try_parse_from(["strata", "permissions", "whoami", "71"]).is_ok());
+        assert!(Cli::try_parse_from(["strata", "permissions", "whoami"]).is_err());
+    }
+
+    #[test]
+    fn whoami_says_how_the_id_was_found() {
+        let host = json!({
+            "pid": 71, "kind": "host", "unit": "app-discord-71.scope", "unitId": "discord",
+            "desktopEntry": true, "app": "discord", "nixKey": "discord",
+            "window": {"address": "0xa1", "class": "dis\u{1b}cord", "x11": false},
+        });
+        let text = whoami_text(&host);
+        assert!(text.contains("app-discord-71.scope"), "{text}");
+        assert!(text.contains("discord.desktop: found"), "{text}");
+        assert!(
+            text.contains("programs.strata.permissions.<kind>.\"discord\""),
+            "{text}"
+        );
+        assert!(text.contains("strata cannot see"), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+
+        // The unit's id is not offered as a key when the portal drops it.
+        let mut spotify = host.clone();
+        spotify["unitId"] = json!("org.chromium.Chromium");
+        spotify["desktopEntry"] = json!(false);
+        spotify["app"] = json!("");
+        spotify["nixKey"] = Value::Null;
+        let text = whoami_text(&spotify);
+        assert!(
+            text.contains("org.chromium.Chromium.desktop: none"),
+            "{text}"
+        );
+        assert!(text.contains("Unidentified apps"), "{text}");
+        assert!(!text.contains("programs.strata.permissions"), "{text}");
+
+        let snap = json!({
+            "pid": 5, "kind": "snap", "unit": "snap.spotify.spotify-1a.scope", "unitId": null,
+            "desktopEntry": null, "app": null, "nixKey": null, "window": null,
+        });
+        let text = whoami_text(&snap);
+        assert!(text.contains("snap routine portal-info"), "{text}");
+        assert!(!text.contains("Unidentified apps"), "{text}");
+    }
 
     #[test]
     fn badges_print_one_line_each() {
