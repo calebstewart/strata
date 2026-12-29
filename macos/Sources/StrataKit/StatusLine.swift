@@ -73,15 +73,21 @@ public final class StatusLine {
     static let height = 3.0
 
     private let theme: Theme
-    /// A project's part of the line was clicked.
-    private let open: (Int) -> Void
+    /// A project's part of the line was clicked, on the monitor of that name.
+    private let open: (Int, String) -> Void
     private var panels: [StatusPanel] = []
     private var projects: [Project] = []
     private var agents: [Agent] = []
     private var monitors: [AeroSpace.Monitor] = []
     private var connected = false
 
-    public init(theme: Theme, open: @escaping (Int) -> Void) {
+    /// Whether a click switches project. Not while the menu bar shows: its
+    /// menus are to be reached at the top edge too.
+    public var takesClicks = true {
+        didSet { for panel in panels { panel.ignoresMouseEvents = !takesClicks } }
+    }
+
+    public init(theme: Theme, open: @escaping (Int, String) -> Void) {
         self.theme = theme
         self.open = open
         NotificationCenter.default.addObserver(
@@ -111,7 +117,10 @@ public final class StatusLine {
         while panels.count < screens.count {
             panels.append(StatusPanel(theme: theme, open: open))
         }
-        for (panel, screen) in zip(panels, screens) { panel.show(on: screen) }
+        for (panel, screen) in zip(panels, screens) {
+            panel.ignoresMouseEvents = !takesClicks
+            panel.show(on: screen)
+        }
         draw()
     }
 
@@ -128,9 +137,9 @@ public final class StatusLine {
 
 private final class StatusPanel: NSPanel {
     let line: StatusLineView
-    private(set) var monitor = ""
+    var monitor: String { line.monitor }
 
-    init(theme: Theme, open: @escaping (Int) -> Void) {
+    init(theme: Theme, open: @escaping (Int, String) -> Void) {
         line = StatusLineView(theme: theme, open: open)
         super.init(
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
@@ -153,7 +162,7 @@ private final class StatusPanel: NSPanel {
     override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
 
     func show(on screen: NSScreen) {
-        monitor = screen.localizedName
+        line.monitor = screen.localizedName
         let area = screen.frame
         setFrame(
             NSRect(
@@ -170,12 +179,14 @@ final class StatusLineView: NSView {
         didSet { if segments != oldValue { update() } }
     }
 
+    var monitor = ""
+
     private static let dim: Float = 0.45
     private let theme: Theme
-    private let open: (Int) -> Void
+    private let open: (Int, String) -> Void
     private var layers: [StatusSegment.Key: CALayer] = [:]
 
-    init(theme: Theme, open: @escaping (Int) -> Void) {
+    init(theme: Theme, open: @escaping (Int, String) -> Void) {
         self.theme = theme
         self.open = open
         super.init(frame: .zero)
@@ -268,6 +279,8 @@ final class StatusLineView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        if let id = project(at: convert(event.locationInWindow, from: nil).x) { open(id) }
+        // A second open would not know of the terminal the first one starts.
+        guard event.clickCount == 1 else { return }
+        if let id = project(at: convert(event.locationInWindow, from: nil).x) { open(id, monitor) }
     }
 }

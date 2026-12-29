@@ -64,10 +64,10 @@ let ringing = RingPanel(theme: config.theme, place: { focusedScreen(aerospace) }
 }
 let statusLine =
     config.statusLine
-    ? StatusLine(theme: config.theme) { project in
+    ? StatusLine(theme: config.theme) { project, monitor in
         Task {
             do {
-                try await daemon.open(project: project)
+                try await daemon.open(project: project, on: monitor)
             } catch {
                 log("cannot open a project: \(error)")
             }
@@ -109,6 +109,8 @@ for bind in config.binds {
         log("cannot use \(keys) for the \(bind.app.rawValue)")
     }
 }
+menuBar.onChange = { statusLine?.takesClicks = $0 }
+statusLine?.takesClicks = menuBar.isHidden
 if config.hideMenuBar {
     menuBar.hide()
 }

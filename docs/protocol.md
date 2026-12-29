@@ -1716,7 +1716,7 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 
 What differs:
 
-- `project.open` takes only `path` or `project`, and `terminal`. Its result has no `hidden`.
+- `project.open` takes only `path` or `project`, `terminal`, and with `project` also `monitor`: the name of the monitor to show it on instead of the focused one (-32001 if there is none). A project another monitor shows is still focused there. Its result has no `hidden`.
 - `project.close` leaves the project's windows on its workspace, which nothing then shows. `terminals` is always 0, since terminals are not restored.
 - A window's `address` is AeroSpace's window id, and its `class` is the app's bundle identifier.
 - Home's `open` is true while it has windows.

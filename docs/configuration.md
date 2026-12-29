@@ -951,7 +951,7 @@ macOS can ask before an app reads what another one copied, the first time right 
 
 The status line is 3px along the top of every monitor:
 
-- **Projects**: one part per open project in its own colour, bright for the one this monitor shows and dim for the rest. Home is grey and comes last. A click switches to the project.
+- **Projects**: one part per open project in its own colour, bright for the one this monitor shows and dim for the rest. Home is grey and comes last. A click shows the project on that monitor, or goes to the monitor that shows it already. Clicks do nothing while the menu bar shows.
 - **Cyan**: an agent finished, and you have not reviewed its work yet.
 - **Red**: an agent failed.
 - **Pulsing mauve**: an agent needs you. It is steady with macOS's Reduce Motion on.

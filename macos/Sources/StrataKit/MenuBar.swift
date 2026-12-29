@@ -4,7 +4,10 @@ import AppKit
 /// space for windows, and is transparent, so that it stays unseen when the
 /// pointer brings it back.
 public final class MenuBar {
-    public private(set) var isHidden = false
+    public private(set) var isHidden = false {
+        didSet { onChange(isHidden) }
+    }
+    public var onChange: (Bool) -> Void = { _ in }
     private var observers: [any NSObjectProtocol] = []
 
     public init() {}

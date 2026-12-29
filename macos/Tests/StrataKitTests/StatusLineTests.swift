@@ -67,8 +67,10 @@ import Testing
         #expect(StatusSegment.layout([], width: 1000).isEmpty)
     }
 
-    @Test func aClickFindsItsProject() {
-        let line = StatusLineView(theme: Theme()) { _ in }
+    @Test func aClickFindsItsProject() throws {
+        var opened: [String] = []
+        let line = StatusLineView(theme: Theme()) { opened.append("\($0) on \($1)") }
+        line.monitor = "B"
         line.setFrameSize(.init(width: 1000, height: 3))
         line.segments = [
             .project(id: 7, color: 0, shown: true), .project(id: 8, color: 1, shown: false),
@@ -78,11 +80,20 @@ import Testing
         #expect(line.project(at: 449) == nil, "between two")
         #expect(line.project(at: 460) == 8)
         #expect(line.project(at: 950) == nil)
+        for count in 1...2 {
+            line.mouseDown(
+                with: try #require(
+                    NSEvent.mouseEvent(
+                        with: .leftMouseDown, location: .init(x: 460, y: 1), modifierFlags: [],
+                        timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                        clickCount: count, pressure: 1)))
+        }
+        #expect(opened == ["8 on B"], "a double click opens once")
     }
 
     @Test func drawsItsColours() throws {
         let theme = Theme()
-        let line = StatusLineView(theme: theme) { _ in }
+        let line = StatusLineView(theme: theme) { _, _ in }
         line.setFrameSize(.init(width: 1000, height: 3))
         line.segments = [.project(id: 7, color: 0, shown: true), .finished, .failed, .needsYou]
         let context = try #require(
