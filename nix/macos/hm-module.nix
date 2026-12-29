@@ -93,7 +93,7 @@ in
     default = true;
     description = ''
       Run Strata.app, which draws strata's surfaces on macOS: so far the
-      palette of projects, windows, apps and power actions, on
+      palette of projects, windows, apps, power actions and keep awake, on
       {option}`binds.palette`, the clipboard's history, on
       {option}`binds.clipboard`, the cards of timers that rang, and the
       status line.
@@ -136,6 +136,9 @@ in
       (lib.mkIf cfg.enable {
         home.packages = [ cfg.package ];
 
+        # Claude Code need not be home-manager's for the agent host.
+        programs.strata.agents.keepAwake.enable = lib.mkDefault host.enable;
+
         launchd.agents.strata-core = {
           enable = true;
           config = {
@@ -146,6 +149,9 @@ in
                 {
                   aerospace = lib.getExe' cfg.aerospace.package "aerospace";
                   git = lib.getExe config.programs.git.package;
+                  agentsKeepAwake = {
+                    inherit (cfg.agents.keepAwake) enable maxHours;
+                  };
                 }
                 // lib.optionalAttrs (config.programs.gh.enable or false) {
                   gh = lib.getExe config.programs.gh.package;

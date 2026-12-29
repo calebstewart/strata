@@ -49,12 +49,20 @@ in
 
     # The same with the agent host.
     hm-darwin-agents =
-      (home {
-        programs.strata.agents.host = {
-          enable = true;
-          claude = "/Users/test/.local/bin/claude";
+      let
+        made = home {
+          programs.strata.agents.host = {
+            enable = true;
+            claude = "/Users/test/.local/bin/claude";
+          };
         };
-      }).activationPackage;
+        daemon = lib.last made.config.launchd.agents.strata-core.config.ProgramArguments;
+      in
+      pkgs.runCommand "hm-darwin-agents" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        test -e ${made.activationPackage}
+        jq -e '.agentsKeepAwake == {"enable": true, "maxHours": 4}' ${daemon}
+        touch $out
+      '';
 
     # The keys Strata.app holds: every enabled one, under any name, and one
     # AeroSpace would hold too is refused.

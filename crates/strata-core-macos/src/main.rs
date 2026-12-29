@@ -5,8 +5,10 @@
 //! The design and what is left to build: #601.
 
 mod aerospace;
+mod awake;
 mod clipboard;
 mod config;
+mod power;
 mod project;
 mod ringing;
 mod wm;
@@ -19,6 +21,7 @@ use serde_json::json;
 use strata_agents::adapter::Adapters;
 use strata_agents::attachment::Stage;
 use strata_agents::github::Github;
+use strata_agents::keep_awake;
 use strata_agents::process::Processes;
 use strata_agents::upgrade::CommandRestarter;
 use strata_agents::AgentService;
@@ -152,12 +155,31 @@ async fn run(config: Config) -> Result<(), String> {
     timers.lock_known();
     tokio::spawn(timers.clone().run());
 
+    let awake = awake::Awake::new(
+        hub.clone(),
+        Box::new(power::System),
+        database.with_file_name("awake.json"),
+    );
+    if config.agents_keep_awake.enable {
+        let awake = awake.clone();
+        tokio::spawn(keep_awake::follow(
+            agents.clone(),
+            hub.clone(),
+            config.agents_keep_awake.max_hours,
+            move |holders, attached| {
+                awake.set_agents(holders, attached);
+                std::future::ready(())
+            },
+        ));
+    }
+
     let mut registry = Registry::new();
     rpc::register_core(&mut registry, hub.clone());
     project::register(&mut registry, &projects);
     palette::register(&mut registry, store);
     timers::rpc::register(&mut registry, timers.clone());
     ringing::register(&mut registry, ringing, timers.clone());
+    awake::register(&mut registry, awake.clone());
     strata_agents::rpc::register(&mut registry, agents);
 
     tokio::spawn(async move {
@@ -168,6 +190,8 @@ async fn run(config: Config) -> Result<(), String> {
             // Nothing says that the Mac woke, and its sleep stops the clock
             // the timers wait by.
             timers.wake();
+            // Nor that the screen locked, and a sleep stops a clock here too.
+            awake.look();
             let projects = projects.clone();
             let _ = tokio::task::spawn_blocking(move || projects.refresh()).await;
         }

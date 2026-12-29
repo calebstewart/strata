@@ -53,7 +53,6 @@
 //! Publishes the `awake` part; `awake.set` turns it on or off
 //! (docs/protocol.md).
 
-pub mod agents;
 pub mod bus;
 pub mod logind;
 pub mod rpc;
@@ -69,6 +68,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use strata_agents::keep_awake as agents;
 use strata_ipc::RpcError;
 use tokio::sync::{mpsc, Mutex};
 

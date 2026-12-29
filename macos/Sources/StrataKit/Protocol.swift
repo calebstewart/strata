@@ -86,13 +86,14 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
 
 /// The parts of the daemon's state the app follows.
 public nonisolated struct Parts: Decodable, Sendable {
-    public static let names = ["projects", "aerospace", "timers", "ringing", "agents"]
+    public static let names = ["projects", "aerospace", "timers", "ringing", "agents", "awake"]
 
     public var projects: [Project]?
     public var aerospace: AeroSpace?
     public var timers: [RunningTimer]?
     public var ringing: [RungTimer]?
     public var agents: [Agent]?
+    public var awake: Awake?
 }
 
 /// An entry to rank, and where one ranked.

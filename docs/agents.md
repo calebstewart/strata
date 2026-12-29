@@ -463,7 +463,8 @@ What differs from Linux:
 - There are no [memory limits](#memory-limits): macOS has nothing like a cgroup to put an agent's processes in.
 - Attachments are staged in `~/Library/Application Support/strata/attachments`. An image is pasted as PNG if the app copied it as TIFF.
 - A hand-off opens a terminal on the project's workspace. In Ghostty the window stays after Claude Code exits, until you press a key. strata follows a session in a terminal only if you add the [hooks](#terminal-agents) by hand.
-- [Remote access](#remote-access) and design mode's viewer are not available, and nothing keeps the Mac awake while an agent works.
+- [Remote access](#remote-access) and design mode's viewer are not available.
+- An agent that works keeps the Mac from sleeping, not its screens, as [on Linux](usage.md#lock-and-idle). `agents.keepAwake.enable` is on with the agent host.
 
 ## CLI
 

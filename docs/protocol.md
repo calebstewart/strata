@@ -389,6 +389,8 @@ While keep awake is on and the session is unlocked, strata-core holds a logind `
 
 With `agents.keepAwake` on, agent sessions that are working hold suspend off too. A session works while its state is `running` and it was heard from in the last 30 minutes, or while it is hosted, open in the host, and one of its `live.tasks` is `running`; never while it waits on the user (`needs_permission`, `waiting_input`). One session holds for at most `agents.keepAwake.maxHours` in a row, then not until a turn starts after that (its own turn ending does not count). While one works and keep awake is off, strata-core holds a logind `sleep` block of its own (`strata`, "Agent sessions working"; fd store name `awake-agents`), with keep awake's swap and retry; keep awake on holds more and stands for it. It is never saved: after a restart of strata-core the kept one stays until the agent host has attached and no session works, or 60 s, and the same holds while the host is away (its background tasks may run on). `session.end` with `suspend` (the palette's Suspend) and a critical battery's suspend let it go for a minute, since logind would refuse the suspend.
 
+On macOS both are power assertions (`pmset -g assertions`): `PreventUserIdleDisplaySleep`, "Keep awake", for `idle`, and `PreventUserIdleSystemSleep`, "Keep awake" or "Agent sessions working", for `sleep`. The daemon looks at the lock and the time every 5 s, and then also tries again what macOS refused. A call macOS refuses fails with `-32603` as above. The switch is kept in `awake.json` beside the database and counts for the login session it was made in. While the agent host is away, the hold of its agents stays for a minute or two. In the part, `holders` has only agent sessions, and `idle` is `null`. Nothing has to let go for a sleep by hand, which macOS does regardless.
+
 ### Timers
 
 - **`timer.start`**: params `{"seconds": 600, "label": "tea"}` (a timer) or `{"at": 1798356600000}` (an alarm, unix ms), one of `seconds` (1 to 604800) and `at` (in the future, at most a week away); `label` is optional (trimmed, control characters dropped, at most 80 characters, blank is none). Returns the timer as listed in the [`timers` part](#parts). At most 50 run at once.
@@ -1712,6 +1714,8 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 - `project.open`, `project.close`, `project.previous`, `project.list`, `project.rename`, `project.forget`, `project.defaultMode`, `project.defaultModel`
 - `window.list`, `window.focus`
 - `palette.rank`, `palette.record`, `palette.frecency`
+- `timer.start`, `timer.cancel`, `timer.answer`
+- `awake.set`, `awake.get`
 - every `agent.*` method in this document
 
 What differs:

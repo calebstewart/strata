@@ -92,6 +92,7 @@ daemon.onParts = { parts in
     if let projects = parts.projects { palette.update(projects: projects) }
     if let changed = parts.aerospace { aerospace = changed }
     if let timers = parts.timers { palette.update(timers: timers) }
+    if let awake = parts.awake { palette.update(awake: awake) }
     if let rung = parts.ringing { ringing.update(rung) }
     statusLine?.update(parts)
 }

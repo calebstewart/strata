@@ -42,7 +42,7 @@ pub struct Config {
     pub design: DesignConfig,
     pub spend: SpendConfig,
     /// `programs.strata.agents.keepAwake`: working agent sessions hold the
-    /// machine up (crate::awake::agents).
+    /// machine up (strata_agents::keep_awake).
     pub agents_keep_awake: AgentsKeepAwakeConfig,
     pub battery: BatteryConfig,
     pub night_light: NightLightConfig,
@@ -202,7 +202,7 @@ pub struct SpendConfig {
     pub weekly_alert_usd: Option<f64>,
 }
 
-/// Working agent sessions hold a logind `sleep` block (crate::awake::agents).
+/// Working agent sessions hold a logind `sleep` block (strata_agents::keep_awake).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentsKeepAwakeConfig {

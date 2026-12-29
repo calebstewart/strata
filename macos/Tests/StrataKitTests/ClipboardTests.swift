@@ -15,6 +15,7 @@ nonisolated final class FakeBoard: Board {
         var read: [String] = []
         var barred = false
         var markOnRead = false
+        var steps: [[String: Data]] = []
     }
     private let state = Mutex(State())
 
@@ -23,7 +24,12 @@ nonisolated final class FakeBoard: Board {
     /// The types whose content was read.
     var read: [String] { state.withLock { $0.read } }
 
-    func types() -> [String] { state.withLock { Array($0.held.keys) } }
+    func types() -> [String] {
+        state.withLock {
+            defer { if !$0.steps.isEmpty { $0.held.merge($0.steps.removeFirst()) { $1 } } }
+            return Array($0.held.keys)
+        }
+    }
     func data(_ type: String) -> Data? {
         state.withLock {
             $0.read.append(type)
@@ -38,8 +44,9 @@ nonisolated final class FakeBoard: Board {
         get { state.withLock { $0.markOnRead } }
         set { state.withLock { $0.markOnRead = newValue } }
     }
-    func add(_ more: [String: Data]) {
-        state.withLock { $0.held.merge(more) { $1 } }
+    /// Puts more on it without a change, one step after each look at its types.
+    func add(inSteps steps: [[String: Data]]) {
+        state.withLock { $0.steps = steps }
     }
     func files() -> [URL] { state.withLock { $0.files } }
 
@@ -190,14 +197,11 @@ nonisolated final class FakeBoard: Board {
         #expect(clipboard.clips.isEmpty)
     }
 
-    @Test func aCopyMadeInStepsIsReadOnceItIsDone() async throws {
+    @Test func aCopyMadeInStepsIsReadOnceItIsDone() async {
         board.hold([:])
-        clipboard.look()
-        // Same change, more on it: first the text, then that it is secret.
-        try await Task.sleep(for: .milliseconds(20))
-        board.add(["public.html": Data()])
-        board.add([ClipReader.text: Data("late".utf8)])
-        await clipboard.reading?.value
+        // Same change, more on it.
+        board.add(inSteps: [["public.html": Data()], [ClipReader.text: Data("late".utf8)]])
+        await look()
         #expect(texts == ["late"])
 
         board.markOnRead = true
