@@ -70,14 +70,14 @@ An overlay tile's grant is one per tile, and its card names the tile, so tiles a
 |---|---|---|
 | A Flatpak | asked | asked |
 | A Flatpak with `--device=all` | `unsupported`, `direct` | asked |
-| Not sandboxed, in a systemd unit named for it, with a `<app-id>.desktop` | asked | asked |
+| Not sandboxed, in a systemd unit named for it, with a `<app-id>.desktop` whose program is installed | asked | asked |
 | Not sandboxed, known only by its bus name | `unsupported`, `unidentified` | `unsupported`, `unidentified` |
 
 This is settled first, whatever Nix or the store say. An app that gets `unsupported` can still use the portal, which asks on its own card.
 
 - **The unit.** Owning a bus name is enough for strata's own permissions, but says nothing to the portal, which reads an unsandboxed app's id off its unit: `app-<launcher>-<app-id>-<random>.scope` or `app-<launcher>-<app-id>.service`, with `-` in the id written `\x2d` ([systemd's names](https://systemd.io/DESKTOP_ENVIRONMENTS/#xdg-standardization-for-applications)). strata's launcher starts apps in such a unit. From a terminal: `systemd-run --user --scope --unit=app-dev-org.example.Tracker-1.scope tracker`.
 - **`org.freedesktop.host.portal.Registry`.** strata cannot see an id an app registered with the portal itself. Such an app without a unit of its own gets `unidentified`, and one that registers another id than its unit's is asked about here, but the portal does not read the answer. The portal's documentation expects to deprecate that interface in favour of units.
-- **`--device=all`** gives a Flatpak the camera without the portal, so denying it here would stop nothing.
+- **`--device=all`** gives a Flatpak the camera without the portal, so denying it here would stop nothing. One that has it on a condition (`--device-if=all:…`) is treated the same.
 - **Ask every time.** When you set one to ask in the palette's Permissions mode, it is left off the card (`pending`, reason `ask`), and the portal keeps asking.
 - **The portal's card.** If the portal is already asking for the same permission, its card stays up, and its answer replaces the one given here.
 

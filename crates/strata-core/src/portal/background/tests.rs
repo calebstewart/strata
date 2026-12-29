@@ -246,6 +246,13 @@ fn flatpak_devices_are_read_from_the_context() {
     assert!(!flatpak_all_devices(&info("dri;kvm;")));
     assert!(!flatpak_all_devices(&info("!all;")));
     assert!(!flatpak_all_devices("[Application]\nname=a.b\n"));
+    // A condition may hold: see flatpak_all_devices.
+    assert!(flatpak_all_devices(&info(
+        "input;all;if:all:!has-input-device;"
+    )));
+    assert!(!flatpak_all_devices(&info(
+        "dri;input;if:input:has-input-device;"
+    )));
     // Only the context's.
     assert!(!flatpak_all_devices("[Other]\ndevices=all;\n"));
 }

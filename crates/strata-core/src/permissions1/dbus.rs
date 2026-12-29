@@ -118,8 +118,10 @@ impl Service {
             let app_name = self.app_name.clone();
             let id = app_id.clone();
             tokio::task::spawn_blocking(move || {
-                let entry = |id: &str| crate::desktop::find(id).is_some();
-                (app_name(&id), caller.portal_knows(&id, entry))
+                (
+                    app_name(&id),
+                    caller.portal_knows(&id, crate::desktop::glib_finds),
+                )
             })
             .await
             .unwrap_or_else(|_| (app_id.clone(), false))

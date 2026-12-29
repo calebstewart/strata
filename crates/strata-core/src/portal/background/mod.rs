@@ -381,6 +381,11 @@ pub fn flatpak_info(text: &str) -> (Option<String>, Option<String>) {
 
 /// Whether a `.flatpak-info` file's `[Context] devices` has `all`. It is
 /// the running instance's, so the user's overrides count.
+///
+/// Conditions (`if:all:<condition>`) are not evaluated: Flatpak writes them
+/// unevaluated, always after a bare `all`, and which hold depends on its
+/// version (1.18.6 grants on `!has-input-device`, though it has that). Such
+/// an app counts as having every device, since it may.
 pub fn flatpak_all_devices(text: &str) -> bool {
     let mut section = "";
     for line in text.lines().map(str::trim) {
