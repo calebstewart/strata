@@ -96,7 +96,10 @@ impl Signals for FakeSignals {
 
 /// Commands1's tokens, recorded, and the apps whose share views it ended.
 #[derive(Default)]
-struct FakeTokens(Mutex<Vec<(String, String, String, String)>>, Mutex<Vec<String>>);
+struct FakeTokens(
+    Mutex<Vec<(String, String, String, String)>>,
+    Mutex<Vec<String>>,
+);
 
 impl Tokens for FakeTokens {
     fn share_token(

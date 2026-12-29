@@ -2848,7 +2848,10 @@ async fn an_app_closing_its_share_view_dismisses_the_share() {
         .await
         .unwrap();
     r.commands.close_view(":1.2", &root).unwrap();
-    assert_eq!(*seen.lock().unwrap(), [("s1".to_owned(), ShareEnd::Dismissed)]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("s1".to_owned(), ShareEnd::Dismissed)]
+    );
 }
 
 #[tokio::test]

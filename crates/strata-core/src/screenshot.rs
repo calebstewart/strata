@@ -881,10 +881,8 @@ impl Screenshots {
             Ok(offer) => offer,
             Err(err) => {
                 if opening.is_some() {
-                    self.hub.emit(
-                        "sendto.failed",
-                        json!({"app": app, "message": err.message}),
-                    );
+                    self.hub
+                        .emit("sendto.failed", json!({"app": app, "message": err.message}));
                 }
                 self.offer(path, project, media, &not_sent, &kept(&err.message), true);
                 return Err(err);
