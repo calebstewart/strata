@@ -1,7 +1,8 @@
 // The shell's portal dialog handling (shell/portal/dialogs.js) and the
 // Access card's logic (shell/portal/access.js), and app shortcuts'
 // (shell/portal/shortcuts.js), and apps' in the background
-// (shell/portal/background.js); run by
+// (shell/portal/background.js), and Permissions1's one card
+// (shell/portal/permissions.js); run by
 // nix/tests/portal-dialogs.nix. The dialogs are synthetic.
 import QtQuick
 import QtTest
@@ -10,6 +11,7 @@ import "../portal/access.js" as Access
 import "../portal/shortcuts.js" as Shortcuts
 import "../portal/background.js" as Background
 import "../portal/hyprdialog.js" as HyprDialog
+import "../portal/permissions.js" as Batch
 
 TestCase {
     name: "PortalDialogs"
@@ -128,8 +130,8 @@ TestCase {
     }
 
     function test_the_card_queues_access_shortcuts_and_background() {
-        const q = Access.queue([dialog(1, "shortcuts"), dialog(2, "files"), dialog(3, "access"), dialog(4, "background"), dialog(5, "hyprland")]);
-        compare(q.map(d => d.id), [1, 3, 4, 5]);
+        const q = Access.queue([dialog(1, "shortcuts"), dialog(2, "files"), dialog(3, "access"), dialog(4, "background"), dialog(5, "hyprland"), dialog(6, "permissions")]);
+        compare(q.map(d => d.id), [1, 3, 4, 5, 6]);
     }
 
     // Hyprland's dialogs (#456).
@@ -289,5 +291,71 @@ TestCase {
         compare(rows[3].key, "app-shortcut:1");
         compare(rows[4].hint, "Signal · Ctrl+Alt+V not working: not registered with Hyprland");
         compare(Shortcuts.forApp(list, "").map(s => s.name), [3]);
+    }
+
+    // Permissions1: an app's permissions on one card.
+    readonly property var batchBody: ({
+        items: [{ id: "projects", name: "Projects", lines: ["a", "b"] }, { id: "attention", lines: ["c"] }, { id: 7 }],
+        granted: [{ id: "commands", name: "Palette commands", by: "nix" }, { id: "x", by: "stored" }]
+    })
+
+    function test_batch_rows_start_ticked() {
+        const rows = Batch.initialRows(batchBody);
+        compare(rows.map(r => [r.id, r.name, r.on]), [["projects", "Projects", true], ["attention", "attention", true], ["7", "7", true]]);
+        compare(rows[0].lines, ["a", "b"]);
+        compare(rows[2].lines, []);
+        compare(Batch.initialRows({}), []);
+        compare(Batch.lockedRows(batchBody), [{ id: "commands", name: "Palette commands", state: "Set in Nix" }, { id: "x", name: "x", state: "Allowed" }]);
+    }
+
+    function test_batch_answers() {
+        let rows = Batch.initialRows(batchBody);
+        rows = Batch.toggled(rows, 1);
+        compare(Batch.allowed(rows), 2);
+        compare(Batch.answer(4, Batch.allow, rows), { id: 4, response: 0, results: { answer: "allow", allowed: ["projects", "7"] } });
+        compare(Batch.answer(4, Batch.deny, rows), { id: 4, response: 0, results: { answer: "deny" } });
+        // Not now is a cancel: nothing stored.
+        compare(Batch.answer(4, Batch.dismiss, rows), { id: 4, response: 1 });
+        compare(Batch.toggled(rows, 9), rows);
+    }
+
+    function test_batch_buttons() {
+        let rows = Batch.initialRows(batchBody);
+        compare(Batch.buttons(rows).map(b => [b.label, b.available]), [["Allow 3", true], ["Deny all", true], ["Not now", true]]);
+        rows = rows.map(r => Object.assign({}, r, { on: false }));
+        compare(Batch.buttons(rows)[0].label, "Allow none");
+        compare(Batch.buttons(rows)[0].available, false);
+    }
+
+    function test_batch_keys() {
+        const rows = Batch.initialRows(batchBody);
+        // Esc is Not now, whatever has focus.
+        compare(Batch.key("escape", 4, rows, false, false).result, Batch.dismiss);
+        // Enter: nothing until armed, nor on auto-repeat; then Allow.
+        compare(Batch.key("enter", -1, rows, false, false).result, null);
+        compare(Batch.key("enter", -1, rows, true, true).result, null);
+        compare(Batch.key("enter", -1, rows, true, false).result, Batch.allow);
+        compare(Batch.key("enter", 0, rows, true, false).result, Batch.allow);
+        // On a button, that button.
+        compare(Batch.key("enter", 4, rows, true, false).result, Batch.deny);
+        compare(Batch.key("enter", 5, rows, true, false).result, Batch.dismiss);
+        // Space ticks a row, presses a button.
+        const r = Batch.key("space", 1, rows, false, false);
+        compare(r.rows[1].on, false);
+        compare(r.result, null);
+        compare(Batch.key("space", 5, rows, false, false).result, Batch.dismiss);
+        compare(Batch.key("space", 1, rows, false, true).rows, rows);
+        // Allow with none ticked does nothing.
+        const none = rows.map(x => Object.assign({}, x, { on: false }));
+        compare(Batch.key("enter", -1, none, true, false).result, null);
+        compare(Batch.key("space", 3, none, true, false).result, null);
+        // Tab through the rows and the three buttons, and around.
+        compare(Batch.key("tab", -1, rows, false, false).focus, 0);
+        compare(Batch.key("tab", 5, rows, false, false).focus, 0);
+        compare(Batch.key("backtab", -1, rows, false, false).focus, 5);
+        compare(Batch.key("down", -1, rows, false, false).focus, 0);
+        compare(Batch.key("down", 2, rows, false, false).focus, 2);
+        compare(Batch.key("up", 1, rows, false, false).focus, 0);
+        compare(Batch.key("up", 4, rows, false, false).focus, 4);
     }
 }

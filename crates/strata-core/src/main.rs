@@ -42,6 +42,10 @@
 //!   #554), once the user allows the app on the Access card.
 //! - `commands`: commands apps add to the palette over D-Bus (Commands1), shown
 //!   once the user allows the app on the Access card.
+//! - `grants`: the permissions strata's own surfaces ask for: names, store
+//!   entries and card lines, in one place.
+//! - `permissions1`: an app asks for several of those at once, on one card
+//!   (Permissions1).
 //! - `extapp`: what the external-app services (tiles, commands) share: who the
 //!   caller is, and untrusted dictionaries.
 //! - `tiles`: external overlay tiles, asked for over D-Bus by apps and
@@ -89,6 +93,7 @@ mod drives;
 mod extapp;
 mod fdstore;
 mod firmware;
+mod grants;
 mod hypr;
 mod hyprdialog;
 mod keys;
@@ -98,6 +103,7 @@ mod media;
 mod nightlight;
 mod notifications;
 mod palette;
+mod permissions1;
 mod polkit;
 mod portal;
 mod power;
@@ -536,6 +542,18 @@ async fn run(config: Config) -> Result<(), String> {
     let nix_commands = config.nix_commands();
     let nix_attention = config.nix_attention();
     let nix_projects = config.nix_projects();
+    // Permissions1 (one card for several): the same Nix answers.
+    let nix_batch: Vec<(String, String, bool)> = [
+        (grants::PROJECTS.id, &nix_projects),
+        (grants::ATTENTION.id, &nix_attention),
+        (grants::COMMANDS.id, &nix_commands),
+    ]
+    .into_iter()
+    .flat_map(|(id, apps)| {
+        apps.iter()
+            .map(move |(app, allow)| (id.to_owned(), app.clone(), *allow))
+    })
+    .collect();
     let theme_path = config.theme.clone().map(PathBuf::from);
     let nix_grants = portal::permissions::nix_grants(&config.permissions, &nix_tiles);
     let projects = project::ProjectService::new(
@@ -938,6 +956,12 @@ async fn run(config: Config) -> Result<(), String> {
     // Projects for any app (#554, Projects1).
     let projects_bus =
         project::bus::Projects::new(portal_dialogs.clone(), nix_projects, theme_path);
+    // Several permissions on one card.
+    let permission_batch = permissions1::Batch::new(portal_dialogs.clone(), nix_batch);
+    {
+        let commands = app_commands.clone();
+        permission_batch.use_command_labels(Arc::new(move |app: &str| commands.labels(app)));
+    }
 
     let listener = rpc::server::bind(&socket)
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -1045,6 +1069,7 @@ async fn run(config: Config) -> Result<(), String> {
     tokio::spawn(start_tray(tray));
     tokio::spawn(start_tiles(external_tiles));
     tokio::spawn(start_commands(app_commands));
+    tokio::spawn(start_permissions1(permission_batch));
     tokio::spawn(start_badges(app_badges));
     tokio::spawn(start_projects_bus(
         projects_bus,
@@ -1568,6 +1593,26 @@ async fn start_commands(commands: Arc<commands::Commands>) {
     let app_name: extapp::AppName =
         Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
     if let Some(connection) = commands::dbus::start(builder, commands, caller_of, app_name).await {
+        // The connection holds the name: keep it.
+        std::future::pending::<()>().await;
+        drop(connection);
+    }
+}
+
+/// Serves Permissions1 on a session bus connection of its own, for as long
+/// as strata-core runs (see permissions1).
+async fn start_permissions1(batch: Arc<permissions1::Batch>) {
+    let builder = match zbus::connection::Builder::session() {
+        Ok(builder) => builder,
+        Err(err) => {
+            tracing::warn!("permissions1: no session bus ({err})");
+            return;
+        }
+    };
+    let caller_of = extapp::proc_caller_of(Arc::new(portal::background::Proc));
+    let app_name: extapp::AppName =
+        Arc::new(|id: &str| portal::inhibit::names::from_desktop_entries(id));
+    if let Some(connection) = permissions1::dbus::start(builder, batch, caller_of, app_name).await {
         // The connection holds the name: keep it.
         std::future::pending::<()>().await;
         drop(connection);

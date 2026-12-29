@@ -75,6 +75,8 @@ A count and a progress never ask. `urgent` pulses the status line, which an app 
 
 The answer is kept in the XDG permission store, table `strata-attention`, id `urgent`, with the app's id as the app. The palette's Permissions mode lists it as "Asking for your attention". There, Tab denies it and Shift+Delete forgets it, so the app is asked again the next time it is urgent. To answer ahead in Nix:
 
+An app can also ask for this ahead, together with its other permissions, on one card (`attention` in [External permissions](external-permissions.md)).
+
 ```nix
 programs.strata.permissions.attention."org.telegram.desktop" = true;
 ```

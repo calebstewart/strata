@@ -23,7 +23,7 @@ pkgs.runCommand "strata-portal-dialogs-test"
     export QML_IMPORT_PATH=${pkgs.qt6.qtdeclarative}/lib/qt-6/qml
     export QT_PLUGIN_PATH=${pkgs.qt6.qtbase}/lib/qt-6/plugins
     mkdir -p t/portal t/tests
-    cp ${shell}/share/strata/shell/portal/dialogs.js ${shell}/share/strata/shell/portal/access.js ${shell}/share/strata/shell/portal/shortcuts.js ${shell}/share/strata/shell/portal/background.js ${shell}/share/strata/shell/portal/hyprdialog.js t/portal/
+    cp ${shell}/share/strata/shell/portal/dialogs.js ${shell}/share/strata/shell/portal/access.js ${shell}/share/strata/shell/portal/shortcuts.js ${shell}/share/strata/shell/portal/background.js ${shell}/share/strata/shell/portal/hyprdialog.js ${shell}/share/strata/shell/portal/permissions.js t/portal/
     cp ${./portal-dialogs.qml} t/tests/tst_portal_dialogs.qml
     qmltestrunner -input t/tests
     touch $out

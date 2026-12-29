@@ -1,0 +1,548 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+
+use super::*;
+use crate::portal::dialog::{BoxFuture as DialogFuture, Placer};
+use crate::state::StateHub;
+
+const APP: &str = "org.example.Agents";
+const OWNER: &str = ":1.10";
+
+type Key = (String, String, String);
+/// (table, id, app, allow, label).
+type Stored = (String, String, String, bool, String);
+
+/// The permission store, in memory: (table, id, app) to values.
+#[derive(Default)]
+struct Store {
+    values: Mutex<HashMap<Key, Vec<String>>>,
+    /// (table, id, app, allow, label), in order.
+    answers: Mutex<Vec<Stored>>,
+    broken: bool,
+}
+
+struct Table {
+    store: Arc<Store>,
+    table: &'static str,
+}
+
+impl Grants for Table {
+    fn lookup<'a>(
+        &'a self,
+        key: &'a str,
+        app: &'a str,
+    ) -> BoxFuture<'a, zbus::Result<Option<Vec<String>>>> {
+        Box::pin(async move {
+            if self.store.broken {
+                return Err(zbus::Error::Failure("down".into()));
+            }
+            Ok(self
+                .store
+                .values
+                .lock()
+                .unwrap()
+                .get(&(self.table.to_owned(), key.to_owned(), app.to_owned()))
+                .cloned())
+        })
+    }
+
+    fn answer<'a>(
+        &'a self,
+        key: &'a str,
+        app: &'a str,
+        allow: bool,
+        label: &'a str,
+    ) -> BoxFuture<'a, zbus::Result<()>> {
+        Box::pin(async move {
+            let value = if allow { "yes" } else { "no" };
+            self.store.values.lock().unwrap().insert(
+                (self.table.to_owned(), key.to_owned(), app.to_owned()),
+                vec![value.to_owned()],
+            );
+            self.store.answers.lock().unwrap().push((
+                self.table.to_owned(),
+                key.to_owned(),
+                app.to_owned(),
+                allow,
+                label.to_owned(),
+            ));
+            Ok(())
+        })
+    }
+}
+
+#[derive(Default)]
+struct FakeSignals(Mutex<Vec<(String, u32, Results)>>);
+
+impl Signals for FakeSignals {
+    fn answered<'a>(
+        &'a self,
+        owner: &'a str,
+        request: u32,
+        results: &'a Results,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .push((owner.to_owned(), request, results.clone()));
+        })
+    }
+}
+
+struct NoPlace;
+
+impl Placer for NoPlace {
+    fn monitor<'a>(&'a self, _: &'a str) -> DialogFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+}
+
+struct Rig {
+    batch: Arc<Batch>,
+    hub: Arc<StateHub>,
+    dialogs: Arc<Dialogs>,
+    store: Arc<Store>,
+    signals: Arc<FakeSignals>,
+}
+
+fn rig_with(store: Store, nix: &[(&str, &str, bool)]) -> Rig {
+    let hub = Arc::new(StateHub::new());
+    let dialogs = Dialogs::new(hub.clone(), Arc::new(NoPlace));
+    let batch = Batch::new(
+        dialogs.clone(),
+        nix.iter()
+            .map(|(p, a, b)| ((*p).to_owned(), (*a).to_owned(), *b)),
+    );
+    let store = Arc::new(store);
+    let tables: HashMap<&'static str, Arc<dyn Grants>> = grants::ALL
+        .iter()
+        .map(|p| {
+            let g: Arc<dyn Grants> = Arc::new(Table {
+                store: store.clone(),
+                table: p.table,
+            });
+            (p.id, g)
+        })
+        .collect();
+    let signals = Arc::new(FakeSignals::default());
+    batch.attach(tables, signals.clone());
+    Rig {
+        batch,
+        hub,
+        dialogs,
+        store,
+        signals,
+    }
+}
+
+fn rig() -> Rig {
+    rig_with(Store::default(), &[])
+}
+
+fn asker(app: &str, owner: &str) -> Asker {
+    Asker {
+        owner: owner.to_owned(),
+        app: app.to_owned(),
+        name: "Agents".to_owned(),
+        sandboxed: false,
+    }
+}
+
+fn ids(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn result(results: &Results, id: &str) -> (&'static str, Option<&'static str>) {
+    let item = &results[id];
+    (item.outcome.as_str(), item.reason.map(Reason::as_str))
+}
+
+impl Rig {
+    async fn ask(&self, items: &[&str]) -> Result<(u32, Results), Refused> {
+        self.batch.request(&asker(APP, OWNER), &ids(items)).await
+    }
+
+    fn cards(&self) -> Vec<Value> {
+        self.hub
+            .snapshot()
+            .parts
+            .get("portalDialogs")
+            .and_then(|l| l.as_array().cloned())
+            .unwrap_or_default()
+    }
+
+    async fn card(&self) -> Value {
+        for _ in 0..200 {
+            if let Some(c) = self.cards().into_iter().next() {
+                return c;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no card");
+    }
+
+    async fn no_cards(&self) {
+        for _ in 0..80 {
+            if self.cards().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the card is still up");
+    }
+
+    async fn answer(&self, response: u32, results: Value) {
+        let card = self.card().await;
+        let id = card["id"].as_u64().unwrap();
+        self.dialogs.shown(id).unwrap();
+        let results: Map<String, Value> = results.as_object().cloned().unwrap_or_default();
+        self.dialogs.answer(id, response, results).unwrap();
+    }
+
+    /// The `Answered` signals so far, waiting a little for the first.
+    async fn answered(&self) -> Vec<(String, u32, Results)> {
+        for _ in 0..200 {
+            if !self.signals.0.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        std::mem::take(&mut self.signals.0.lock().unwrap())
+    }
+
+    fn set(&self, table: &str, id: &str, value: &str) {
+        self.store.values.lock().unwrap().insert(
+            (table.to_owned(), id.to_owned(), APP.to_owned()),
+            vec![value.to_owned()],
+        );
+    }
+
+    fn answers(&self) -> Vec<Stored> {
+        self.store.answers.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn items_are_checked() {
+    assert!(matches!(check_items(&[]), Err(Refused::Invalid(_))));
+    assert!(matches!(
+        check_items(&ids(&["projects", "projects"])),
+        Err(Refused::Invalid(_))
+    ));
+    assert!(matches!(
+        check_items(&ids(&["Projects"])),
+        Err(Refused::Invalid(_))
+    ));
+    assert!(matches!(
+        check_items(&ids(&[&"x".repeat(33)])),
+        Err(Refused::Invalid(_))
+    ));
+    let many: Vec<String> = (0..=ITEMS_MAX).map(|i| format!("p{i}")).collect();
+    assert!(matches!(check_items(&many), Err(Refused::Invalid(_))));
+    assert!(check_items(&ids(&["projects", "share"])).is_ok());
+}
+
+#[test]
+fn known_is_the_registry() {
+    assert_eq!(known(), ["projects", "attention", "commands"]);
+}
+
+#[tokio::test]
+async fn the_card_lists_what_is_asked_with_its_surfaces_lines() {
+    let r = rig();
+    let (request, results) = r.ask(&["commands", "projects", "share"]).await.unwrap();
+    assert!(request > 0);
+    assert_eq!(result(&results, "projects"), ("pending", Some("asking")));
+    assert_eq!(result(&results, "commands"), ("pending", Some("asking")));
+    // Never shown, never described.
+    assert_eq!(result(&results, "share"), ("unsupported", Some("unknown")));
+    let card = r.card().await;
+    assert_eq!(card["kind"], KIND);
+    assert_eq!(card["appId"], APP);
+    let body = &card["body"];
+    assert_eq!(body["title"], "Let Agents use these?");
+    // The registry's order, not the request's.
+    let rows: Vec<&str> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(rows, ["projects", "commands"]);
+    assert_eq!(body["items"][0]["name"], "Projects");
+    assert_eq!(
+        body["items"][0]["lines"],
+        json!(grants::PROJECTS.lines("Agents", false).0)
+    );
+    // The same lines as Projects1's own card.
+    let own = crate::project::bus::card_body("Agents", false);
+    assert_eq!(
+        body["items"][0]["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        own["body"].as_str().unwrap()
+    );
+    assert_eq!(body["granted"], json!([]));
+}
+
+#[tokio::test]
+async fn allow_selected_stores_yes_for_the_ticked_rows_only() {
+    let r = rig();
+    let (request, _) = r.ask(&["projects", "attention", "commands"]).await.unwrap();
+    r.answer(
+        0,
+        json!({"answer": "allow", "allowed": ["projects", "commands", "evil"]}),
+    )
+    .await;
+    let answered = r.answered().await;
+    assert_eq!(answered.len(), 1);
+    let (owner, req, results) = &answered[0];
+    assert_eq!(owner, OWNER);
+    assert_eq!(*req, request);
+    assert_eq!(result(results, "projects"), ("approved", None));
+    assert_eq!(result(results, "commands"), ("approved", None));
+    // Unticked: nothing stored, its own card asks later.
+    assert_eq!(result(results, "attention"), ("pending", Some("unticked")));
+    let answers = r.answers();
+    assert_eq!(
+        answers,
+        [
+            (
+                "strata-projects".into(),
+                "projects".into(),
+                APP.into(),
+                true,
+                String::new()
+            ),
+            // The commands grant's id is the app's, and its label the name.
+            (
+                "strata-commands".into(),
+                APP.into(),
+                APP.into(),
+                true,
+                "Agents".into()
+            ),
+        ]
+    );
+    r.no_cards().await;
+}
+
+#[tokio::test]
+async fn deny_all_stores_no_for_every_row() {
+    let r = rig();
+    r.ask(&["projects", "attention"]).await.unwrap();
+    r.answer(0, json!({"answer": "deny"})).await;
+    let (_, _, results) = r.answered().await.remove(0);
+    assert_eq!(result(&results, "projects"), ("denied", None));
+    assert_eq!(result(&results, "attention"), ("denied", None));
+    let stored: Vec<(String, bool)> = r.answers().into_iter().map(|a| (a.0, a.3)).collect();
+    assert_eq!(
+        stored,
+        [
+            ("strata-projects".to_owned(), false),
+            ("strata-attention".to_owned(), false)
+        ]
+    );
+    // Denied is not asked again: no card, and the reply says so.
+    let (request, results) = r.ask(&["projects"]).await.unwrap();
+    assert_eq!(request, 0);
+    assert_eq!(result(&results, "projects"), ("denied", Some("stored")));
+}
+
+#[tokio::test]
+async fn not_now_stores_nothing_and_puts_the_card_off() {
+    let r = rig();
+    r.ask(&["projects", "attention"]).await.unwrap();
+    r.answer(1, json!({})).await;
+    let (_, _, results) = r.answered().await.remove(0);
+    assert_eq!(result(&results, "projects"), ("pending", Some("dismissed")));
+    assert_eq!(
+        result(&results, "attention"),
+        ("pending", Some("dismissed"))
+    );
+    assert!(r.answers().is_empty());
+    r.no_cards().await;
+    // No card again until strata-core restarts.
+    let (request, results) = r.ask(&["projects"]).await.unwrap();
+    assert_eq!(request, 0);
+    assert_eq!(result(&results, "projects"), ("pending", Some("dismissed")));
+    assert!(r.cards().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_of_another_shape_is_not_now() {
+    let r = rig();
+    r.ask(&["projects"]).await.unwrap();
+    r.answer(0, json!({"allowed": ["projects"]})).await;
+    let (_, _, results) = r.answered().await.remove(0);
+    assert_eq!(result(&results, "projects"), ("pending", Some("dismissed")));
+    assert!(r.answers().is_empty());
+}
+
+#[tokio::test]
+async fn a_card_no_shell_showed_stores_nothing_and_asks_again() {
+    let r = rig();
+    r.ask(&["projects"]).await.unwrap();
+    r.answer(2, json!({})).await;
+    let (_, _, results) = r.answered().await.remove(0);
+    assert_eq!(result(&results, "projects"), ("pending", Some("unshown")));
+    assert!(r.answers().is_empty());
+    r.no_cards().await;
+    let (request, _) = r.ask(&["projects"]).await.unwrap();
+    assert!(request > 0);
+    r.card().await;
+}
+
+#[tokio::test]
+async fn granted_items_are_locked_and_denied_ones_left_out() {
+    let r = rig();
+    r.set("strata-projects", "projects", "yes");
+    r.set("strata-attention", "urgent", "no");
+    let (_, results) = r.ask(&["projects", "attention", "commands"]).await.unwrap();
+    assert_eq!(result(&results, "projects"), ("approved", Some("stored")));
+    assert_eq!(result(&results, "attention"), ("denied", Some("stored")));
+    assert_eq!(result(&results, "commands"), ("pending", Some("asking")));
+    let body = r.card().await["body"].clone();
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(body["items"][0]["id"], "commands");
+    assert_eq!(
+        body["granted"],
+        json!([{"id": "projects", "name": "Projects", "by": "stored"}])
+    );
+}
+
+#[tokio::test]
+async fn nothing_to_ask_shows_no_card() {
+    let r = rig();
+    r.set("strata-projects", "projects", "yes");
+    let (request, results) = r.ask(&["projects", "share"]).await.unwrap();
+    assert_eq!(request, 0);
+    assert_eq!(result(&results, "projects"), ("approved", Some("stored")));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(r.cards().is_empty());
+}
+
+#[tokio::test]
+async fn nix_comes_first_and_is_never_written() {
+    let r = rig_with(
+        Store::default(),
+        &[("projects", APP, true), ("attention", APP, false)],
+    );
+    // The store says otherwise: Nix wins.
+    r.set("strata-projects", "projects", "no");
+    let (_, results) = r.ask(&["projects", "attention", "commands"]).await.unwrap();
+    assert_eq!(result(&results, "projects"), ("approved", Some("nix")));
+    assert_eq!(result(&results, "attention"), ("denied", Some("nix")));
+    let body = r.card().await["body"].clone();
+    assert_eq!(
+        body["granted"],
+        json!([{"id": "projects", "name": "Projects", "by": "nix"}])
+    );
+    r.answer(0, json!({"answer": "deny"})).await;
+    r.answered().await;
+    let tables: Vec<String> = r.answers().into_iter().map(|a| a.0).collect();
+    assert_eq!(tables, ["strata-commands"]);
+}
+
+#[tokio::test]
+async fn a_flatpak_is_not_offered_the_terminal() {
+    let r = rig();
+    let mut a = asker(APP, OWNER);
+    a.sandboxed = true;
+    let (_, results) = r.batch.request(&a, &ids(&["projects"])).await.unwrap();
+    assert_eq!(results["projects"].omitted, ["terminal"]);
+    let lines = r.card().await["body"]["items"][0]["lines"].clone();
+    assert_eq!(lines, json!(grants::PROJECTS.lines("Agents", true).0));
+    assert_eq!(lines.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn one_card_an_app_and_eight_apps() {
+    let r = rig();
+    r.ask(&["projects"]).await.unwrap();
+    assert!(matches!(
+        r.ask(&["attention"]).await,
+        Err(Refused::InUse(_))
+    ));
+    for i in 1..PENDING_APPS_MAX {
+        r.batch
+            .request(
+                &asker(&format!("org.example.A{i}"), &format!(":1.{}", 20 + i)),
+                &ids(&["projects"]),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        r.batch
+            .request(&asker("org.example.Late", ":1.99"), &ids(&["projects"]))
+            .await,
+        Err(Refused::TooMany(_))
+    ));
+}
+
+#[tokio::test]
+async fn an_answer_given_meanwhile_stands() {
+    let r = rig();
+    r.ask(&["projects", "attention"]).await.unwrap();
+    // Its own card answered first.
+    r.set("strata-projects", "projects", "yes");
+    r.answer(0, json!({"answer": "deny"})).await;
+    let (_, _, results) = r.answered().await.remove(0);
+    assert_eq!(result(&results, "projects"), ("approved", Some("stored")));
+    assert_eq!(result(&results, "attention"), ("denied", None));
+    let tables: Vec<String> = r.answers().into_iter().map(|a| a.0).collect();
+    assert_eq!(tables, ["strata-attention"]);
+}
+
+#[tokio::test]
+async fn the_card_goes_with_its_app() {
+    let r = rig();
+    r.ask(&["projects"]).await.unwrap();
+    r.card().await;
+    r.batch.owner_gone(OWNER);
+    r.no_cards().await;
+    assert!(r.answers().is_empty());
+    assert!(r.signals.0.lock().unwrap().is_empty());
+    // Room again.
+    r.ask(&["projects"]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_store_that_does_not_answer_asks_nothing() {
+    let r = rig_with(
+        Store {
+            broken: true,
+            ..Store::default()
+        },
+        &[],
+    );
+    let (request, results) = r.ask(&["projects"]).await.unwrap();
+    assert_eq!(request, 0);
+    assert_eq!(result(&results, "projects"), ("pending", Some("store")));
+}
+
+#[tokio::test]
+async fn the_commands_row_lists_the_commands_set() {
+    let r = rig();
+    r.batch.use_command_labels(Arc::new(|app: &str| {
+        if app == APP {
+            vec!["New session".into(), "Resume".into()]
+        } else {
+            Vec::new()
+        }
+    }));
+    r.ask(&["commands"]).await.unwrap();
+    assert_eq!(
+        r.card().await["body"]["items"][0]["lines"],
+        json!(["New session", "Resume"])
+    );
+}

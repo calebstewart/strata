@@ -269,6 +269,8 @@ The kinds of dialog, each with its `body` and its `results` on a 0 answer:
 
 - **`background`** (Background, #297: an app the frontend found running with no window; shown on the same card): `body` is `{"name": string}`, the app's display name from the frontend, plain text. Answer 0 with `results` `{"result": 0 | 1 | 2}`: 0 stops the app and forbids it from running in the background (the frontend stores "no" and kills the instance), 1 always allows it, 2 allows this instance only. Any other answer, or none, is 2.
 
+- **`permissions`** ([Permissions1](external-permissions.md): an app asks for several of strata's permissions at once; shown on the same card): `body` is `{"title": string, "subtitle": string, "items": [{"id": string, "name": string, "lines": [string]}], "granted": [{"id": string, "name": string, "by": "stored" | "nix"}]}`, all plain text. `items` are the grants to ask about, each with its own card's lines; `granted` those the app has already, shown locked. Answer 0 with `results` `{"answer": "allow", "allowed": [id, …]}` (the ticked rows; the others store nothing) or `{"answer": "deny"}` (every row), or 1 for Not now (nothing stored). A 0 of another shape is taken as Not now.
+
 - **`hyprland`** (Hyprland's own dialogs, #456, asked with [`dialog.ask`](#hyprlands-dialogs); shown on the same card): `body` is `{"title": string, "appTitle": string, "text": string, "buttons": [string], "window": {"address": string, "class": string, "title": string, "pid": int} | null}`. `text` is Hyprland's, which may hold `<b>`, `<i>` and `<br/>`: show those, and the rest as plain text. `window` is set for a not-responding dialog, the window whose "title - class" the text holds (two buttons: Terminate, then Wait); `appId` is then its class. Answer 0 with `results` `{"button": int}`, the index of the chosen one in `buttons`, or 1 for none. Never 2: that is "not shown", and the real hyprland-dialog runs.
 
 Apps running in the background are listed in the [`background` part](#parts) and stopped with:
@@ -1608,7 +1610,7 @@ The design viewer is started by strata-core, through `terminal.launcher` as `app
 
 | Field | Meaning |
 |---|---|
-| `kind` | Which dialog, named by the interface that asks it; `body` is per kind: `access`, `shortcuts`, `background` or `hyprland`. |
+| `kind` | Which dialog, named by the interface that asks it; `body` is per kind: `access`, `shortcuts`, `background`, `permissions` or `hyprland`. |
 | `appId` | The asking app's id as the portal frontend gives it; empty for most unsandboxed apps. From the app: show it as plain text. |
 | `parent` | The frontend's `parent_window` (`wayland:<handle>`, or empty). Informational: a layer surface cannot be transient for it. |
 | `monitor` | The monitor to centre the dialog on: the one showing the app's most recently focused window, else the focused one; `null` when Hyprland cannot say (use the focused screen). |

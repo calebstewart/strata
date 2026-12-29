@@ -158,8 +158,8 @@ pub const QUERY_MAX: usize = 256;
 pub const BACK: &str = "back";
 pub const CLOSED: &str = "closed";
 pub const EXPIRED: &str = "expired";
-pub const CARD_TITLE: &str = "Add commands to the palette?";
-pub const CARD_SUBTITLE: &str = "They show in the palette while the app runs.";
+pub const CARD_TITLE: &str = crate::grants::COMMANDS_TITLE;
+pub const CARD_SUBTITLE: &str = crate::grants::COMMANDS_SUBTITLE;
 
 /// One command, cleaned.
 #[derive(Debug, Clone, PartialEq)]
@@ -696,6 +696,16 @@ impl Commands {
     pub fn attach(&self, grants: Arc<dyn Grants>, signals: Arc<dyn Signals>) {
         let _ = self.grants.set(grants);
         let _ = self.signals.set(signals);
+    }
+
+    /// The labels of the commands `app` set, in its order (none when it
+    /// set none, or is not here).
+    pub fn labels(&self, app: &str) -> Vec<String> {
+        self.lock()
+            .apps
+            .get(app)
+            .map(|a| a.commands.iter().map(|c| c.label.clone()).collect())
+            .unwrap_or_default()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {

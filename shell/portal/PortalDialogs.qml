@@ -16,7 +16,7 @@ QtObject {
     id: root
 
     // The kinds this shell shows (AccessCard's queue, the palette's).
-    readonly property var kinds: ["access", "shortcuts", "background", "hyprland", "appChooser", "fileChooser"]
+    readonly property var kinds: ["access", "shortcuts", "background", "hyprland", "permissions", "appChooser", "fileChooser"]
 
     readonly property var dialogs: StrataState.parts.portalDialogs ?? []
     property var handled: ({})

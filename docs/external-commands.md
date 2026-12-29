@@ -70,6 +70,8 @@ A pending app's commands never show. There is one card for an app: a later `SetC
 
 In the palette's Permissions mode, Tab denies an allowed app, and its commands leave at once (`Approval("denied")`). Shift+Delete forgets the answer, so the app asks again (`Approval("pending")`, and the card). `flatpak permission-reset <app-id>` forgets it too. The row reads "<App> · Palette commands".
 
+**Ahead, with others.** An app can ask for this grant at startup, together with its others, on one card: see [External permissions](external-permissions.md). It is the same grant, stored in the same place, and `Approval` comes as usual.
+
 **Set in Nix** (#524). `programs.strata.permissions.commands."<app-id>" = true;` approves the app with no card (`SetCommands` returns `approved`), and `false` denies it (`denied`). The answer is held in memory and never written to the permission store. Permissions mode lists it as "set in Nix", and Tab and Shift+Delete do nothing to it. See [App permissions](configuration.md#app-permissions).
 
 ## The commands

@@ -55,6 +55,18 @@
 //   Esc         Wait (not responding), else close with no button
 //   Tab         move between the buttons
 //
+// An app's permissions on one card (Permissions1) use it too: a
+// `permissions` dialog lists the grants an app asks for (permissions.js),
+// each with a checkbox, its name and its own card's lines, and those it
+// has already, locked. Its buttons are Allow N, Deny all and Not now. Not
+// now stores nothing, so Esc is Not now:
+//
+//   Space       tick or untick a row, or press a button
+//   Enter       the focused button, else Allow (500 ms after the card
+//               appears)
+//   Esc         not now
+//   Tab, ↑ ↓    move between the rows and the buttons
+//
 // One exclusive card at a time with the polkit card (#359): this one waits
 // while an older polkit request shows (polkit.js), and comes up fresh, not
 // armed, when it is gone.
@@ -74,6 +86,7 @@ import "access.js" as Access
 import "background.js" as Background
 import "dialogs.js" as Dialogs
 import "hyprdialog.js" as HyprDialog
+import "permissions.js" as Batch
 import "shortcuts.js" as Shortcuts
 import "../polkit/polkit.js" as Polkit
 
@@ -95,8 +108,10 @@ PanelWindow {
     readonly property bool isBackground: dialog?.kind === "background"
     // One of Hyprland's dialogs (#456), not a portal's.
     readonly property bool isHyprland: dialog?.kind === "hyprland"
+    // An app's permissions on one card (Permissions1).
+    readonly property bool isPermissions: dialog?.kind === "permissions"
     readonly property var hyprButtons: isHyprland ? HyprDialog.buttons(body) : []
-    readonly property var choices: isShortcuts || isBackground || isHyprland ? [] : body.choices ?? []
+    readonly property var choices: isShortcuts || isBackground || isHyprland || isPermissions ? [] : body.choices ?? []
     readonly property int dialogId: dialog?.id ?? -1
     // An older polkit request has the screen (#359).
     readonly property bool waiting: Polkit.portalWaits(dialog, Polkit.queue(StrataState.parts.polkit), StrataState.parts.notifications?.locked === true)
@@ -125,6 +140,10 @@ PanelWindow {
     property var values: ({})
     // A shortcuts dialog's rows (shortcuts.js).
     property var rows: []
+    // A permissions dialog's rows (permissions.js), and those locked.
+    property var grantRows: []
+    readonly property var lockedRows: isPermissions ? Batch.lockedRows(body) : []
+    readonly property var batchButtons: isPermissions ? Batch.buttons(grantRows) : []
     property bool armed: false
     property bool answering: false
     // Which control has the keyboard: a choice's (or shortcut's) index,
@@ -136,7 +155,7 @@ PanelWindow {
     property int capturing: -1
     property int heldMods: 0
 
-    readonly property int itemCount: isShortcuts ? rows.length : choices.length
+    readonly property int itemCount: isShortcuts ? rows.length : isPermissions ? grantRows.length : choices.length
     readonly property int grantIndex: itemCount
     readonly property int denyIndex: itemCount + 1
 
@@ -158,6 +177,7 @@ PanelWindow {
         endCapture();
         values = Access.initialValues(body);
         rows = isShortcuts ? Shortcuts.initialRows(body) : [];
+        grantRows = isPermissions ? Batch.initialRows(body) : [];
         armed = false;
         answering = false;
         focusIndex = isBackground ? Background.firstFocus : isHyprland ? HyprDialog.firstFocus(body) : -1;
@@ -261,6 +281,32 @@ PanelWindow {
         });
     }
 
+    // A permissions dialog's answer: Batch.allow, deny or dismiss.
+    function answerPermissions(result) {
+        if (!dialog || answering)
+            return;
+        answering = true;
+        StrataState.call("portal.dialog.answer", Batch.answer(dialog.id, result, grantRows), err => {
+            answering = false;
+            if (err)
+                console.warn("strata: portal.dialog.answer failed:", JSON.stringify(err));
+        });
+    }
+
+    function permissionsKey(event) {
+        const key = event.key;
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+        const name = key === Qt.Key_Escape ? "escape" : key === Qt.Key_Backtab || (key === Qt.Key_Tab && shift) ? "backtab" : key === Qt.Key_Tab ? "tab" : key === Qt.Key_Return || key === Qt.Key_Enter ? "enter" : key === Qt.Key_Space ? "space" : key === Qt.Key_Up ? "up" : key === Qt.Key_Down ? "down" : "";
+        if (name === "")
+            return;
+        const r = Batch.key(name, focusIndex, grantRows, armed, event.isAutoRepeat);
+        focusIndex = r.focus;
+        grantRows = r.rows;
+        if (r.result !== null)
+            answerPermissions(r.result);
+        event.accepted = true;
+    }
+
     // A Hyprland dialog's answer: a button's index (Hyprland's), or
     // "close" for none.
     function answerHyprland(result) {
@@ -325,6 +371,10 @@ PanelWindow {
         }
         if (isHyprland) {
             hyprlandKey(event);
+            return;
+        }
+        if (isPermissions) {
+            permissionsKey(event);
             return;
         }
         if (capturing >= 0) {
@@ -606,6 +656,151 @@ PanelWindow {
                     }
                 }
 
+                // A permissions dialog: a row per grant asked for.
+                Repeater {
+                    model: root.isPermissions ? root.grantRows : []
+
+                    Rectangle {
+                        id: grantRow
+
+                        required property var modelData
+                        required property int index
+                        readonly property bool focused: root.focusIndex === index
+
+                        width: content.width
+                        height: grantText.implicitHeight + 2 * Theme.spaceXs
+                        radius: Theme.radiusRow
+                        color: focused ? Theme.surfaceHigh : "transparent"
+
+                        Rectangle {
+                            id: grantTick
+
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spaceS
+                            y: Theme.spaceXs + Theme.hairline
+                            width: Theme.iconSize
+                            height: width
+                            radius: Theme.radiusChip
+                            color: grantRow.modelData.on ? Theme.accent : "transparent"
+                            border.width: Theme.hairline
+                            border.color: grantRow.modelData.on ? Theme.accent : Theme.subtle
+
+                            Text {
+                                anchors.centerIn: parent
+                                visible: grantRow.modelData.on
+                                text: "✓"
+                                color: Theme.background
+                                font: Theme.hint
+                            }
+                        }
+
+                        TapHandler {
+                            onTapped: {
+                                root.focusIndex = grantRow.index;
+                                root.grantRows = Batch.toggled(root.grantRows, grantRow.index);
+                            }
+                        }
+
+                        Column {
+                            id: grantText
+
+                            anchors.left: grantTick.right
+                            anchors.leftMargin: Theme.spaceS
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spaceS
+                            y: Theme.spaceXs
+
+                            Text {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                text: grantRow.modelData.name
+                                color: Theme.foreground
+                                font: Theme.label
+                            }
+                            Repeater {
+                                model: grantRow.modelData.lines
+
+                                Text {
+                                    required property var modelData
+
+                                    width: grantText.width
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
+                                    text: "· " + modelData
+                                    color: Theme.text2
+                                    font: Theme.hint
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // What the app has already: locked.
+                Text {
+                    visible: root.lockedRows.length > 0
+                    textFormat: Text.PlainText
+                    text: "Already allowed"
+                    color: Theme.text3
+                    font: Theme.hint
+                }
+                Repeater {
+                    model: root.lockedRows
+
+                    Item {
+                        id: lockedRow
+
+                        required property var modelData
+
+                        width: content.width
+                        height: Theme.rowHeight
+
+                        Rectangle {
+                            id: lockedTick
+
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Theme.iconSize
+                            height: width
+                            radius: Theme.radiusChip
+                            color: "transparent"
+                            border.width: Theme.hairline
+                            border.color: Theme.muted
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "✓"
+                                color: Theme.text3
+                                font: Theme.hint
+                            }
+                        }
+                        Text {
+                            anchors.left: lockedTick.right
+                            anchors.leftMargin: Theme.spaceS
+                            anchors.right: lockedState.left
+                            anchors.rightMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: lockedRow.modelData.name
+                            color: Theme.text3
+                            font: Theme.label
+                        }
+                        Text {
+                            id: lockedState
+
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spaceS
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: lockedRow.modelData.state
+                            color: Theme.text3
+                            font: Theme.hint
+                        }
+                    }
+                }
+
                 Repeater {
                     model: root.choices
 
@@ -827,6 +1022,25 @@ PanelWindow {
                             }
                         }
 
+                        // A permissions dialog's three.
+                        Repeater {
+                            model: root.batchButtons
+
+                            FocusRing {
+                                required property var modelData
+                                required property int index
+
+                                on: root.focusIndex === root.grantRows.length + index
+                                ChatButton {
+                                    label: modelData.label
+                                    primary: modelData.primary
+                                    tone: Theme.accent
+                                    available: !root.answering && modelData.available
+                                    onClicked: root.answerPermissions(modelData.result)
+                                }
+                            }
+                        }
+
                         // A background dialog's three.
                         Repeater {
                             model: root.isBackground ? Background.buttons : []
@@ -848,7 +1062,7 @@ PanelWindow {
                         }
 
                         FocusRing {
-                            visible: !root.isBackground && !root.isHyprland
+                            visible: !root.isBackground && !root.isHyprland && !root.isPermissions
                             on: root.focusIndex === root.grantIndex
                             ChatButton {
                                 label: root.grantLabel
@@ -859,7 +1073,7 @@ PanelWindow {
                             }
                         }
                         FocusRing {
-                            visible: !root.isBackground && !root.isHyprland
+                            visible: !root.isBackground && !root.isHyprland && !root.isPermissions
                             on: root.focusIndex === root.denyIndex
                             ChatButton {
                                 label: root.body.denyLabel || "Deny"
@@ -878,7 +1092,7 @@ PanelWindow {
                         anchors.right: parent.right
                         y: parent.hintBeside ? buttons.y + (buttons.height - height) / 2 : buttons.y + buttons.height + Theme.spaceS
                         textFormat: Text.PlainText
-                        text: root.isHyprland ? HyprDialog.hint(root.body) : root.isBackground ? "Enter picks · Esc lets it run this time" : root.capturing >= 0 ? "Press the new key · Esc keeps the old" : root.isShortcuts && root.focusIndex >= 0 && root.focusIndex < root.rows.length ? "Space ticks · Enter changes the key" : "Enter allows · Esc denies"
+                        text: root.isHyprland ? HyprDialog.hint(root.body) : root.isPermissions ? Batch.hint(root.focusIndex, root.grantRows) : root.isBackground ? "Enter picks · Esc lets it run this time" : root.capturing >= 0 ? "Press the new key · Esc keeps the old" : root.isShortcuts && root.focusIndex >= 0 && root.focusIndex < root.rows.length ? "Space ticks · Enter changes the key" : "Enter allows · Esc denies"
                         color: root.armed ? Theme.text2 : Theme.text3
                         font: Theme.hint
                     }
