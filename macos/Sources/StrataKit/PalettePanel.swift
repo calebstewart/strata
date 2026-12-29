@@ -8,9 +8,9 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
 
     public init(model: PaletteModel, theme: Theme) {
         self.model = model
-        // Tall enough for the longest list. The rest is clear, and clicks
-        // there go through.
-        let size = NSSize(width: PaletteView.width, height: 480)
+        // Tall enough for the longest list under a message. The rest is
+        // clear, and clicks there go through.
+        let size = NSSize(width: PaletteView.width, height: 520)
         super.init(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -23,7 +23,10 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         appearance = NSAppearance(named: theme.dark ? .darkAqua : .aqua)
-        contentView = NSHostingView(rootView: PaletteView(model: model, theme: theme))
+        let view = NSHostingView(rootView: PaletteView(model: model, theme: theme))
+        // The window keeps its size, or the search field would move.
+        view.sizingOptions = []
+        contentView = view
         delegate = self
     }
 

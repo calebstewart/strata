@@ -8,8 +8,14 @@ final class Icons {
     static let shared = Icons()
 
     private var images: [String: CGImage] = [:]
-    /// Which files' icons `images` has, or will have soon.
-    @ObservationIgnored private var files: [String: URL] = [:]
+    private struct Source: Equatable {
+        var file: URL
+        /// Changes when the app is updated in place.
+        var modified: Date?
+    }
+
+    /// Where the icons `images` has, or will have soon, are from.
+    @ObservationIgnored private var sources: [String: Source] = [:]
     @ObservationIgnored private var loading: Task<Void, Never>?
 
     /// `nil` until it is drawn.
@@ -17,17 +23,34 @@ final class Icons {
 
     /// Draws the icons of the apps it does not have, one after the other.
     func load(_ apps: [App]) {
-        // A link's own icon has an arrow on it. And an app that Nix updated
-        // is a link to another place.
-        let new = apps.map { (key: $0.key, file: $0.url.resolvingSymlinksInPath()) }
-            .filter { files[$0.key] != $0.file }
+        load(apps.map { ($0.key, $0.url) })
+    }
+
+    /// Draws the icon of an app that is not in the usual folders, but has a
+    /// window.
+    func find(_ key: String) {
+        guard sources[key] == nil,
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: key)
+        else { return }
+        load([(key, url)])
+    }
+
+    private func load(_ apps: [(key: String, url: URL)]) {
+        let new = apps.map { app in
+            // A link's own icon has an arrow on it. And an app that Nix
+            // updated is a link to another place.
+            let file = app.url.resolvingSymlinksInPath()
+            let attributes = try? FileManager.default.attributesOfItem(
+                atPath: file.appending(path: "Contents/Info.plist").path)
+            return (app.key, Source(file: file, modified: attributes?[.modificationDate] as? Date))
+        }.filter { sources[$0.0] != $0.1 }
         guard !new.isEmpty else { return }
-        for (key, file) in new { files[key] = file }
+        for (key, source) in new { sources[key] = source }
         let before = loading
         loading = Task(priority: .utility) {
             await before?.value
-            for (key, file) in new {
-                images[key] = await Self.draw(file)
+            for (key, source) in new {
+                if let image = await Self.draw(source.file) { images[key] = image }
             }
         }
     }

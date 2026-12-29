@@ -54,6 +54,7 @@ palette.onOpenChange = { open in
         panel.orderOut(nil)
     }
 }
+palette.frontWindow = frontWindow
 daemon.onConnected = { palette.update(connected: $0) }
 daemon.onParts = { parts in
     if let projects = parts.projects { palette.update(projects: projects) }

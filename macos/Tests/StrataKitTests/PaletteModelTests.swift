@@ -22,7 +22,11 @@ final class FakeBackend: PaletteBackend {
     var open: [Window] = []
     var focused: [String] = []
     var paths: [String] = []
-    func windows() async throws -> [Window] { open }
+    var windowsDelay: Duration?
+    func windows() async throws -> [Window] {
+        if let windowsDelay { try await Task.sleep(for: windowsDelay) }
+        return open
+    }
     func focus(window address: String) async throws { focused.append(address) }
     func open(path: String) async throws { paths.append(path) }
     func open(project id: Int) async throws {
@@ -36,7 +40,11 @@ final class FakeApps: AppSource {
     var apps: [App] = []
     var opened: [String] = []
     func installed() async -> [App] { apps }
-    func open(_ app: App) async throws { opened.append(app.name) }
+    var delay: Duration?
+    func open(_ app: App) async throws {
+        opened.append(app.name)
+        if let delay { try await Task.sleep(for: delay) }
+    }
 }
 
 @Suite struct PaletteModelTests {
@@ -213,19 +221,77 @@ final class FakeApps: AppSource {
     }
 
     @Test func windowsThatComeLaterDoNotMoveASelectionMadeByHand() async {
+        backend.open = [Window(address: "7", app: "a", title: "late", workspace: "1")]
+        backend.windowsDelay = .milliseconds(100)
         model.open()
-        await settle()
+        while model.rows.isEmpty { await pause() }
+        #expect(!names.contains("late"))
         model.move(.down)
-        model.close()
-        backend.open = [Window(address: "7", app: "a", title: "first", workspace: "1")]
-        model.open()
         await settle()
-        #expect(model.selected == "project 2")
-        model.move(.down)
-        apps.apps = [Self.notes]
-        model.update(projects: [Project(id: 3, name: "gamma", path: "/c")])
-        await settle()
+        #expect(names.contains("late"))
         #expect(model.selected == "project 3")
+    }
+
+    @Test func aBetterMatchThatComesLaterIsSelected() async {
+        backend.open = [Window(address: "7", app: "a", title: "late", workspace: "1")]
+        backend.windowsDelay = .milliseconds(100)
+        model.update(projects: [Project(id: 1, name: "alpha", path: "/a", active: true)])
+        model.open()
+        while model.rows.isEmpty { await pause() }
+        #expect(model.selected == "project 1")
+        await settle()
+        #expect(model.selected == "window 7")
+    }
+
+    @Test func enterAloneLeavesTheWindowInFront() async {
+        backend.open = ["7", "8"].map {
+            Window(address: $0, app: "a", title: "t\($0)", workspace: "1")
+        }
+        model.frontWindow = { "7" }
+        model.update(projects: [])
+        model.open()
+        await settle()
+        #expect(names == ["t8", "t7"])
+    }
+
+    @Test func windowsAreReadWhenTheDaemonComesBack() async {
+        backend.open = [Window(address: "7", app: "a", title: "late", workspace: "1")]
+        model.update(connected: false)
+        model.open()
+        await settle()
+        model.update(connected: true)
+        await settle()
+        #expect(names.contains("late"))
+    }
+
+    @Test func typingWhileAnAppOpensStartsOver() async {
+        apps.apps = [Self.notes]
+        apps.delay = .milliseconds(100)
+        model.open()
+        await settle()
+        async let first: Void = model.choose("app /System/Applications/Notes.app")
+        await pause()
+        model.query = "gam"
+        await model.choose()
+        #expect(backend.opened == [3])
+        model.open()
+        model.query = "be"
+        await first
+        #expect(model.isOpen)
+        #expect(model.query == "be")
+    }
+
+    @Test func saysWhatIsSlowToOpen() async {
+        apps.apps = [Self.notes]
+        apps.delay = .milliseconds(600)
+        model.open()
+        await settle()
+        async let chosen: Void = model.choose("app /System/Applications/Notes.app")
+        for _ in 0..<50 where model.message == nil { await pause() }
+        #expect(model.message == "Opening Notes…")
+        await chosen
+        #expect(!model.isOpen)
+        #expect(model.message == nil)
     }
 
     @Test func aTypedPathOpensAsAProject() async {

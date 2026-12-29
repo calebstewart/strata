@@ -36,5 +36,6 @@ import Testing
         #expect(apps.first?.key == "ghostty")
         #expect(apps[1].key == apps[1].url.path)
         #expect(apps[2].alias == "Code")
+        #expect(apps[3].alias == "")
     }
 }

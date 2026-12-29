@@ -4,7 +4,8 @@ import AppKit
 public nonisolated struct App: Equatable, Sendable {
     /// What the Finder calls it.
     public var name: String
-    /// What it calls itself, where that differs (Visual Studio Code: Code).
+    /// Its other names, to search: its file's (Voice Memos: VoiceMemos) and
+    /// what it calls itself (Visual Studio Code: Code).
     public var alias: String
     /// Its bundle identifier, or its path without one.
     public var key: String
@@ -47,15 +48,15 @@ public final class InstalledApps: AppSource {
     /// The apps in `folders` and the folders directly in them, by name.
     nonisolated static func scan(_ folders: [URL]) -> [App] {
         var found: [App] = []
-        var names: Set<String> = []
+        var files: Set<String> = []
         var keys: Set<String> = []
         func add(_ url: URL) {
-            // By name too: home-manager's setups often put a launcher with an
-            // identifier of its own beside each app.
-            guard let app = app(at: url), !names.contains(app.name.lowercased()),
-                !keys.contains(app.key)
+            // By file name too: home-manager's setups often put a launcher
+            // with an identifier of its own beside each app.
+            let file = url.lastPathComponent.lowercased()
+            guard let app = app(at: url), !files.contains(file), !keys.contains(app.key)
             else { return }
-            names.insert(app.name.lowercased())
+            files.insert(file)
             keys.insert(app.key)
             found.append(app)
         }
@@ -87,10 +88,13 @@ public final class InstalledApps: AppSource {
                 as? [String: Any],
             info["LSBackgroundOnly"] as? Bool != true
         else { return nil }
-        let name = url.deletingPathExtension().lastPathComponent
-        let own = (info["CFBundleDisplayName"] ?? info["CFBundleName"]) as? String ?? ""
+        let file = url.deletingPathExtension().lastPathComponent
+        // Ends in .app only if the Finder is set to show that.
+        var name = FileManager.default.displayName(atPath: url.path)
+        if name.hasSuffix(".app") { name.removeLast(4) }
+        let own = (info["CFBundleDisplayName"] ?? info["CFBundleName"]) as? String ?? file
         return App(
-            name: name, alias: own == name ? "" : own,
+            name: name, alias: Set([file, own]).subtracting([name]).sorted().joined(separator: " "),
             key: info["CFBundleIdentifier"] as? String ?? url.path, url: url)
     }
 

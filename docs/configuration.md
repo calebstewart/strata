@@ -931,7 +931,7 @@ The binds so far are `previous-project`, on `Mod+Tab`, and `palette`, on `Mod+Sp
 
 Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with the main mode of your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it.
 
-The palette searches projects, windows and apps, ranked as on Linux by match and by what you pick often. `Enter` opens the selected one, `↓` `↑`, `Ctrl+N` `Ctrl+P` or `Ctrl+J` `Ctrl+K` move, and `Esc` or a click outside closes. An absolute path (`/…` or `~/…`) opens as a project. Apps come from `/Applications`, `~/Applications`, `/System/Applications` and the folders directly in them; one that is running comes to the front instead of starting again. Without the daemon, only apps are listed.
+The palette searches projects, windows and apps, ranked as on Linux by match and by what you pick often. `Enter` opens the selected one, `↓` `↑`, `Ctrl+N` `Ctrl+P` or `Ctrl+J` `Ctrl+K` move, and `Esc` or a click outside closes. An absolute path (`/…` or `~/…`) opens as a project. Apps come from `/Applications`, `~/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications` and the folders directly in them, and the Finder; one that is running comes to the front instead of starting again. Without the daemon, only apps are listed.
 
 Not there: apps' own actions ("Firefox: New Private Window"), which macOS apps do not declare.
 

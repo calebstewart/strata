@@ -32,6 +32,7 @@ public struct PaletteView: View {
                 Text(message)
                     .font(.system(size: 14))
                     .foregroundStyle(Color(hex: theme.text2))
+                    .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 16)
@@ -117,14 +118,17 @@ struct PaletteRow: View {
     }
 
     @ViewBuilder private func icon(_ app: String) -> some View {
-        if let icon = Icons.shared.of(app) { Image(decorative: icon, scale: 2) }
+        if let icon = Icons.shared.of(app) {
+            Image(decorative: icon, scale: 2)
+        } else {
+            Color.clear.onAppear { Icons.shared.find(app) }
+        }
     }
 
     private var detail: String {
         switch row.entry.target {
         case .project(let project): (project.path as NSString).abbreviatingWithTildeInPath
-        case .app(let app): app.alias
-        case .window, .path: ""
+        case .window, .app, .path: ""
         }
     }
 

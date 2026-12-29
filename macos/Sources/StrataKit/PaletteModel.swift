@@ -61,23 +61,27 @@ public final class PaletteModel {
     public var query = "" {
         didSet {
             guard query != oldValue else { return }
-            failure = nil
-            picked = false
+            begin()
             refresh()
         }
     }
     public private(set) var rows: [Row] = []
     public private(set) var selected: String?
     /// Why there is nothing to show, or what went wrong.
-    public var message: String? { failure ?? status }
+    public var message: String? { failure ?? opening ?? status }
     /// Why the chosen entry did not open. It stays until something is typed.
     private var failure: String?
+    /// What is taking its time to open.
+    private var opening: String?
     private var status: String?
     public private(set) var isOpen = false
     public private(set) var connected = false
 
     /// Called when the palette opened or closed itself.
     @ObservationIgnored public var onOpenChange: (Bool) -> Void = { _ in }
+
+    /// Tells which window is in front, by its address.
+    @ObservationIgnored public var frontWindow: () -> String? = { nil }
 
     @ObservationIgnored private weak var backend: (any PaletteBackend)?
     @ObservationIgnored private let installed: any AppSource
@@ -92,9 +96,11 @@ public final class PaletteModel {
     @ObservationIgnored private var picked = false
     @ObservationIgnored private var reading: [Task<Void, Never>] = []
     @ObservationIgnored private var choosing = false
-    /// Counts the times it opened: an answer may come after it was closed
-    /// and opened again.
-    @ObservationIgnored private var session = 0
+    /// Counts the searches: what was chosen in one may only answer after the
+    /// palette was opened again, or something else typed.
+    @ObservationIgnored private var search = 0
+    /// The window that was in front when it opened.
+    @ObservationIgnored private var front: String?
 
     public init(backend: any PaletteBackend, apps: any AppSource) {
         self.backend = backend
@@ -110,7 +116,18 @@ public final class PaletteModel {
     public func update(connected: Bool) {
         self.connected = connected
         failure = nil
-        if isOpen { refresh() }
+        guard isOpen else { return }
+        refresh()
+        if connected { reading.append(Task { await readWindows() }) }
+    }
+
+    /// Starts another search, which nothing chosen before has a say in.
+    private func begin() {
+        search += 1
+        choosing = false
+        failure = nil
+        opening = nil
+        picked = false
     }
 
     public func toggle() {
@@ -120,13 +137,12 @@ public final class PaletteModel {
     public func open() {
         guard !isOpen else { return }
         isOpen = true
-        session += 1
+        front = frontWindow()
         query = ""
-        failure = nil
+        begin()
         // What was shown last time would flash before the new ranking.
         rows = []
         selected = nil
-        picked = false
         refresh()
         // Neither is followed while it is closed.
         reading = [Task { await readWindows() }, Task { await readApps() }]
@@ -165,22 +181,32 @@ public final class PaletteModel {
     /// Opens the selected entry. The palette closes once it is open, and stays
     /// to say why if it could not be.
     public func choose(_ id: String? = nil) async {
-        let session = session
+        let search = search
         if id == nil { await ranked() }
-        guard isOpen, session == self.session, !choosing,
+        guard isOpen, search == self.search, !choosing,
             let row = rows.first(where: { $0.id == id ?? selected })
         else { return }
         selected = row.id
         picked = true
         choosing = true
-        defer { if session == self.session { choosing = false } }
+        let slow = Task {
+            try await Task.sleep(for: .milliseconds(300))
+            if search == self.search { opening = "Opening \(row.entry.label)…" }
+        }
+        defer {
+            slow.cancel()
+            if search == self.search {
+                choosing = false
+                opening = nil
+            }
+        }
         do {
             try await open(row.entry.target)
         } catch {
-            if session == self.session { failure = text(of: error) }
+            if search == self.search { failure = text(of: error) }
             return
         }
-        if session == self.session { close() }
+        if search == self.search { close() }
         if let usage = row.entry.usage {
             try? await backend?.record(kind: usage.kind, key: usage.key)
         }
@@ -241,9 +267,9 @@ public final class PaletteModel {
                 .filter { entries.indices.contains($0.index) }
                 .map { Row(entry: entries[$0.index], positions: Set($0.positions)) }
             if query.isEmpty {
-                // The project in front last, so that Enter alone goes
-                // somewhere else.
-                found = found.filter { !$0.isInFront } + found.filter(\.isInFront)
+                // The project and window in front last, so that Enter alone
+                // goes somewhere else.
+                found = found.filter { !isInFront($0.entry) } + found.filter { isInFront($0.entry) }
             }
             if let path = Entry(path: query) { found.insert(Row(entry: path), at: 0) }
         } catch {
@@ -251,6 +277,7 @@ public final class PaletteModel {
             problem = text(of: error)
             found = apps.filter {
                 query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+                    || $0.alias.localizedCaseInsensitiveContains(query)
             }.map { Row(entry: Entry($0)) }
         }
         guard !Task.isCancelled else { return }
@@ -262,13 +289,15 @@ public final class PaletteModel {
         }
     }
 
+    private func isInFront(_ entry: Entry) -> Bool {
+        switch entry.target {
+        case .project(let project): project.active
+        case .window(let window): window.address == front
+        case .app, .path: false
+        }
+    }
+
     private func text(of error: any Error) -> String {
         (error as? CallError)?.message ?? error.localizedDescription
-    }
-}
-
-extension PaletteModel.Row {
-    fileprivate var isInFront: Bool {
-        if case .project(let project) = entry.target { project.active } else { false }
     }
 }
