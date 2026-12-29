@@ -226,6 +226,79 @@ pub trait Grants: Send + Sync {
 pub struct Caller {
     pub flatpak: Option<String>,
     pub unit: Option<String>,
+    /// The id xdg-desktop-portal reads off its unit ([`portal_unit_id`]).
+    pub portal_id: Option<String>,
+    /// A Flatpak with every device (`--device=all`).
+    pub all_devices: bool,
+}
+
+impl Caller {
+    /// Whether xdg-desktop-portal looks this caller up as `app`, and so
+    /// reads an answer stored for it: a Flatpak (whose claim was checked), or
+    /// a host process in a unit the portal reads as `app`, which has a
+    /// desktop entry (`has_entry`). Owning the bus name says nothing to the
+    /// portal. An id the app registered itself
+    /// (`org.freedesktop.host.portal.Registry`) cannot be seen from here.
+    pub fn portal_knows(&self, app: &str, has_entry: impl Fn(&str) -> bool) -> bool {
+        !app.is_empty()
+            && match &self.flatpak {
+                Some(f) => f == app,
+                None => self.portal_id.as_deref() == Some(app) && has_entry(app),
+            }
+    }
+}
+
+/// The app id xdg-desktop-portal 1.22.1 reads for a host process from its
+/// `/proc/<pid>/cgroup` (`src/xdp-app-info-host.c`): of the outermost unit
+/// under the user's manager (`sd_pid_get_user_unit`), by systemd's names for
+/// apps. [`crate::tray::scope_app_id`] is looser (any unit, any random part,
+/// the id after the last dash), which will not do here: where the two differ,
+/// the portal would look elsewhere for the answer. None for a Snap, which
+/// the portal calls `snap.<name>`.
+pub fn portal_unit_id(cgroup: &str) -> Option<String> {
+    if cgroup.contains("/snap.") {
+        return None;
+    }
+    let path = cgroup.lines().rev().find_map(|l| l.strip_prefix("0::"))?;
+    let mut parts = path
+        .trim()
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .skip_while(|p| p.ends_with(".slice"));
+    let manager = parts.next()?;
+    if !(manager.starts_with("user@") && manager.ends_with(".service")) {
+        return None;
+    }
+    let unit = parts.find(|p| !p.ends_with(".slice"))?;
+    let alnum = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric());
+    let name = unit.strip_prefix("app-")?;
+    let name = if let Some(base) = name.strip_suffix(".scope") {
+        // app[-<launcher>]-<id>-<random>.scope
+        let (head, random) = base.rsplit_once('-')?;
+        if !alnum(random) {
+            return None;
+        }
+        head
+    } else {
+        // app[-<launcher>]-<id>[@<random>|-autostart].service. The launcher
+        // is taken first, so it is what an `-autostart` alone leaves.
+        name.strip_suffix(".service")?
+    };
+    let id = match name.split_once('-') {
+        Some((launcher, id)) if !launcher.is_empty() && alnum(launcher) && !id.is_empty() => id,
+        _ => name,
+    };
+    let id = if unit.ends_with(".service") {
+        id.rsplit_once('@')
+            .filter(|(_, random)| alnum(random))
+            .map(|(id, _)| id)
+            .or_else(|| id.strip_suffix("-autostart"))
+            .filter(|id| !id.is_empty())
+            .unwrap_or(id)
+    } else {
+        id
+    };
+    crate::tray::unescape(id).filter(|id| !id.is_empty())
 }
 
 pub type CallerOf = Arc<dyn Fn(u32) -> Caller + Send + Sync>;
@@ -235,11 +308,14 @@ pub type AppName = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// The daemon's [`CallerOf`]: `.flatpak-info`, then `/proc/<pid>/cgroup`.
 pub fn proc_caller_of(sandbox: Arc<dyn crate::portal::background::Sandbox>) -> CallerOf {
-    Arc::new(move |pid| Caller {
-        flatpak: sandbox.app_of(i64::from(pid)),
-        unit: std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
-            .ok()
-            .and_then(|c| crate::tray::scope_app_id(&c)),
+    Arc::new(move |pid| {
+        let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+        Caller {
+            flatpak: sandbox.app_of(i64::from(pid)),
+            unit: crate::tray::scope_app_id(&cgroup),
+            portal_id: portal_unit_id(&cgroup),
+            all_devices: sandbox.all_devices(i64::from(pid)),
+        }
     })
 }
 
@@ -419,11 +495,27 @@ pub async fn left(connection: &Connection, sender: &str) -> bool {
 pub struct Store {
     proxy: PermissionStoreProxy<'static>,
     table: &'static str,
+    /// Whether the id's data, shared by every app under it, is strata's to
+    /// write (the label).
+    own: bool,
 }
 
 impl Store {
     pub fn new(proxy: PermissionStoreProxy<'static>, table: &'static str) -> Self {
-        Self { proxy, table }
+        Self {
+            proxy,
+            table,
+            own: true,
+        }
+    }
+
+    /// A table of xdg-desktop-portal's: only the app's answer is written.
+    pub fn portal(proxy: PermissionStoreProxy<'static>, table: &'static str) -> Self {
+        Self {
+            proxy,
+            table,
+            own: false,
+        }
     }
 }
 
@@ -459,11 +551,116 @@ impl Grants for Store {
             self.proxy
                 .set_permission(self.table, true, key, app, &[value])
                 .await?;
+            if !self.own {
+                return Ok(());
+            }
             let mut data = HashMap::new();
             data.insert("label", Value::from(label));
             self.proxy
                 .set_value(self.table, true, key, &Value::from(data))
                 .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(u: &str) -> Option<String> {
+        portal_unit_id(&format!(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/{u}\n"
+        ))
+    }
+
+    #[test]
+    fn the_portal_reads_ids_off_units() {
+        for (u, id) in [
+            (
+                "app-strata-org.example.Agents-17.scope",
+                "org.example.Agents",
+            ),
+            ("app-org.example.Agents-17.scope", "org.example.Agents"),
+            ("app-firefox-17.scope", "firefox"),
+            ("app-strata-firefox-.scope", "firefox"),
+            ("app-nm\\x2dapplet-17.scope", "nm-applet"),
+            (
+                "app-strata-org.gnome.Nautilus\\x2dPreview-3.scope",
+                "org.gnome.Nautilus-Preview",
+            ),
+            ("app-Hyprland-steam@9f3.service", "steam"),
+            (
+                "app-strata-org.example.Agents.service",
+                "org.example.Agents",
+            ),
+            ("app-org.example.Agents.service", "org.example.Agents"),
+            (
+                "app-org.example.Agents-autostart.service",
+                "org.example.Agents",
+            ),
+            (
+                "app-gnome-org.example.Agents-autostart.service",
+                "org.example.Agents",
+            ),
+            // Not as scope_app_id reads them.
+            ("app-Hyprland-steam-launch-1.scope", "steam-launch"),
+            ("app-firefox-autostart.service", "autostart"),
+        ] {
+            assert_eq!(unit(u).as_deref(), Some(id), "{u}");
+        }
+        for none in [
+            "app-x.scope",
+            "app-strata-org.example.Agents-a_b.scope",
+            "dbus.service",
+            "strata-org.example.Agents-1.scope",
+            "app-.service",
+            "app-strata-org.example.Agents-1.slice",
+        ] {
+            assert_eq!(unit(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn the_portal_reads_the_outermost_unit_of_the_users_manager() {
+        assert_eq!(
+            unit("app-strata-a.b-1.scope/app-strata-c.d-2.scope").as_deref(),
+            Some("a.b")
+        );
+        assert_eq!(
+            unit("app-strata.slice/app-strata-a.b-1.scope/sub").as_deref(),
+            Some("a.b")
+        );
+        for none in [
+            "",
+            "0::/",
+            "0::/user.slice/user-1000.slice/session-2.scope",
+            "0::/system.slice/app-strata-a.b-1.scope",
+            "0::/user.slice/user-1000.slice/user@1000.service/init.scope",
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.a.b-1.scope",
+        ] {
+            assert_eq!(portal_unit_id(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn whom_the_portal_knows() {
+        let host = |id: Option<&str>| Caller {
+            portal_id: id.map(str::to_owned),
+            // What the other services go by is not enough.
+            unit: Some("a.b".into()),
+            ..Caller::default()
+        };
+        assert!(host(Some("a.b")).portal_knows("a.b", |id| id == "a.b"));
+        assert!(!host(Some("a.b")).portal_knows("a.b", |_| false));
+        assert!(!host(Some("c.d")).portal_knows("a.b", |_| true));
+        assert!(!host(None).portal_knows("a.b", |_| true));
+        // The empty id is every app the portal cannot tell.
+        assert!(!host(Some("")).portal_knows("", |_| true));
+        let flatpak = Caller {
+            flatpak: Some("a.b".into()),
+            ..Caller::default()
+        };
+        assert!(flatpak.portal_knows("a.b", |_| false));
+        assert!(!flatpak.portal_knows("c.d", |_| true));
     }
 }

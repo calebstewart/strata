@@ -237,6 +237,27 @@ fn flatpak_info_gives_the_app_and_instance() {
 }
 
 #[test]
+fn flatpak_devices_are_read_from_the_context() {
+    let info = |devices: &str| {
+        format!("[Application]\nname=a.b\n\n[Context]\nshared=network;\ndevices={devices}\n")
+    };
+    assert!(flatpak_all_devices(&info("all;")));
+    assert!(flatpak_all_devices(&info("dri;all;")));
+    assert!(!flatpak_all_devices(&info("dri;kvm;")));
+    assert!(!flatpak_all_devices(&info("!all;")));
+    assert!(!flatpak_all_devices("[Application]\nname=a.b\n"));
+    // A condition may hold: see flatpak_all_devices.
+    assert!(flatpak_all_devices(&info(
+        "input;all;if:all:!has-input-device;"
+    )));
+    assert!(!flatpak_all_devices(&info(
+        "dri;input;if:input:has-input-device;"
+    )));
+    // Only the context's.
+    assert!(!flatpak_all_devices("[Other]\ndevices=all;\n"));
+}
+
+#[test]
 fn background_apps_need_an_instance() {
     let entry = |pairs: &[(&str, &str)]| -> Map<String, Value> {
         pairs

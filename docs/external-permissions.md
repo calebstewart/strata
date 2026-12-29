@@ -4,6 +4,8 @@ An app built on several of strata's surfaces would otherwise see one Access card
 
 Each item on the card is the same grant its surface's own card gives, described in the same words, and stored in the same place in the XDG permission store. The palette's Permissions mode lists and revokes it as before. The card adds no new kind of permission and no new way to manage one.
 
+It can also ask for two of the portals' permissions, the camera and screenshots, for an app the portal can identify: see [The portals' permissions](#the-portals-permissions).
+
 ## The service
 
 | | |
@@ -55,8 +57,33 @@ Errors are `art.calebstew.Strata.Permissions1.Error.` followed by:
 | `attention` | the urgent pulse of a [badge](external-badges.md#urgent-needs-your-approval-once) | "Let <App> ask for your attention?" |
 | `commands` | [palette commands](external-commands.md#approval) | "Add commands to the palette?" |
 | `share` | [share targets](external-share.md#approval), listed in a capture's Send to… | "Let <App> receive what you share?" |
+| `camera` | the Camera portal | the portal's: "Allow <App> to Use the Camera?" |
+| `screenshot` | the Screenshot portal, for one taken without you choosing it | the portal's: "Allow <App> to Take Screenshots?" |
 
-An overlay tile's grant is one per tile, and its card names the tile, so tiles are not asked for here. The portals' own permissions (camera, notifications, …) are not either: xdg-desktop-portal asks for those itself.
+An overlay tile's grant is one per tile, and its card names the tile, so tiles are not asked for here.
+
+### The portals' permissions
+
+`camera` and `screenshot` are xdg-desktop-portal's. The card stores the answer where the portal keeps its own, and an approved app then calls the portal as usual and gets its answer without a card. strata asks for them only where the portal would read that answer:
+
+| The app | `camera` | `screenshot` |
+|---|---|---|
+| A Flatpak | asked | asked |
+| A Flatpak with `--device=all` | `unsupported`, `direct` | asked |
+| Not sandboxed, in a systemd unit named for it, with a `<app-id>.desktop` whose program is installed | asked | asked |
+| Not sandboxed, known only by its bus name | `unsupported`, `unidentified` | `unsupported`, `unidentified` |
+
+This is settled first, whatever Nix or the store say. An app that gets `unsupported` can still use the portal, which asks on its own card.
+
+- **The unit.** Owning a bus name is enough for strata's own permissions, but says nothing to the portal, which reads an unsandboxed app's id off its unit: `app-<launcher>-<app-id>-<random>.scope` or `app-<launcher>-<app-id>.service`, with `-` in the id written `\x2d` ([systemd's names](https://systemd.io/DESKTOP_ENVIRONMENTS/#xdg-standardization-for-applications)). strata's launcher starts apps in such a unit. From a terminal: `systemd-run --user --scope --unit=app-dev-org.example.Tracker-1.scope tracker`.
+- **`org.freedesktop.host.portal.Registry`.** strata cannot see an id an app registered with the portal itself. Such an app without a unit of its own gets `unidentified`, and one that registers another id than its unit's is asked about here, but the portal does not read the answer. The portal's documentation expects to deprecate that interface in favour of units.
+- **`--device=all`** gives a Flatpak the camera without the portal, so denying it here would stop nothing. One that has it on a condition (`--device-if=all:…`) is treated the same.
+- **Ask every time.** When you set one to ask in the palette's Permissions mode, it is left off the card (`pending`, reason `ask`), and the portal keeps asking.
+- **The portal's card.** If the portal is already asking for the same permission, its card stays up, and its answer replaces the one given here.
+
+This spares cards. It is not a security boundary for an app outside a sandbox, which can open the camera, name its own unit or write to the permission store itself.
+
+The other portals' permissions are not asked for here. A Flatpak that asks to run in the background, for one, is allowed by the portal without a card unless you said otherwise, so there is nothing to spare.
 
 ## Who the app is
 
@@ -66,8 +93,8 @@ An overlay tile's grant is one per tile, and its card names the tile, so tiles a
 
 `Request` shows one card, "Let <App> use these?", with a row for each item still to ask about. A row has the grant's name and its own card's lines word for word (a Flatpak's `projects` row leaves out the terminal, as its own card does, and a `share` row lists the targets the app has set, if it set any). Every row starts ticked. The grants the app already has are listed below them, locked, as "Allowed" or "Set in Nix".
 
-- **Allow N** stores `yes` for the ticked rows. An unticked row stores nothing and stays pending: its own card asks when the app first uses that surface.
-- **Deny all** stores `no` for every row. A denied grant is never asked again, by this card or its own.
+- **Allow N** stores `yes` for the ticked rows. An unticked row stores nothing and stays pending: its own card (for `camera` and `screenshot`, the portal's) asks when the app first uses that surface.
+- **Deny all** stores `no` for every row. A denied grant is never asked again, by this card or its own: the portal then refuses the camera and screenshots without asking.
 - **Not now**, and Esc, store nothing. Until strata-core restarts, the app's next `Request` shows no card and answers `pending` (reason `dismissed`), so an app cannot keep putting the card back. The surfaces' own cards still ask as usual.
 
 Space ticks a row, Tab and the arrows move, and Enter allows only 500 ms after the card appears. Esc is Not now, not Deny as on the single cards: one key must not deny several things for good.
@@ -81,16 +108,16 @@ A card that no shell showed stores nothing either (reason `unshown`), and the ne
 | Key | Type | |
 |---|---|---|
 | `result` | s | `approved`, `denied`, `pending` or `unsupported` |
-| `reason` | s | When it says more: `nix`, `stored` (answered before, or elsewhere while the card was up), `asking` (on the card now), `dismissed`, `unshown`, `unticked`, `unknown` (an id this strata does not know), `sandboxed` (a grant a Flatpak may not have), `store` (the store did not answer). Absent for an answer given on the card. |
+| `reason` | s | When it says more: `nix`, `stored` (answered before, or elsewhere while the card was up), `asking` (on the card now), `dismissed`, `unshown`, `unticked`, `unknown` (an id this strata does not know), `sandboxed` (a grant a Flatpak may not have), `unidentified` and `direct` (see [the portals' permissions](#the-portals-permissions)), `ask` (you chose to be asked every time), `store` (the store did not answer). Absent for an answer given on the card. |
 | `omitted` | as | The lines of the grant this app does not get: `["terminal"]` for a Flatpak's `projects`. Absent when none. |
 
 The surfaces hear the store change as well. An app that has already registered with one gets its usual `Approval` signal there, and that surface's own card goes away. An app that registers later finds the answer at `Register`.
 
-**Set in Nix.** An answer in `programs.strata.permissions.projects`, `.attention` or `.commands` comes first ([App permissions](configuration.md#app-permissions)). `true` is listed locked as "Set in Nix", `false` is left off the card, and the card never writes either to the store.
+**Set in Nix.** An answer in `programs.strata.permissions.projects`, `.attention`, `.commands`, `.share`, `.camera` or `.screenshot` comes first ([App permissions](configuration.md#app-permissions)). `true` is listed locked as "Set in Nix", `false` is left off the card, and the card never writes either to the store.
 
 ## Compatibility
 
-`Permissions1` only grows. A later strata can add ids, result keys, reasons and options. An app ignores keys it doesn't know, and an id this strata doesn't know comes back `unsupported` without failing the request. A change that would break an app ships as `Permissions2`, served beside `Permissions1` for at least one release.
+`Permissions1` only grows (`camera` and `screenshot` came later, so check `Known`). A later strata can add ids, result keys, reasons and options. An app ignores keys it doesn't know, and an id this strata doesn't know comes back `unsupported` without failing the request. A change that would break an app ships as `Permissions2`, served beside `Permissions1` for at least one release.
 
 ## From Python
 

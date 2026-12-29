@@ -1152,3 +1152,26 @@ fn labels_are_clipped_by_table() {
         Some(crate::extapp::clip(&s, crate::tiles::LABEL_MAX))
     );
 }
+
+/// Permissions1's answer to a portal's question (#578): the app's value and
+/// nothing else, since the id's data is the portal's.
+#[tokio::test]
+async fn a_portals_answer_leaves_the_ids_data_alone() {
+    use crate::extapp::Grants;
+    let Some(f) = fixture().await else { return };
+    let proxy = dbus::PermissionStoreProxy::new(&f.server).await.unwrap();
+    let app = "org.example.App";
+    // The fake has no SetValue, so writing the data would fail.
+    let portal = crate::extapp::Store::portal(proxy.clone(), "devices");
+    portal.answer("camera", app, false, "").await.unwrap();
+    assert_eq!(
+        portal.lookup("camera", app).await.unwrap(),
+        Some(vec!["no".to_owned()])
+    );
+    let own = crate::extapp::Store::new(proxy, "strata-share");
+    assert!(own.answer("share", app, true, "").await.is_err());
+    let tables = f.tables.lock().unwrap();
+    let camera = &tables["devices"]["camera"];
+    assert_eq!(camera["org.mozilla.firefox"], ["yes"]);
+    assert_eq!(camera[""], ["ask"]);
+}
