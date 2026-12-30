@@ -77,6 +77,12 @@ final class ProposalModel {
         return isIdle && newer == nil && !card.title.isEmpty && !card.branch.isEmpty && !card.brief.isEmpty
     }
 
+    /// Picks the model for the card it was offered on, which another may have
+    /// replaced since. `nil`: the project's default.
+    func choose(model: String?, for proposedAt: Double) {
+        if isIdle, proposal.proposedAt == proposedAt { self.model = model }
+    }
+
     /// The daemon's card, which comes again with every change of its agent.
     func update(_ proposal: Proposal) {
         guard proposal != self.proposal else {
@@ -183,6 +189,10 @@ extension AgentModel {
         let wasConnected = isConnected
         say(nil, on: tab)
         do {
+            // Its conversation ends with it.
+            if card.source != .session, try await !takeBackQueued() {
+                throw CallError(message: "This conversation has ended: nothing was started.")
+            }
             let id =
                 switch card.source {
                 case .intake(let project): try await backend.start(proposalOf: project, edited)
@@ -211,7 +221,7 @@ extension AgentModel {
     /// Closes it without starting it. The one who proposed it is told with
     /// the next prompt.
     func close(_ card: ProposalModel) {
-        // It is not this one they closed.
+        // The newer one is not what they closed: it is shown.
         if card.newer != nil { return card.takeNewer() }
         guard let proposal = card.beginClosing() else { return }
         attempt(on: tab(of: card.agent)) { backend in
@@ -233,10 +243,11 @@ extension AgentModel {
     }
 
     /// Esc: the turn if one runs, else the card. A prompt on its way is
-    /// about the card, which then stays.
+    /// about the card, which then stays. So does one with a newer one to
+    /// choose: the key would throw away what was edited.
     func escape() {
         guard let card, !isBusy else { return interrupt() }
-        if !sending.contains(selected) { close(card) }
+        if !sending.contains(selected), card.newer == nil { close(card) }
     }
 
     /// Esc in one of the card's fields: what was edited stays.

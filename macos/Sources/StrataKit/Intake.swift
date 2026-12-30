@@ -167,6 +167,9 @@ final class IntakeModel {
     var dropping: Set<Int> = []
     @ObservationIgnored private var isOpening = false
     @ObservationIgnored private var hasLooked = false
+    /// Every intake agent there was. What comes late for one that ended is
+    /// for this tab.
+    @ObservationIgnored private var known: Set<String> = []
     @ObservationIgnored private let project: Int
     @ObservationIgnored private let backend: any IntakeBackend
 
@@ -178,17 +181,19 @@ final class IntakeModel {
     var agent: Agent? { part.flatMap { part in agents.first { $0.id == part.agent } } }
     var isStarted: Bool { part?.startedAt != nil }
 
-    func has(_ agent: String) -> Bool { part?.agent == agent || agents.contains { $0.id == agent } }
+    func has(_ agent: String) -> Bool { known.contains(agent) }
 
     func update(_ all: [Agent]) {
         let mine = all.filter { $0.projectId == project && $0.intake == true }
         if mine != agents { agents = mine }
+        known.formUnion(mine.compactMap(\.id))
     }
 
     func update(_ intakes: [Intake]) {
         let mine = intakes.first { $0.project == project }
         let isFirst = !hasLooked
         hasLooked = true
+        if let mine { known.insert(mine.agent) }
         let isNew = mine != part
         if isNew { part = mine }
         // A daemon that restarted has the conversation without its snapshot.
@@ -265,10 +270,57 @@ extension AgentModel {
         intake.isChanging = true
         attempt(on: .intake) { [weak self] backend in
             defer { self?.intake.isChanging = false }
+            if let self, try await !takeBackQueued() { return }
+            if let note { self?.note(note, on: .intake) }
             try await call(backend)
-            if note != nil { self?.say(nil, on: .intake) }
+            if let note { self?.drop(note: note, on: .intake) }
         }
-        if let note { self.note(note, on: .intake) }
         onFocus()
+    }
+
+    /// Ending the conversation drops the prompts that wait in it, so they go
+    /// back to the reply box first. `false` if it ended meanwhile.
+    func takeBackQueued() async throws -> Bool {
+        guard let agent = intake.agent, let id = agent.id else { return true }
+        var taken: [UnsentPrompt] = []
+        var held: String?
+        defer {
+            if !taken.isEmpty {
+                let edit = queue.edits[id].flatMap { edit in
+                    taken.contains { $0.uuid == edit.uuid } ? queue.takeEdit(of: id) : nil
+                }
+                giveBack(taken, editedAs: edit, to: .intake, who: "The orchestrator had not taken")
+            }
+        }
+        do {
+            for prompt in agent.live?.queued ?? [] where prompt.taken != true {
+                guard let uuid = prompt.uuid else { continue }
+                var (text, isCut) = (prompt.text, prompt.truncated)
+                // The queue has only the start of a long one. Those after it
+                // wait with it.
+                do {
+                    let whole = try await backend.hold(prompt: uuid, of: id)
+                    guard whole.held else { continue }
+                    (text, isCut) = (whole.text, whole.truncated)
+                    held = uuid
+                } catch let error as CallError where error.code != nil {
+                    log("cannot read a queued prompt in full: \(error)")
+                }
+                guard try await backend.cancel(prompt: uuid, of: id) else { continue }
+                held = nil
+                let files = prompt.attachments ?? []
+                taken.append(
+                    UnsentPrompt(
+                        uuid: uuid, text: text, truncated: isCut, attachments: files.filter { $0.id != nil },
+                        lost: files.filter { $0.id == nil }.compactMap(\.name)))
+            }
+        } catch {
+            // It goes on: let go of what waits, but for what is being edited.
+            if let held, queue.edits[id] == nil {
+                try? await backend.release(prompt: held, of: id, text: nil)
+            }
+            throw error
+        }
+        return intake.agent?.id == id
     }
 }

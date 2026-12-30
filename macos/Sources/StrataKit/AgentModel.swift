@@ -412,6 +412,8 @@ public final class AgentModel {
     }
 
     func note(_ text: String, on tab: Tab) { notes[tab] = text }
+    /// Takes a note back, unless another has come.
+    func drop(note text: String, on tab: Tab) { if notes[tab] == text { notes[tab] = nil } }
 
     /// The reply box takes no text: the session goes on in a terminal, or
     /// what was typed is being sent.
@@ -434,8 +436,13 @@ public final class AgentModel {
         conversations[id] = conversation
         conversation.onRequests = { [weak self, unowned conversation] in
             let waiting = conversation.waiting
-            self?.asking[id] = waiting.first(where: \.isOneQuestion) ?? waiting.first { $0.kind == .plan }
+            let asked = waiting.first(where: \.isOneQuestion) ?? waiting.first { $0.kind == .plan }
+            // Cmd+Enter meant the plan until now.
+            if self?.asking[id]?.kind == .plan, asked?.kind != .plan { self?.proposals[id]?.arrived = .now }
+            self?.asking[id] = asked
         }
+        // Nor is it known yet whether a plan waits.
+        proposals[id]?.arrived = .now
         conversation.onPlan = { [weak self] plan, approve in
             Task { await self?.answer(plan, approve: approve) }
         }
@@ -553,6 +560,8 @@ public final class AgentModel {
                 !sending.contains(tab(of: id)),
                 restoring.insert(id).inserted
             else { continue }
+            // An intake may have ended by the time they are here.
+            let tab = tab(of: id)
             Task {
                 defer { restoring.remove(id) }
                 let prompts: [UnsentPrompt]
@@ -562,23 +571,26 @@ public final class AgentModel {
                     log("cannot take back what \(id) did not take: \(error)")
                     return say(
                         "The session ended before taking your reply, which could not be put back: "
-                            + StrataKit.text(of: error), on: tab(of: id))
+                            + StrataKit.text(of: error), on: tab)
                 }
                 guard !prompts.isEmpty else { return }
                 // The one being edited comes back as it was typed.
-                let edit = queue.takeEdit(of: id)
-                giveBack(
-                    prompts.map {
-                        guard let edit, $0.uuid == edit.uuid else { return $0 }
-                        var prompt = $0
-                        (prompt.text, prompt.truncated) = (edit.text, false)
-                        return prompt
-                    }, to: tab(of: id))
+                giveBack(prompts, editedAs: queue.takeEdit(of: id), to: tab)
             }
         }
     }
 
-    private func giveBack(_ prompts: [UnsentPrompt], to tab: Tab) {
+    /// `who` never took them.
+    func giveBack(
+        _ prompts: [UnsentPrompt], editedAs edit: QueueModel.Edit?, to tab: Tab,
+        who: String = "The session ended before taking"
+    ) {
+        let prompts = prompts.map {
+            guard let edit, $0.uuid == edit.uuid else { return $0 }
+            var prompt = $0
+            (prompt.text, prompt.truncated) = (edit.text, false)
+            return prompt
+        }
         let texts = prompts.compactMap(\.text).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let files = prompts.flatMap { $0.attachments ?? [] }
         let lost = prompts.flatMap { $0.lost ?? [] }
@@ -587,10 +599,10 @@ public final class AgentModel {
         if !texts.isEmpty { drafts[tab] = (texts + (draft.isEmpty ? [] : [draft])).joined(separator: "\n\n") }
         var words =
             texts.isEmpty
-            ? "The session ended before taking your reply: its attachments are back."
+            ? "\(who) your reply: its attachments are back."
             : texts.count == 1
-                ? "The session ended before taking your reply: it is back in the box."
-                : "The session ended before taking \(texts.count) replies: they are back in the box."
+                ? "\(who) your reply: it is back in the box."
+                : "\(who) \(texts.count) replies: they are back in the box."
         if prompts.contains(where: { $0.truncated == true }) { words += " Only the start of one was kept." }
         if !lost.isEmpty {
             words += " \(lost.joined(separator: ", ")) \(lost.count == 1 ? "is" : "are") no longer attached."

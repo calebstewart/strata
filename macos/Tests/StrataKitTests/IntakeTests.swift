@@ -23,7 +23,11 @@ private func proposal(_ title: String = "T", at: Int = 1, brief: String = "Goal:
         model.onFocus = { focused.count += 1 }
     }
 
-    private func settle() async { try? await Task.sleep(for: .milliseconds(30)) }
+    /// In steps: other suites keep the main actor busy, and what is awaited
+    /// may start a task of its own.
+    private func settle() async {
+        for _ in 0..<6 { try? await Task.sleep(for: .milliseconds(5)) }
+    }
 
     private func agents(_ intake: String = "in", _ state: String = "idle", session: String = "") throws {
         model.update(
@@ -202,7 +206,7 @@ private func proposal(_ title: String = "T", at: Int = 1, brief: String = "Goal:
         card.title = "  Mine "
         backend.onStart = { try? await Task.sleep(for: .milliseconds(20)) }
         async let first: Void = model.start(card, inBackground: false)
-        async let second: Void = model.start(card, inBackground: true)
+        async let second: Void = model.start(card, inBackground: false)
         _ = await (first, second)
         // The daemon has not told of it yet.
         #expect(model.card == nil)
@@ -344,6 +348,154 @@ private func proposal(_ title: String = "T", at: Int = 1, brief: String = "Goal:
         await settle()
         #expect(backend.answers.map(\.decision) == [.approvePlan])
         #expect(backend.started.isEmpty)
+    }
+
+    @Test func aKeyMeantForThePlanStartsNothing() async throws {
+        let plan = #"{"id":"r","at":1,"kind":"request","request":{"id":1,"kind":"plan","toolUseId":"t","input":{"plan":"x"}}}"#
+        try agents(session: #","proposal":\#(proposal())"#)
+        model.select(.agent("a"))
+        _ = model.conversation(of: "a")
+        model.receive(.message(agent: "a", try decode(plan)))
+        let card = try card()
+        #expect(model.plan != nil)
+        let arrived = card.arrived
+        model.receive(
+            .message(agent: "a", try decode(#"{"id":"d","at":2,"kind":"requestClosed","requestId":1,"outcome":"approved"}"#)))
+        #expect(model.plan == nil)
+        // At once: tests of other suites can take longer than the grace.
+        #expect(card.arrived > arrived)
+        #expect(backend.started.isEmpty)
+        card.arrived = .now - .seconds(1)
+        model.approve(inBackground: false)
+        await settle()
+        #expect(backend.started.count == 1)
+    }
+
+    @Test func escapeLeavesTheChoiceOfAProposal() async throws {
+        try agents("in", "running")
+        try part(proposal())
+        let card = try card()
+        card.title = "mine"
+        try part(proposal("Two", at: 2))
+        model.escape()
+        await settle()
+        #expect(backend.calls == ["interrupt in"])
+        try agents()
+        model.escape(from: card)
+        model.escape()
+        await settle()
+        #expect(backend.calls.count == 1)
+        #expect(card.title == "mine" && card.newer?.title == "Two")
+    }
+
+    @Test func aModelIsForTheCardItWasOfferedOn() throws {
+        try agents()
+        try part(proposal())
+        let card = try card()
+        try part(proposal("Two", at: 2))
+        card.choose(model: "opus", for: 1)
+        #expect(card.model == nil)
+        card.choose(model: "opus", for: 2)
+        #expect(card.model == "opus")
+    }
+
+    @Test func aChoiceInASheetIsForTheConversationItWasAskedOf() async throws {
+        try agents()
+        try part()
+        var swap = true
+        model.onBypass = { [model] _ in
+            if swap {
+                model.update(
+                    try! decode(#"[{"id":"next","projectId":2,"hosted":true,"state":"idle","intake":true}]"#) as [Agent])
+                model.update(intakes: try! decode(#"[{"project":2,"agent":"next"}]"#))
+            }
+            return true
+        }
+        model.choose(mode: Choices.bypass, on: .intake)
+        await settle()
+        #expect(model.agent?.id == "next" && backend.calls.isEmpty)
+        swap = false
+        model.choose(mode: Choices.bypass, on: .intake)
+        await settle()
+        #expect(backend.calls == ["mode next bypassPermissions confirmed"])
+    }
+
+    // MARK: Prompts that wait
+
+    private func queued(_ prompts: String) throws {
+        model.update(
+            try decode(
+                #"[{"id":"in","projectId":2,"hosted":true,"state":"running","intake":true,"live":{"queued":[\#(prompts)]}}]"#
+            ) as [Agent])
+    }
+    private let two = #"{"uuid":"0","text":"had","taken":true},{"uuid":"1","text":"cut","truncated":true,"midTurn":true},{"uuid":"2","text":"b","midTurn":true,"attachments":[{"id":"f","name":"n","kind":"file","bytes":1}]}"#
+
+    @Test func whatWaitsComesBackBeforeTheConversationEnds() async throws {
+        try queued(two)
+        try part()
+        model.draft = "typed"
+        model.closeIntake()
+        model.parkIntake()
+        await settle()
+        #expect(backend.calls == ["hold in 1", "cancel in 1", "hold in 2", "cancel in 2", "intake close 2"])
+        #expect(model.draft == "text 1\n\ntext 2\n\ntyped")
+        #expect(model.chips.map(\.id) == ["f"])
+        #expect(model.error == "The orchestrator had not taken 2 replies: they are back in the box.")
+        try agents("next")
+        try part(agent: "next", blank: true)
+        #expect(model.draft == "text 1\n\ntext 2\n\ntyped" && model.error != nil)
+    }
+
+    @Test func whatTheOrchestratorTookStaysTaken() async throws {
+        try queued(two)
+        try part()
+        backend.isTaken = true
+        model.parkIntake()
+        await settle()
+        #expect(backend.calls == ["hold in 1", "hold in 2", "intake park 2"])
+        #expect(model.draft == "" && model.error == nil && model.note == nil)
+    }
+
+    @Test func aConversationWhosePromptsCannotComeBackStays() async throws {
+        try queued(two)
+        try part()
+        backend.refusal = .disconnected
+        model.closeIntake()
+        await settle()
+        #expect(backend.calls == ["hold in 1"])
+        #expect(model.error == CallError.disconnected.message)
+        backend.refusal = CallError(message: "no", code: 1)
+        model.closeIntake()
+        await settle()
+        #expect(backend.calls.suffix(2) == ["hold in 1", "cancel in 1"])
+        #expect(model.error == "no" && model.draft == "")
+        #expect(!model.intake.isChanging)
+    }
+
+    @Test func startingAlsoGivesBackWhatWaits() async throws {
+        try queued(two)
+        try part(proposal())
+        await model.start(try card(), inBackground: true)
+        #expect(backend.calls.last == "start intake 2")
+        #expect(model.draft == "text 1\n\ntext 2")
+        #expect(model.note == "Started “T” in the background.")
+    }
+
+    @Test func whatComesLateForAnEndedConversationIsShown() async throws {
+        try agents()
+        try part()
+        backend.given = ["late"]
+        model.update(
+            try decode(
+                #"[{"id":"in","projectId":2,"hosted":true,"state":"idle","intake":true,"live":{"unsent":[{"uuid":"1"}]}}]"#
+            ) as [Agent])
+        // It ends before the answer is here.
+        try agents("next")
+        try part(agent: "next", blank: true)
+        await settle()
+        #expect(model.draft == "late")
+        model.queue.onError("too late", "in")
+        #expect(model.error == "too late")
     }
 
     // MARK: The conversation

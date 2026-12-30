@@ -159,9 +159,9 @@ struct ProposalCard: View {
     private var shownModel: String? { card.model ?? model.projectModel }
 
     private func models() -> NSMenu {
-        ChoiceMenus(model: model).models(Choices.models, current: shownModel ?? "default") {
-            guard card.isIdle else { return }
-            card.model = $0 == model.projectModel ?? "default" ? nil : $0
+        let proposedAt = card.proposal.proposedAt
+        return ChoiceMenus(model: model).models(Choices.models, current: shownModel ?? "default") {
+            card.choose(model: $0 == model.projectModel ?? "default" ? nil : $0, for: proposedAt)
         }
     }
 

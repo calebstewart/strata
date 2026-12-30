@@ -178,11 +178,12 @@ extension AgentModel {
         guard mode == Choices.bypass else { return set(mode: mode, on: tab, confirmed: false) }
         guard !isConfirming else { return }
         isConfirming = true
-        let title = agent(on: tab)?.title
+        let (id, title) = (agent(on: tab)?.id, agent(on: tab)?.title)
         Task {
             let agreed = await onBypass(tab == .new ? nil : title ?? "this agent")
             isConfirming = false
-            if agreed { set(mode: mode, on: tab, confirmed: true) }
+            // Agreed to for that one: the project's tab may have another now.
+            if agreed, agent(on: tab)?.id == id { set(mode: mode, on: tab, confirmed: true) }
             if selected == tab { onFocus() }
         }
     }
@@ -264,15 +265,17 @@ struct ChoiceMenus {
     let model: AgentModel
 
     func models() -> NSMenu {
-        let tab = model.selected
+        let (tab, id) = (model.selected, model.agent?.id)
         return models(Choices.models, current: model.chosenModel ?? "default") {
-            model.choose(model: $0, on: tab)
+            if model.agent(on: tab)?.id == id { model.choose(model: $0, on: tab) }
         }
     }
 
     func modes() -> NSMenu {
-        let tab = model.selected
-        return menu(Choices.modes, current: model.chosenMode ?? "default") { model.choose(mode: $0, on: tab) }
+        let (tab, id) = (model.selected, model.agent?.id)
+        return menu(Choices.modes, current: model.chosenMode ?? "default") {
+            if model.agent(on: tab)?.id == id { model.choose(mode: $0, on: tab) }
+        }
     }
 
     /// The project's two defaults, each a menu of its own.
