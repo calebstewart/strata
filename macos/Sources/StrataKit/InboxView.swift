@@ -204,6 +204,7 @@ private struct InboxRow: View {
     /// Where the request needs more than the inbox shows.
     private var note: String? {
         guard let request = row.request else { return nil }
+        if row.project != nil, let why = model.unopenable(row) { return why }
         switch request.kind {
         case .question: return row.isPickable ? nil : "Enter answers it in the agent window."
         case .plan: return "Enter shows it in the agent window, where it can be approved."
@@ -284,7 +285,7 @@ private struct InboxRow: View {
                     key: "r", label: row.agent?.resumeAt == nil ? "resume at reset" : "don't resume",
                     theme: theme)
             }
-            KeyHint(key: "↩\u{FE0E}", label: "open", isAvailable: row.project != nil, theme: theme)
+            KeyHint(key: "↩\u{FE0E}", label: "open", isAvailable: model.unopenable(row) == nil, theme: theme)
         }
         .padding(.top, 2)
     }

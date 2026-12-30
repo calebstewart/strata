@@ -469,11 +469,11 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - There is no design viewer, so a request to show a design can only be dismissed.
 - Not there yet: Changes, Delete…, the list of closed sessions, changing the model or mode, suggested replies, and in the reply box `/`, `@` and attachments. A prompt sent mid-turn is counted under the box, not listed.
 
-The inbox has Linux's keys, but for review, merge, rebase, pull request, dismiss and discard, which are not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits.
+The inbox has Linux's keys, but for review, merge, rebase, pull request, dismiss and discard, which are not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits. A request of an [intake conversation](#project-intake), which has no tab, is answered here or, when it needs more, with `strata agent answer`.
 
 An agent that needs you or fails sends a macOS notification, unless you are looking at its session. Clicking it opens the session, and it goes once the agent no longer waits.
 
-- **Allow** is on the notification only for a short, one-line `Bash`, `Read`, `WebFetch` or `WebSearch` call. macOS shows the buttons while the pointer is on the notification.
+- **Allow** is on the notification only for a short, one-line `Bash`, `Read`, `WebFetch` or `WebSearch` call without a `%`, which macOS may leave out. macOS shows the buttons while the pointer is on the notification.
 - macOS asks once whether Strata may send notifications. Change it, or make them stay until you answer (**Persistent**), in System Settings › Notifications › Strata. Focus and Do Not Disturb hold them back as any app's.
 
 What else differs from Linux:

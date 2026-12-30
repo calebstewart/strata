@@ -189,7 +189,10 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
     @objc func selectAgent(_ sender: NSMenuItem) { model.select(at: sender.tag) }
 
     override func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        switch item.action {
+        // The inbox and the palette leave this the main window, which would
+        // then get the keys they have no use for.
+        guard isKeyWindow else { return false }
+        return switch item.action {
         case #selector(stopAgent), #selector(renameAgent): model.agent?.isHosted ?? false
         case #selector(closeAgent): model.agent != nil
         case #selector(selectAgent): model.sessions.indices.contains(item.tag)

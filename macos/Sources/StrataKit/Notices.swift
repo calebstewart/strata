@@ -41,6 +41,8 @@ protocol NoticeBoard: AnyObject {
 /// (crates/strata-core/src/attention/requests.rs).
 public final class Notices {
     public var onOpen: (_ project: Int, _ agent: String) -> Void = { _, _ in }
+    /// An intake conversation has no tab to open.
+    public var onOpenIntake: (_ agent: String) -> Void = { _ in }
     /// The session the user looks at.
     public var looking: () -> String? = { nil }
 
@@ -48,6 +50,9 @@ public final class Notices {
     private let board: any NoticeBoard
     private var agents: [Agent] = []
     private var requests: [Item.Request] = []
+    /// Requests answered here that the daemon still lists.
+    private var answered: Set<Item.Number> = []
+    private var intakes: Set<String> = []
     private var states: [String: String] = [:]
     /// Agents that failed while Strata ran.
     private var failed: Set<String> = []
@@ -63,6 +68,7 @@ public final class Notices {
     public func update(_ parts: Parts) {
         if let all = parts.agents {
             agents = all.filter(\.isSession)
+            intakes = Set(all.filter { $0.intake == true }.compactMap(\.id))
             for agent in agents {
                 guard let id = agent.id else { continue }
                 if !agent.hasFailed {
@@ -73,7 +79,10 @@ public final class Notices {
                 states[id] = agent.state
             }
         }
-        if let all = parts.agentRequests { requests = all }
+        if let all = parts.agentRequests {
+            requests = all
+            answered.formIntersection(all.map(\.id))
+        }
         if parts.agents != nil || parts.agentRequests != nil { sync() }
     }
 
@@ -123,6 +132,7 @@ public final class Notices {
         case (.deny, .allow(let request)), (.deny, .deny(let request)),
             (.deny, .keepPlanning(let request)):
             await send(RequestAnswer(id: request.id, decision: .deny), to: request)
+        case (.open, _) where intakes.contains(agent): onOpenIntake(agent)
         case (.open, _):
             let project = notice?.project ?? agents.first { $0.id == agent }?.projectId
             if let project { onOpen(project, agent) }
@@ -131,18 +141,33 @@ public final class Notices {
     }
 
     private func send(_ answer: RequestAnswer, to request: Item.Request) async {
+        guard let agent = request.agent else { return }
         // What was shown, and nothing that came in its place.
-        guard let agent = request.agent, requests.contains(request) else { return }
+        guard requests.contains(where: { Self.isSame($0, request) }) else { return tellAgain(agent) }
+        answered.insert(request.id)
+        // Of the others it waits on: the click took their notification too.
+        tellAgain(agent)
         do {
             _ = try await backend.answer(answer)
         } catch {
             log("cannot answer an agent's request: \(error)")
             // It still waits.
-            if requests.contains(request) {
-                known[agent] = nil
-                sync()
-            }
+            if answered.remove(request.id) != nil { tellAgain(agent) }
         }
+    }
+
+    private func tellAgain(_ agent: String) {
+        known[agent] = nil
+        sync()
+    }
+
+    /// Whether both would run the same. A session can be renamed meanwhile.
+    private static func isSame(_ one: Item.Request, _ other: Item.Request) -> Bool {
+        var one = one
+        one.agentName = other.agentName
+        one.projectId = other.projectId
+        one.projectName = other.projectName
+        return one == other
     }
 
     // MARK: What to tell
@@ -171,7 +196,7 @@ public final class Notices {
             }
         }
         // A plan's own notification stands for the design it shows.
-        let asking = requests.filter { $0.kind != "design" && $0.agent != nil }
+        let asking = requests.filter { $0.kind != "design" && $0.agent != nil && !answered.contains($0.id) }
         for (agent, group) in Dictionary(grouping: asking, by: { $0.agent ?? "" }) {
             wanted[agent] = Self.notice(for: group, of: agent)
         }
@@ -225,6 +250,8 @@ public final class Notices {
         if request.hiddenChars == true {
             return "Has characters that don't show. Open it to see all of it."
         }
+        // The system reads the text as a format, and drops `%s` and the like.
+        if target.contains("%") { return "Has a % sign, which macOS may not show. Open it to see it." }
         // A banner has two short lines for it.
         if target.count > 80 || target.contains(where: \.isNewline) {
             return "Too long to show here. Open it before allowing."
@@ -240,7 +267,8 @@ public final class Notices {
 /// The system's own notifications.
 public final class SystemNotices: NSObject, NoticeBoard {
     private let center = UNUserNotificationCenter.current()
-    private var isAsked = false
+    /// Asks the user once. What comes meanwhile waits for the answer too.
+    private var permission: Task<Void, any Error>?
     private var current: [String: Notice] = [:]
     private var onAnswer: (NoticeAnswer, String, String?) async -> Void = { _, _, _ in }
 
@@ -295,10 +323,7 @@ public final class SystemNotices: NSObject, NoticeBoard {
         current[notice.agent] = notice
         Task {
             do {
-                if !isAsked {
-                    isAsked = true
-                    _ = try await center.requestAuthorization(options: [.alert, .sound])
-                }
+                try await askPermission()
                 // The user may have taken a while to say, and it is over.
                 guard current[notice.agent] == notice else { return }
                 try await center.add(request)
@@ -309,6 +334,16 @@ public final class SystemNotices: NSObject, NoticeBoard {
                 log("cannot send a notification: \(error.localizedDescription)")
             }
         }
+    }
+
+    private func askPermission() async throws {
+        let asking =
+            permission
+            ?? Task { [center] in
+                _ = try await center.requestAuthorization(options: [.alert, .sound])
+            }
+        permission = asking
+        try await asking.value
     }
 
     func withdraw(_ agent: String) {

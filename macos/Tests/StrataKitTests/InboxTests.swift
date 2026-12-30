@@ -130,6 +130,39 @@ private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
         #expect(backend.calls == ["resume a true"])
     }
 
+    @Test func oldOutputClosesOnceItRunsAgain() throws {
+        model.update(try parts([agent("a", "failed")]))
+        model.press(.space)
+        #expect(model.expanded == "a")
+        model.update(try parts([agent("a", "running")]))
+        #expect(model.expanded == nil)
+    }
+
+    @Test func anIntakeHasNoSessionToOpen() throws {
+        var opened = 0
+        model.onOpenSession = { _, _ in opened += 1 }
+        model.update(
+            try parts(
+                [agent("in", "needs_permission", since: 0, #","intake":true"#), agent("a", "idle")],
+                [request(1, of: "a"), request(7, of: "in", at: 5)]))
+        model.open(at: "in")
+        #expect(model.selected == "r:7")
+        model.press(.enter)
+        #expect(opened == 0)
+        #expect(model.isOpen)
+        #expect(model.status?.contains("strata agent answer 7") == true)
+    }
+
+    @Test func theWindowBehindGetsNoKeys() {
+        _ = NSApplication.shared
+        let window = AgentWindow(
+            model: AgentModel(
+                project: Project(id: 1, name: "p", path: "/p"), backend: backend, theme: Theme()), theme: Theme())
+        for item in AgentWindow.menu().items where !item.isSeparatorItem {
+            #expect(!window.validateMenuItem(item))
+        }
+    }
+
     @Test func enterOpensTheSession() async throws {
         var opened: [String] = []
         model.onOpenSession = { opened.append("\($0) \($1)") }
@@ -210,7 +243,7 @@ private final class Board: NoticeBoard {
         for held in [
             request(1, of: "a", #","truncated":true"#), request(1, of: "a", #","hiddenChars":true"#),
             request(1, of: "a", command: String(repeating: "x", count: 81)),
-            request(1, of: "a", command: #"a\nb"#), request(1, of: "a", tool: "Write"),
+            request(1, of: "a", command: #"a\nb"#), request(1, of: "a", command: "date +%s"), request(1, of: "a", tool: "Write"),
             request(1, of: "a", input: #"{"command":"ls","dangerouslyDisableSandbox":true}"#),
         ] {
             #expect(try offer(held) == .deny(try decode(held)))
@@ -232,6 +265,47 @@ private final class Board: NoticeBoard {
         notices.update(try parts(nil, [request(3, of: "a", tool: "Write")]))
         await notices.answer(.allow, for: "a", request: "3")
         #expect(backend.answers.count == 1)
+    }
+
+    @Test func theNextRequestIsToldOnceOneIsAnswered() async throws {
+        let both = [request(1, of: "a"), request(2, of: "a", command: "pwd")]
+        notices.update(try parts([agent("a", "needs_permission")], both))
+        await notices.answer(.allow, for: "a", request: "1")
+        #expect(board.log == ["Ta: 2 requests", "Ta wants to run Bash"])
+        #expect(board.last?.body == "pwd")
+        // The daemon still lists the answered one, and then does not.
+        notices.update(try parts(nil, both))
+        notices.update(try parts(nil, [both[1]]))
+        #expect(board.log.count == 2)
+        await notices.answer(.allow, for: "a", request: "2")
+        #expect(backend.answers.map(\.id.text) == ["1", "2"])
+        #expect(board.log.count == 2)
+    }
+
+    @Test func aRenamedSessionIsStillAnswered() async throws {
+        notices.update(try parts([], [request(1, of: "a")]))
+        notices.update(
+            try parts(nil, [request(1, of: "a").replacingOccurrences(of: "\"Ta\"", with: "\"New\"")]))
+        await notices.answer(.allow, for: "a", request: "1")
+        #expect(backend.answers.count == 1)
+    }
+
+    @Test func oneThatChangedIsToldAgain() async throws {
+        notices.update(try parts([], [request(1, of: "a")]))
+        notices.update(try parts(nil, [request(1, of: "a", command: "rm")]))
+        await notices.answer(.allow, for: "a", request: "1")
+        #expect(backend.answers.isEmpty)
+        #expect(board.last?.body == "rm")
+    }
+
+    @Test func anIntakesNotificationOpensTheInbox() async throws {
+        var opened: [String] = []
+        notices.onOpen = { opened.append("\($0) \($1)") }
+        notices.onOpenIntake = { opened.append($0) }
+        notices.update(
+            try parts([agent("in", "needs_permission", since: 0, #","intake":true"#)], [request(1, of: "in")]))
+        await notices.answer(.open, for: "in", request: "1")
+        #expect(opened == ["in"])
     }
 
     @Test func oneThatCouldNotBeAnsweredIsToldAgain() async throws {
