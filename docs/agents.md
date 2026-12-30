@@ -468,7 +468,7 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - A newer proposal never replaces a card you have edited. The card says that there is one, and starts nothing until you choose **Show the newer one** or **Keep mine**. `Esc` leaves that choice to you; **Close**, on a session's card, closes the one you edited and shows the newer one.
 - Scrolling up to the oldest message loads earlier ones, up to 2,000.
 - A request is answered on its card, as on Linux, and the card shows the tool's whole input, not only the command or path. The reply box answers a question that asks one thing.
-- [Design mode](#design-mode) works as on Linux, but for notes. `Cmd+Enter` (or `Ctrl+Enter`) approves the design or plan, and Enter keeps designing. See [Designs](#designs-on-macos).
+- [Design mode](#design-mode) works as on Linux, with notes, crops and answers. `Cmd+Enter` (or `Ctrl+Enter`) approves the design or plan, with its notes, and Enter keeps designing. `Ctrl+Backspace` in an empty reply box removes the notes. See [Designs](#designs-on-macos).
 - The model and permission mode open the Mac's own menus, and Bypass asks in a sheet. `Shift+Tab` changes the mode as on Linux, also for a new agent.
 - `Cmd+V` attaches an image, or files copied in the Finder. `Cmd+Shift+S` (or `Ctrl+Shift+S`) scales down the images that are too big.
 - `Cmd+Up` goes from the reply box to the queued prompts, since macOS often takes `Ctrl+Up` for Mission Control. `Option+Up` and `Option+Down` move one.
@@ -524,7 +524,13 @@ A design opens in a window of its own on its project's workspace, which AeroSpac
 - If you close the design while its plan waits, the card stays that design's: **Show design** brings it back, and **Approve** waits for it. If the daemon restarts meanwhile, the card falls back to the plan, which you can approve once you have its page or text. To approve the design, open it first with **Open design…**.
 - **Show design** on the card also brings back a minimized window. **Open design…**, in a session's menu and in the palette, lists the ones a session opened before. In the session's menu, **Other file…** opens another page of its worktree.
 - Until you click **Allow**, the page loads nothing but what is in it, and WebRTC is off. If a later WebKit can't be kept off the network, the window says so and shows no page until you click **Allow**. The page's right-click menu has only **Copy**, **Copy Link** and **Look Up**. It never reads a local file, not even one beside it, so put images and scripts in the page itself. It keeps nothing: what it stores is gone when its window closes, and when remote loads are allowed.
-- There are no notes, crops or answers yet, so there is no **Annotate** either: clicks go to the page. Say what should change in the reply box.
+- In **Annotate**, click an element or select text and type the note. `Cmd+Enter` (or `Ctrl+Enter`) saves it, and `Esc` drops it. The first click in a window behind others pins too.
+- A note you are writing stays through a reload, a new revision, a failed save and a daemon that is away. If its design goes, it comes back when the design does; until then the reply box offers to take it, as long as Strata runs. The notes above the reply box say when one is still being written, since only saved notes are sent.
+- Closing the window drops the notes and answers that were not sent, as on Linux, but asks first.
+- Changing a note that has a crop takes the crop again, from the page as it is now. If the place is not in view, the note is saved without one and the window says so.
+- An answer counts only if you gave it, by a click, a key or typing: one that a page's own script picks or types is not kept.
+- An answer goes to the design that is shown. If the agent opens another one before yours was kept, the footer names the question it was to.
+- A crop is as sharp as your screen if that fits in what Strata sends at once, and smaller if not.
 
 ## CLI
 

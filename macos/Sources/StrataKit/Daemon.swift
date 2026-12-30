@@ -80,13 +80,24 @@ public final class Daemon {
 
     /// Sends a request and returns its id. A failed send ends the connection,
     /// which answers every call.
+    /// The most the daemon reads as one request, with its newline
+    /// (crates/strata-base/src/rpc/server.rs).
+    nonisolated static let mostLine = 1 << 20
+
+    nonisolated static func line(_ id: Int, _ method: String, _ params: some Encodable) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return try encoder.encode(Request(id: id, method: method, params: params)) + [0x0A]
+    }
+
     private func write(
         _ method: String, _ params: some Encodable, to connection: NWConnection
     ) throws -> Int {
         let id = nextID
+        let line = try Self.line(id, method, params)
+        // It would hang up, and every other call would fail with this one.
+        guard line.count <= Self.mostLine else { throw CallError(message: "That is too much to send at once.") }
         nextID += 1
-        var line = try JSONEncoder().encode(Request(id: id, method: method, params: params))
-        line.append(0x0A)
         connection.send(content: line, completion: .contentProcessed { _ in })
         return id
     }

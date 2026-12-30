@@ -23,6 +23,8 @@ swiftPackages.stdenv.mkDerivation {
       ../macos/Sources
       ../macos/Tests
       ../assets/strata.svg
+      # What marks up a design in its page: the same file as on Linux.
+      ../shell/design/annotator.js
       # What the tests show a design's viewer.
       ../nix/tests/design-page
       ../sidecar/strata_sidecar/design.py
@@ -69,6 +71,7 @@ swiftPackages.stdenv.mkDerivation {
     install -Dm755 .build/release/Strata $contents/MacOS/Strata
     install -Dm644 Info.plist $contents/Info.plist
     install -Dm644 ../assets/strata.svg $contents/Resources/strata.svg
+    install -Dm644 ../shell/design/annotator.js $contents/Resources/annotator.js
     runHook postInstall
   '';
 

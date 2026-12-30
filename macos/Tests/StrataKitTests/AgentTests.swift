@@ -326,6 +326,8 @@ final class FakeAgents: AgentBackend {
     var files: [String] = []
     var designs: [DesignRecord] = []
     var onPlace: () throws -> Void = {}
+    var notes: [DesignNoteToAdd] = []
+    var onNote: () async throws -> Void = {}
     /// The session took the queued prompt first.
     var isTaken = false
     var started: [Proposal] = []
@@ -443,6 +445,16 @@ final class FakeAgents: AgentBackend {
     func forget(design: Int, of agent: String) async throws { try call("forget \(agent) \(design)") }
     func allowRemote(of agent: String) async throws { try call("allow \(agent)") }
     func focus(agent: String, _ focused: Bool) async throws { try call("focus \(agent) \(focused)") }
+    func add(note: DesignNoteToAdd, to agent: String) async throws {
+        try await onNote()
+        try call("note \(agent) \(note.note.note)")
+        notes.append(note)
+    }
+    func set(answer: DesignAnswerToSet, of agent: String) async throws {
+        try call("answer \(agent) \(answer.answer.question)=\(answer.answer.values.joined(separator: ","))")
+    }
+    func remove(note: Int, of agent: String) async throws { try call("remove \(agent) \(note)") }
+    func clearNotes(of agent: String) async throws { try call("clear \(agent)") }
     func place(window address: String, in project: Int) async throws {
         try onPlace()
         try call("place \(project)")

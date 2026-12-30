@@ -74,6 +74,34 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
         var name: String?
     }
 
+    /// The notes on a design that a prompt carried.
+    nonisolated struct SentNotes: Decodable, Equatable, Sendable {
+        nonisolated struct Note: Decodable, Equatable, Sendable {
+            var kind: String
+            /// The selector, the quoted text, or an answer's question.
+            var target: String
+            var excerpt: String?
+            /// For an answer, what was picked.
+            var note: String
+
+            var place: String {
+                if kind == "answer" { return "Answer · " + target.replacing("\n", with: " ") }
+                return NoteInput(kind: kind, selector: target, excerpt: excerpt, quote: target).place
+            }
+        }
+
+        var title: String?
+        var file: String
+        var rev: Int?
+        var notes: [Note]
+
+        var heading: String {
+            let name = title.flatMap { $0.isEmpty ? nil : $0 } ?? (file as NSString).lastPathComponent
+            return "◧ \(notes.count == 1 ? "1 note" : "\(notes.count) notes") on \(name)"
+                + (rev.map { " · rev \($0)" } ?? "")
+        }
+    }
+
     /// How a card the user answered ended, as strata told the agent.
     nonisolated struct Receipt: Decodable, Equatable, Sendable {
         var status: String
@@ -124,6 +152,7 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
     var strata: String?
     var attachments: [Attachment]?
     var receipts: [Receipt]?
+    var designNotes: SentNotes?
 
     // A tool call and its result.
     var toolUseId: String?

@@ -34,6 +34,7 @@ final class Tree {
     var designs: URL { root.appending(path: "wt/.strata/design") }
 
     init() throws {
+        Annotator.file = Self.pages.appending(path: "../../../shell/design/annotator.js").standardized
         try FileManager.default.createDirectory(at: designs, withIntermediateDirectories: true)
         try Data("the secret".utf8).write(to: root.appending(path: "secret.txt"))
         for page in try FileManager.default.contentsOfDirectory(at: Self.pages, includingPropertiesForKeys: nil) {
@@ -78,7 +79,7 @@ final class Listener {
                                 .split(separator: "\r\n").first ?? ""
                             let words = line.split(separator: " ")
                             if name == "tcp", words.count > 1 { self?.heard.insert(String(words[1])) }
-                            let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nAccess-Control-Allow-Origin: *\r\n\r\nok"
+                            let reply = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\nAccess-Control-Allow-Origin: *\r\n\r\nok"
                             connection.send(
                                 content: name == "tcp" ? Data(reply.utf8) : nil,
                                 completion: .contentProcessed { _ in connection.cancel() })
@@ -168,8 +169,13 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
     }
 }
 
+/// One after another: they change what all pages share, and one that waits for
+/// others is late.
+@Suite(.serialized, .enabled("WebKit does not run in this build") { await WebKitProbe.runs() }) enum WebKitTests {}
+
+extension WebKitTests {
 /// What a page an agent wrote can reach, in a real WebKit.
-@Suite(.serialized, .enabled("WebKit does not run in this build") { await WebKitProbe.runs() }) struct DesignPageTests {
+@Suite struct DesignPageTests {
     private let tree: Tree
     /// WebKit throttles a page that is on no screen.
     private let window = NSWindow(
@@ -326,7 +332,7 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
             "tcp", "/image", "/script.js", "/fetch", "/link.css", "/import.css", "/frame", "/nested",
             "/socket", "/xhr", "/font", "/worker", "/beacon", "/form",
         ]
-        for _ in 0..<60 where !some.isSubset(of: listener.heard) {
+        for _ in 0..<200 where !some.isSubset(of: listener.heard) {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(some.subtracting(listener.heard) == [])
@@ -343,7 +349,9 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
                 <form id=form action="\(web)/form"></form><script>window.mine = true</script>
                 """, remote: remote)
         let address = design.view.url
-        let windows = NSApplication.shared.windows.count
+        // Other tests open and close windows of ours meanwhile.
+        func windows() -> Int { NSApplication.shared.windows.count { type(of: $0) == NSWindow.self } }
+        let before = windows()
         for leave in [
             "location = '\(web)/location'", "location.replace('file:///etc/hosts')", "link.click()",
             "blank.click()", "form.submit()", "save.click()", "location = 'data:text/html,x'",
@@ -359,7 +367,7 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
             #expect(design.view.url == address, "\(leave)")
         }
         #expect(listener.heard.filter { $0.hasPrefix("/") } == [])
-        #expect(NSApplication.shared.windows.count == windows)
+        #expect(windows() == before)
         let opened: Bool? = await page(design, "window.open('\(web)/open') === null")
         #expect(opened == true)
         // A place in the page is no other page.
@@ -466,13 +474,7 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
                 CSSStyleSheet.prototype.replaceSync = () => { throw 1; };
                 </script>
                 """)
-        #expect(await marked.changes(in: 2) == 2)
-        #expect(await marked.changes(in: 3) == 0)
-        let outlines = "[...document.getElementsByTagName('p')].map(p => getComputedStyle(p).outlineStyle).join()"
-        await marked.outline(2, "cba6f7")
-        #expect(await page(marked, outlines) == "solid,solid,none")
-        await marked.outline(nil, "cba6f7")
-        #expect(await page(marked, outlines) == "none,none,none")
+        #expect(await marked.run("document.querySelectorAll('p').length") == 3)
         // The theme's is still there.
         #expect(
             await page(marked, "getComputedStyle(document.documentElement).getPropertyValue('--strata-text')")
@@ -489,4 +491,5 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
         let slow = try await open(html: "<p>x</p><script>setInterval(() => {}, 1)</script>")
         #expect(await slow.show(Data("y".utf8)) == .shown)
     }
+}
 }

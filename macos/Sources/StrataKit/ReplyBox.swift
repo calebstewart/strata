@@ -17,6 +17,8 @@ struct ReplyBox: NSViewRepresentable {
     /// The same with Shift.
     var onBackground: () -> Void = {}
     var onEscape: () -> Void
+    /// Ctrl+Backspace in an empty box.
+    var onClearNotes: () -> Void = {}
     /// Shift+Tab.
     var onCycleMode: () -> Void = {}
     /// Asked first about the keys of what is beside the box.
@@ -67,10 +69,18 @@ struct ReplyBox: NSViewRepresentable {
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func textDidChange(_ notification: Notification) {
-            guard let view = notification.object as? ReplyTextView else { return }
+            guard let view = notification.object as? ReplyTextView, !isUpdating else { return }
             box.text = view.string
             view.highlight()
             report(view)
+            measure(view)
+        }
+
+        /// What is composed is in the box: what sends its text, or puts
+        /// another in its place, must not lose it.
+        func compose(_ view: ReplyTextView) {
+            guard !isUpdating else { return }
+            box.text = view.string
             measure(view)
         }
 
@@ -94,6 +104,9 @@ struct ReplyBox: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        view.onCompose = { [weak view, coordinator = context.coordinator] in
+            if let view { coordinator.compose(view) }
+        }
         view.onResize = { [weak view, coordinator = context.coordinator] in
             if let view { coordinator.measure(view) }
         }
@@ -104,8 +117,14 @@ struct ReplyBox: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? ReplyTextView else { return }
         let isOther = context.coordinator.box.tab != tab
+        let isStale = view.string != text
+        if isOther || isStale {
+            context.coordinator.isUpdating = true
+            view.endComposing()
+            context.coordinator.isUpdating = false
+        }
         // Undo would edit text that is no longer there.
-        if isOther || view.string != text {
+        if isOther || isStale {
             view.breakUndoCoalescing()
             context.coordinator.undo.removeAllActions()
         }
@@ -114,6 +133,7 @@ struct ReplyBox: NSViewRepresentable {
         view.onApprove = onApprove
         view.onBackground = onBackground
         view.onEscape = onEscape
+        view.onClearNotes = onClearNotes
         view.onCycleMode = onCycleMode
         view.onKey = onKey
         view.onFiles = onFiles
@@ -127,7 +147,7 @@ struct ReplyBox: NSViewRepresentable {
         view.isEditable = !isReadOnly
         let isRenamed = view.branches != branches
         view.branches = branches
-        if view.string != text {
+        if isStale {
             context.coordinator.isUpdating = true
             defer { context.coordinator.isUpdating = false }
             view.string = text
@@ -136,7 +156,7 @@ struct ReplyBox: NSViewRepresentable {
             context.coordinator.measure(view)
             reportLater(view, context)
         } else {
-            if isRenamed { view.highlight() }
+            if isRenamed, !view.hasMarkedText() { view.highlight() }
             if isOther { reportLater(view, context) }
         }
     }
@@ -153,6 +173,9 @@ final class ReplyTextView: NSTextView {
     var onApprove: () -> Void = {}
     var onBackground: () -> Void = {}
     var onEscape: () -> Void = {}
+    var onClearNotes: () -> Void = {}
+    /// An input method changed what it composes, which AppKit does not tell.
+    var onCompose: () -> Void = {}
     var onCycleMode: () -> Void = {}
     var onKey: (ReplyKey, Bool) -> Bool = { _, _ in false }
     var onFiles: ([URL]) -> Void = { _ in }
@@ -214,6 +237,11 @@ final class ReplyTextView: NSTextView {
         }
     }
 
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onCompose()
+    }
+
     override func setFrameSize(_ size: NSSize) {
         let changed = size.width != frame.width
         super.setFrameSize(size)
@@ -241,6 +269,10 @@ final class ReplyTextView: NSTextView {
         case (.carriageReturn, _) where flags == [.command, .shift] || flags == [.control, .shift],
             (.enter, _) where flags == [.command, .shift] || flags == [.control, .shift]:
             if !event.isARepeat { onBackground() }
+        case (.delete, _) where flags == .control && string.isEmpty && isEditable,
+            (.backspace, _) where flags == .control && string.isEmpty && isEditable:
+            // Not by holding it down to clear the text.
+            if !event.isARepeat { onClearNotes() }
         case (.backTab, _) where flags == .shift, (.tab, _) where flags == .shift:
             if !event.isARepeat { onCycleMode() }
         case (_, "s") where flags == [.command, .shift] || flags == [.control, .shift],
