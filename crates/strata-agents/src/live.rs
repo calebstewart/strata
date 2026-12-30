@@ -84,6 +84,7 @@ use serde_json::{json, Value};
 use super::adapter::util::str_field;
 use super::attachment::Sent;
 use super::claude_code::summarize_tool;
+use super::idea::{IDLE_PARK_PROMPT, PARK_PROMPT};
 use super::messages::text::cut_text;
 use super::spend::prices;
 use super::title::clean_line;
@@ -621,7 +622,11 @@ impl Live {
             if !q.taken {
                 self.note_untaken(&q.uuid);
             }
-            if q.seen && !q.taken && (!q.whole.trim().is_empty() || !q.attachments.is_empty()) {
+            // strata's own prompt to park the conversation is not the
+            // user's to have back.
+            let own = [PARK_PROMPT, IDLE_PARK_PROMPT].contains(&q.whole.as_str());
+            let empty = q.whole.trim().is_empty() && q.attachments.is_empty();
+            if q.seen && !q.taken && !own && !empty {
                 self.unsent.push(q);
             }
         }
@@ -716,8 +721,6 @@ impl Live {
         self.queued.iter().any(|q| q.seen && !q.taken)
     }
 
-    /// The unsent prompts, for a client to put back in its reply box: they
-    /// are no longer kept.
     /// Notes what was attached to the queued prompt `uuid`.
     pub fn attach(&mut self, uuid: &str, attachments: Vec<Sent>) {
         if let Some(q) = self.queued.iter_mut().find(|q| q.uuid == uuid) {
@@ -725,6 +728,8 @@ impl Live {
         }
     }
 
+    /// The unsent prompts, for a client to put back in its reply box: they
+    /// are no longer kept.
     pub fn take_unsent(&mut self) -> Vec<Queued> {
         std::mem::take(&mut self.unsent)
     }

@@ -69,6 +69,7 @@ pub mod idea;
 pub mod intake;
 pub mod intake_github;
 pub mod intake_message;
+mod intake_unsent;
 pub mod issues;
 pub mod keep_awake;
 pub mod limits;
@@ -358,6 +359,9 @@ struct Inner {
     plan_shown: HashMap<String, i64>,
     /// Each project's current intake conversation, by project ([`intake`]).
     intakes: BTreeMap<i64, intake::Intake>,
+    /// Prompts a project's ended intake conversations never took, until its
+    /// next one opens ([`intake_unsent`]). Not stored.
+    intake_unsent: HashMap<i64, Vec<live::Queued>>,
     /// Projects whose intake is starting a session (`project.intake.start`),
     /// so a second Start waits for the first.
     intake_starting: HashSet<i64>,
@@ -853,7 +857,12 @@ impl AgentService {
         if same {
             return;
         }
-        inner.projects = projects;
+        let before = std::mem::replace(&mut inner.projects, projects);
+        for gone in before {
+            if !inner.projects.iter().any(|p| p.id == gone.id) {
+                self.drop_unsent_locked(&mut inner, gone.id);
+            }
+        }
         inner.links.clear();
         self.publish(&mut inner);
     }
@@ -1166,6 +1175,9 @@ impl AgentService {
         let Some(agent) = inner.agents.remove(id) else {
             return false;
         };
+        if let Some(project) = agent.intake {
+            self.keep_unsent_locked(inner, project, id);
+        }
         self.drop_snapshot_session_locked(inner, id);
         self.messages.end(id);
         inner.commands.remove(id);

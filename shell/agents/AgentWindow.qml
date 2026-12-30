@@ -128,6 +128,7 @@
 import Quickshell
 import QtQuick
 import ".."
+import "unsent.js" as Unsent
 
 FloatingWindow {
     id: win
@@ -1766,7 +1767,8 @@ FloatingWindow {
     // typed there since, so they can be sent again. Only the shown tab's,
     // so nothing comes back where it would not be seen; and not while a
     // send is on its way, whose end clears the box (`done` calls this
-    // again).
+    // again). What an intake conversation had not taken as it ended is the
+    // next one's, so it comes back on the project tab (#638).
     function restoreUnsent() {
         const a = agent;
         if (!a || handedOff || sending || unsentCount === 0 || restoring !== "")
@@ -1775,40 +1777,30 @@ FloatingWindow {
         restoring = a.id;
         StrataState.call("agent.prompt.unsent", { id: a.id }, (err, result) => {
             restoring = "";
-            const prompts = err || !result ? [] : result.prompts ?? [];
+            // Another took its place meanwhile, whose own were held back.
+            if (agent && agent.id !== a.id)
+                Qt.callLater(restoreUnsent);
+            const given = err || !result ? [] : result.prompts ?? [];
             // One being edited comes back as it was typed (#388).
-            const editing = queuedEdits[a.id] ?? null;
-            if (editing) {
-                for (const p of prompts) {
-                    if (p.uuid === editing.uuid) {
-                        p.text = editing.text;
-                        p.truncated = false;
-                    }
-                }
+            const prompts = Unsent.asTyped(given, queuedEdits);
+            for (const id of Unsent.edited(given, queuedEdits))
+                setQueuedEdit(id, null);
+            if (queuedEdits[a.id])
                 setQueuedEdit(a.id, null);
-            }
-            const texts = prompts.map(p => p.text ?? "").filter(t => t.trim() !== "");
             // Their attachments come back as chips while still staged.
-            const back = prompts.flatMap(p => p.attachments ?? []);
-            const lost = prompts.flatMap(p => p.lost ?? []);
-            for (const a of back)
-                addAttached(tab, a);
-            const lostNote = lost.length === 0 ? "" : " " + lost.join(", ") + (lost.length === 1 ? " is" : " are") + " no longer attached.";
-            if (texts.length === 0) {
-                if ((back.length > 0 || lost.length > 0) && selectedId === tab)
-                    status = "The session ended before taking your reply: its attachments are back." + lostNote;
-                return;
-            }
+            for (const file of Unsent.attachments(prompts))
+                addAttached(tab, file);
             // Switched tabs meanwhile: the replies wait in that tab's draft.
             const shown = selectedId === tab;
-            const typed = shown ? reply.text : drafts[tab] ?? "";
-            const text = texts.join("\n\n") + (typed.trim() !== "" ? "\n\n" + typed : "");
-            drafts[tab] = text;
-            if (!shown)
-                return;
-            reply.text = text;
-            const cut = prompts.some(p => p.truncated === true);
-            status = (texts.length === 1 ? "The session ended before taking your reply: it is back in the box." : "The session ended before taking " + texts.length + " replies: they are back in the box.") + (cut ? " Only the start of one was kept." : "") + lostNote;
+            if (Unsent.texts(prompts).length > 0) {
+                const text = Unsent.joined(prompts, shown ? reply.text : drafts[tab] ?? "");
+                drafts[tab] = text;
+                if (shown)
+                    reply.text = text;
+            }
+            const said = Unsent.status(prompts, tab === "intake");
+            if (shown && said !== "")
+                status = said;
         });
     }
 

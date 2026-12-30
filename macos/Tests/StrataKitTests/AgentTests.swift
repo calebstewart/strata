@@ -321,6 +321,7 @@ final class FakeAgents: AgentBackend {
     var places: [Place] = []
     var back: [UnsentPrompt] = []
     var unsentFails = false
+    var unsentFailure: CallError?
     var sentFiles: [[String]] = []
     var staged: [Staged] = []
     var files: [String] = []
@@ -365,6 +366,7 @@ final class FakeAgents: AgentBackend {
     }
     func unsent(of agent: String) async throws -> [UnsentPrompt] {
         if unsentFails { throw CallError(message: "unreadable") }
+        if let unsentFailure { throw unsentFailure }
         return given.map { UnsentPrompt(text: $0) } + back
     }
     func interrupt(agent: String) async throws { try call("interrupt \(agent)") }

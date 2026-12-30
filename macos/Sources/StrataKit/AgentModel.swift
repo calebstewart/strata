@@ -621,13 +621,18 @@ public final class AgentModel {
                     prompts = try await backend.unsent(of: id)
                 } catch {
                     log("cannot take back what \(id) did not take: \(error)")
+                    // It ended meanwhile: the next conversation has them.
+                    if tab == .intake, (error as? CallError)?.code == -32001 { return }
                     return say(
                         "The session ended before taking your reply, which could not be put back: "
                             + StrataKit.text(of: error), on: tab)
                 }
                 guard !prompts.isEmpty else { return }
                 // The one being edited comes back as it was typed.
-                giveBack(prompts, editedAs: queue.takeEdit(of: id), to: tab)
+                giveBack(
+                    queue.asTyped(prompts), editedAs: queue.takeEdit(of: id), to: tab,
+                    who: tab == .intake
+                        ? "The orchestrator had not taken" : "The session ended before taking")
             }
         }
     }
