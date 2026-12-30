@@ -693,6 +693,8 @@ FocusScope {
                 if (!d)
                     return root.loading ? "Loading the changes…" : "";
                 const parts = [d.branch + " → " + root.target, root.plural(d.commits, "commit"), "+" + d.stat.insertions + " −" + d.stat.deletions + " in " + root.plural(d.stat.files, "file")];
+                if (d.checkedOut)
+                    parts.unshift(d.checkedOut.branch ? "on the branch " + d.checkedOut.branch : "on no branch");
                 if (d.behind > 0)
                     parts.push(root.target + " is " + root.plural(d.behind, "commit") + " ahead");
                 if (d.uncommitted)

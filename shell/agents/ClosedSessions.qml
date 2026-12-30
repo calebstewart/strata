@@ -48,7 +48,9 @@ Column {
             out.push("worktree missing");
         const commits = row.commits ?? 0;
         const unmerged = row.unmerged ?? 0;
-        if (unmerged > 0)
+        if (typeof row.unmerged !== "number")
+            out.push("commits not counted");
+        else if (unmerged > 0)
             out.push(unmerged + (unmerged === 1 ? " unmerged commit" : " unmerged commits"));
         else if (commits > 0)
             out.push("merged");

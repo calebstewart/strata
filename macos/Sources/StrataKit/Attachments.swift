@@ -167,7 +167,7 @@ extension AgentModel {
     var chips: [Chip] { attached[selected] ?? [] }
 
     /// Files can be attached: the reply box takes a prompt.
-    var takesFiles: Bool { !isReadOnly && (selected == .new || agent != nil) }
+    var takesFiles: Bool { !isReadOnly && review == nil && (selected == .new || agent != nil) }
 
     func attach(_ files: [URL]) {
         guard takesFiles else { return }

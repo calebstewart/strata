@@ -89,13 +89,20 @@ public final class InboxModel {
     @ObservationIgnored public var onOpenChange: (Bool) -> Void = { _ in }
     /// Shows a session in its project's agent window.
     @ObservationIgnored public var onOpenSession: (_ project: Int, _ agent: String) -> Void = { _, _ in }
+    /// The same, on its changes.
+    @ObservationIgnored public var onOpenChanges: (_ project: Int, _ agent: String) -> Void = { _, _ in }
+    let review: InboxReview
     @ObservationIgnored public var onOpenProject: (Int) async throws -> Void = { _ in }
     @ObservationIgnored private var requests: [RequestModel] = []
     @ObservationIgnored private let backend: any AgentBackend
     @ObservationIgnored let style: RowStyle
 
-    public init(backend: any AgentBackend, theme: Theme) {
+    public init(
+        backend: any AgentBackend, theme: Theme, reviews: Reviews = Reviews(),
+        settling: Duration = .milliseconds(500)
+    ) {
         self.backend = backend
+        review = InboxReview(backend: backend, reviews: reviews, settling: settling)
         style = RowStyle(theme)
     }
 
@@ -158,6 +165,7 @@ public final class InboxModel {
         if !all.contains(where: { $0.group == .failed && $0.agentID == expanded }) { expanded = nil }
         let index = rows.firstIndex { $0.id == selected } ?? 0
         rows = all
+        followReviews(isMoved: all.firstIndex { $0.id == selected } != index)
         if !all.contains(where: { $0.id == selected }) {
             // The row that took its place, so that a queue is answered down.
             let next =
@@ -165,6 +173,12 @@ public final class InboxModel {
                 ?? all.indices.prefix(index).last { !all[$0].isHeader }
             select(next.map { all[$0].id })
         }
+    }
+
+    /// Reads what done agents changed, while that is on screen.
+    private func followReviews(isMoved: Bool = false) {
+        guard isOpen else { return }
+        review.update(rows.filter(\.isReviewable).compactMap(\.agent), isMoved: isMoved)
     }
 
     // MARK: What a row shows
@@ -203,21 +217,27 @@ public final class InboxModel {
 
     public func open() {
         guard !isOpen else { return }
-        isOpen = true
         expanded = nil
         status = nil
         select(rows.first { !$0.isHeader }?.id)
+        isOpen = true
+        followReviews()
         onOpenChange(true)
     }
 
     public func close() {
         guard isOpen else { return }
         isOpen = false
+        review.leave()
         onOpenChange(false)
     }
 
     func select(_ id: String?) {
-        if selected != id { status = nil }
+        if selected != id {
+            status = nil
+            // Not what failed while the inbox was closed.
+            if isOpen { review.leave() }
+        }
         selected = id
     }
 
@@ -232,6 +252,7 @@ public final class InboxModel {
     /// Whether the key is one of the inbox's.
     @discardableResult
     public func press(_ key: Key, isRepeat: Bool = false) -> Bool {
+        if key != .letter("x") { review.forgetAsk() }
         switch key {
         case .escape: close()
         case .down, .letter("j"): move(1)
@@ -257,6 +278,11 @@ public final class InboxModel {
             row.request?.allow(always: true)
         case .letter("n") where row.request != nil: row.request?.deny()
         case .letter("r") where row.isResumable: resume(row)
+        case .letter("d") where row.isReviewable: openChanges(row)
+        case .letter(let letter) where row.isReviewable && ReviewAction(key: letter) != nil:
+            guard let agent = row.agent, let action = ReviewAction(key: letter) else { return false }
+            status = nil
+            review.act(action, on: agent) { [weak self] in self?.isOpen == true && self?.selected == row.id }
         case .space where row.group == .failed: toggleTail(row)
         case .letter(let digit) where row.isPickable:
             guard let request = row.request, let number = digit.wholeNumberValue,
@@ -275,6 +301,15 @@ public final class InboxModel {
         }
         close()
         onOpenSession(project, agent)
+    }
+
+    private func openChanges(_ row: Row) {
+        guard let project = row.project, let agent = row.agentID else {
+            status = "This agent is in no project, so it has no agent window; m, r, x and z work here."
+            return
+        }
+        close()
+        onOpenChanges(project, agent)
     }
 
     private func openProject(_ row: Row) {

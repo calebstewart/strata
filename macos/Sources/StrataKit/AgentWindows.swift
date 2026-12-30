@@ -13,6 +13,7 @@ public final class AgentWindows {
     private let backend: any AgentBackend
     private let theme: Theme
     private let designs: ShownDesigns
+    private let reviews: Reviews
     /// Brings an agent's design window to the front. Whether it has one.
     public var onDesign: (String) -> Bool = { _ in false }
     /// Shows a project that is not on screen, without a terminal of its own.
@@ -29,11 +30,12 @@ public final class AgentWindows {
 
     public init(
         backend: any AgentBackend, theme: Theme, designs: ShownDesigns = ShownDesigns(),
-        onOpenProject: @escaping (Int) async -> Void
+        reviews: Reviews = Reviews(), onOpenProject: @escaping (Int) async -> Void
     ) {
         self.backend = backend
         self.theme = theme
         self.designs = designs
+        self.reviews = reviews
         self.onOpenProject = onOpenProject
         // A window may become the key one before the app is active, or stay it
         // after.
@@ -103,16 +105,16 @@ public final class AgentWindows {
         }
     }
 
-    /// Goes to `project`, and shows a session in its window.
-    public func open(project id: Int, agent: String?) async {
+    /// Goes to `project`, and shows a session, or its changes, in its window.
+    public func open(project id: Int, agent: String?, changes: Bool = false) async {
         guard let project = projects.first(where: { $0.id == id }), !project.home else { return }
         await onOpenProject(id)
-        show(project, agent: agent)
+        show(project, agent: agent, changes: changes)
     }
 
-    private func show(_ project: Project, agent: String?) {
+    private func show(_ project: Project, agent: String?, changes: Bool = false) {
         let window = windows[project.id] ?? make(project)
-        if let agent { window.model.show(agent) }
+        if let agent { changes ? window.model.showChanges(of: agent) : window.model.show(agent) }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         window.focusReply()
@@ -121,7 +123,7 @@ public final class AgentWindows {
     private func make(_ project: Project) -> AgentWindow {
         let model =
             models[project.id]
-            ?? AgentModel(project: project, backend: backend, theme: theme, designs: designs)
+            ?? AgentModel(project: project, backend: backend, theme: theme, designs: designs, reviews: reviews)
         model.onDesign = { [weak self] in self?.onDesign($0) ?? false }
         models[project.id] = model
         model.update(project)
@@ -148,6 +150,8 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
     var onClose: () -> Void = {}
     var onLook: () -> Void = {}
     private weak var reply: ReplyTextView?
+    /// It takes the keyboard once it is there: it goes while changes show.
+    private var awaitsReply = false
     private let buttons = WindowButtons()
 
     init(model: AgentModel, theme: Theme) {
@@ -172,7 +176,7 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
         delegate = self
         let view = NSHostingView(
             rootView: AgentView(
-                model: model, theme: theme, onReply: { [weak self] in self?.reply = $0 }, buttons: buttons))
+                model: model, theme: theme, onReply: { [weak self] in self?.replies($0) }, buttons: buttons))
         // Or the window would be as big as its text.
         view.sizingOptions = []
         contentView = view
@@ -183,6 +187,10 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
         model.onOtherModel = { [weak self] current in
             guard let self else { return nil }
             return await ModeQuestions.model(current, on: self)
+        }
+        model.onDelete = { [weak self] deletion, onError in
+            guard let self, attachedSheet == nil else { return }
+            await DeletionSheet.ask(deletion, on: self, onError: onError)
         }
         model.onOpenDesign = { [weak self] in self?.openDesign(of: $0) }
         model.onFocus = { [weak self] in
@@ -201,8 +209,22 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
     func focusReply() {
         // SwiftUI makes the box after this turn of the run loop at first.
         Task {
-            if let reply, !model.isRenaming { makeFirstResponder(reply) }
+            guard !model.isRenaming else { return }
+            if let review = model.review {
+                awaitsReply = false
+                review.list.focus()
+            } else if let reply, reply.window === self {
+                makeFirstResponder(reply)
+            } else {
+                awaitsReply = true
+            }
         }
+    }
+
+    private func replies(_ view: ReplyTextView) {
+        reply = view
+        if awaitsReply { view.takesFocus = true }
+        awaitsReply = false
     }
 
     /// Typing over the conversation goes on in the reply box.

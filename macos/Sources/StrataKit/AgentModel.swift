@@ -4,7 +4,7 @@ import SwiftUI
 
 /// What an agent window asks of the daemon.
 public protocol AgentBackend: ModeBackend, MentionBackend, AttachmentBackend, QueueBackend,
-    IntakeBackend, IntakeCardBackend, DesignBackend
+    IntakeBackend, IntakeCardBackend, DesignBackend, ReviewBackend
 {
     func follow(agent: String) async throws
     func unfollow(agent: String) async throws
@@ -370,6 +370,14 @@ public final class AgentModel {
     let cards = IntakeCards()
     /// The cards of what is proposed, by the agent that did.
     var proposals: [String: ProposalModel] = [:]
+    /// The session whose changes show instead of its conversation.
+    var reviewing: String?
+    var reviewModels: [String: ReviewModel] = [:]
+    let closed: ClosedModel
+    @ObservationIgnored let reviews: Reviews
+    @ObservationIgnored var deletion: Deletion?
+    /// Asks before a session is deleted, and tells why it was not.
+    @ObservationIgnored var onDelete: (Deletion, @escaping @MainActor (String) -> Void) async -> Void = { _, _ in }
     /// Counts the proposals started.
     @ObservationIgnored var starts = 0
 
@@ -381,7 +389,7 @@ public final class AgentModel {
     @ObservationIgnored var onDesign: (String) -> Bool = { _ in false }
     /// Asks which design of a session to show.
     @ObservationIgnored var onOpenDesign: (Agent) -> Void = { _ in }
-    @ObservationIgnored private let theme: Theme
+    @ObservationIgnored let theme: Theme
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
     @ObservationIgnored private var restoring: Set<String> = []
     /// A session asked for that the daemon has not listed yet.
@@ -389,7 +397,8 @@ public final class AgentModel {
     @ObservationIgnored private var hasChosen = false
 
     init(
-        project: Project, backend: any AgentBackend, theme: Theme, designs: ShownDesigns = ShownDesigns()
+        project: Project, backend: any AgentBackend, theme: Theme, designs: ShownDesigns = ShownDesigns(),
+        reviews: Reviews = Reviews()
     ) {
         self.project = project.id
         name = project.name
@@ -403,10 +412,13 @@ public final class AgentModel {
         completion = CompletionModel(backend: backend, project: project.id)
         queue = QueueModel(backend: backend)
         intake = IntakeModel(project: project.id, backend: backend)
+        closed = ClosedModel(project: project.id, backend: backend)
+        self.reviews = reviews
         queue.onError = { [weak self] error, agent in
             if let self { say(error, on: tab(of: agent)) }
         }
         queue.onFocus = { [weak self] in self?.onFocus() }
+        followClosed()
         issues.onError = { [weak self] in self?.say($0, on: .intake) }
         issues.onClose = { [weak self] in self?.noteShownCard() }
         completion.titleOf = { [weak self] id in self?.sessions.first { $0.id == id }?.title }
@@ -526,6 +538,7 @@ public final class AgentModel {
             }
         }
         follow()
+        if mine.map(\.id) != before.map(\.id), selected == .new { closed.load() }
         queue.dropLostEdits(mine + intake.agents, but: restoring)
     }
 
@@ -542,12 +555,15 @@ public final class AgentModel {
         showCompletion()
         showQueue()
         restoreUnsent()
+        followReview()
     }
 
     func update(connected: Bool) {
         isConnected = connected
         if connected {
             completion.loadEnded()
+            if selected == .new { closed.load() }
+            review?.load()
             for conversation in conversations.values { conversation.follow() }
         } else {
             intake.leave()
@@ -581,6 +597,7 @@ public final class AgentModel {
         asking = [:]
         isRenaming = false
         hasChosen = false
+        for review in reviewModels.values { review.hide() }
         intake.leave()
         cards.ask?.lose(cutOff: false)
         // It was agreed to for an agent that was not started.
@@ -656,6 +673,11 @@ public final class AgentModel {
         noteShownCard()
         showCompletion()
         showQueue()
+        followReview()
+        if tab == .new {
+            closed.choose(nil)
+            closed.load()
+        }
         onFocus()
     }
 
@@ -670,6 +692,7 @@ public final class AgentModel {
     /// A key the reply box asks about. Whether it is not to type it.
     func press(_ key: ReplyKey, isRepeat: Bool) -> Bool {
         guard !isReadOnly else { return false }
+        if pressClosed(key, isRepeat: isRepeat) { return true }
         if queue.press(key, isRepeat: isRepeat) || completion.press(key, isRepeat: isRepeat) { return true }
         guard let newest = queue.prompts.last?.uuid else { return false }
         switch key {
@@ -684,6 +707,7 @@ public final class AgentModel {
 
     /// Shows a session, once the daemon lists it.
     func show(_ id: String) {
+        if reviewing == id { reviewing = nil }
         if (sessions + intake.agents).contains(where: { $0.id == id }) {
             select(tab(of: id))
         } else {

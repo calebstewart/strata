@@ -114,7 +114,7 @@ Each of these opens the new session in the project's agent window. The branch na
 | `Ctrl+V` | Paste: the clipboard's image as an attachment when it has no text, else its text |
 | `Ctrl+Shift+S` | Scale down every attached image over the cap |
 
-**The tab menu** (⋯, or right-click a tab) has Stop, Close, Rename…, Open design… and Delete…. Delete removes the worktree, the branch and the agent. Before it does, it lists what will be lost: uncommitted changes, new files and unmerged commits. Its default button is Cancel.
+**The tab menu** (⋯, or right-click a tab) has Stop, Close, Rename…, Open design… and Delete…. Delete removes the worktree, the branch and the agent. Before it does, it lists what will be lost: uncommitted changes, new files, and commits on its branch that neither your checkout's branch nor another one has. If its worktree is on another branch, it says so: that branch stays. Its default button is Cancel.
 
 **The conversation.**
 
@@ -157,6 +157,7 @@ The **+ new** tab lists the project's closed sessions under the form, most recen
 - **merged**: everything it committed is in your checkout's branch;
 - **uncommitted changes**: work left in its worktree;
 - **worktree missing**: the directory was removed, but the branch is still there;
+- **commits not counted**: git could not say what is on the branch;
 - **transcript only**: the directory and the branch are both gone.
 
 **Reopen** puts the session back as a tab, with its title, model and mode, and nothing starts until you reply. Your next prompt continues the same conversation in its worktree, as it would after a stop. If the worktree is missing, Reopen makes it again from the branch. A transcript-only session reopens so you can read the conversation, but it can't continue.
@@ -246,6 +247,8 @@ Terminal agents get read-only toasts.
 | `z` | **Dismiss** the review, keeping the branch, so you can tell the agent what to do next | `strata agent dismiss <id>` |
 | `x` twice | **Discard** the worktree, branch and agent | `strata agent discard <id>` |
 | `j` `k`, `Space`, `Esc` | Next/previous file, scroll, back to the conversation | |
+
+Merge and rebase are refused while the agent's worktree is on another branch than its own, since the changes shown are then not the ones they would move. Discard is refused, with nothing removed, while the agent's branch is checked out somewhere else.
 
 #### Notes on lines
 
@@ -469,15 +472,15 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - The model and permission mode open the Mac's own menus, and Bypass asks in a sheet. `Shift+Tab` changes the mode as on Linux, also for a new agent.
 - `Cmd+V` attaches an image, or files copied in the Finder. `Cmd+Shift+S` (or `Ctrl+Shift+S`) scales down the images that are too big.
 - `Cmd+Up` goes from the reply box to the queued prompts, since macOS often takes `Ctrl+Up` for Mission Control. `Option+Up` and `Option+Down` move one.
-- A closed session is reopened from the palette, with "Reopen" or "Search conversations…".
-- Not there yet: Changes, Delete…, the list of closed sessions and suggested replies. A reference to a session is plain text in the conversation, and so is the line that says a proposal was started. Once your next message has taken a change's receipt, the line under that message has *open on GitHub ↗* (`Cmd`+click), but not **Start session**.
+- [Changes](#diff-review), the closed sessions under **+ new** and **Delete…** work as on Linux, but for notes and pull requests. See [Reviewing changes](#reviewing-changes-on-macos).
+- Not there yet: suggested replies. A reference to a session is plain text in the conversation, and so is the line that says a proposal was started. Once your next message has taken a change's receipt, the line under that message has *open on GitHub ↗* (`Cmd`+click), but not **Start session**.
 - [Open issues](#project-intake) are listed on the project's tab as on Linux. A card you edited is kept when you open another issue's, or start a conversation: its row says **edited**, and a click on that brings it back. A line above the list has those whose issue is no longer listed. **Start** on a row does nothing for half a second after the rows move, and shows an edited card instead of starting it. The card *edit first…* opens on a receipt stays beside the conversation that filed the issue, and is kept in the same way once you edited it.
 - strata reads GitHub with `gh`'s token: `programs.gh.package`'s if home-manager has it, else the `gh` your login shell (`zsh -l`) finds. A `GH_TOKEN` or `GITHUB_TOKEN` counts only if that shell sets it, so not one from `~/.zshrc`.
 - A GitHub change or a message that project intake proposes is a card above the reply box, as on Linux. Its button approves it, or `Cmd+Enter` (or `Ctrl+Enter`) in one of the card's own fields; in the reply box those keys send what you typed. Nothing is approved in the half second after a card appears or changes. `Esc` in a field goes back to the reply box and declines nothing. While a message waits, its turn does too: `Esc` in the reply box, or **Stop turn**, ends the turn, and nothing is sent.
 - Characters that cannot be seen are taken out of a proposed change or message, and the card says how many. If you paste some into the card, the first press only takes them out, and nothing goes until you press again. A card that goes without your answer, for example when Strata's daemon restarts, says why. If you had edited it, it stays until you dismiss it, but can no longer be approved.
 - Ending an intake conversation (Park, Close, Start, or resuming an idea in the window) first puts the prompts that still wait in it back in the reply box.
 
-The inbox has Linux's keys, but for review, merge, rebase, pull request, dismiss and discard, which are not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits.
+The inbox has Linux's keys, but for the pull request (`o`), which is not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits.
 
 An agent that needs you or fails sends a macOS notification, unless you are looking at its session. Clicking it opens the session, and it goes once the agent no longer waits.
 
@@ -492,6 +495,19 @@ What else differs from Linux:
 - A hand-off opens a terminal on the project's workspace. In Ghostty the window stays after Claude Code exits, until you press a key. strata follows a session in a terminal only if you add the [hooks](#terminal-agents) by hand.
 - [Remote access](#remote-access) is not available.
 - An agent that works keeps the Mac from sleeping, not its screens, as [on Linux](usage.md#lock-and-idle). `agents.keepAwake.enable` is on with the agent host.
+
+### Reviewing changes on macOS
+
+**Changes**, beside **Conversation**, has Linux's layout and keys: `j` `k` for the files, `Space` and `Shift+Space` to scroll, `m`, `r` and `z`, `x` twice, and `Esc` back to the conversation, which keeps what you typed. What it does differently:
+
+- Merge, rebase and dismiss act on what you have seen. If the agent changed something since, the new changes show first and strata asks for the key again. In the inbox that goes by the row's figures.
+- `x` first says what would be lost: uncommitted changes, new files and commits that are not merged, as they are at that moment. The second press has to be a press of its own on the same agent. Another key, another session, a row that moved, or new work starts over. Holding a key never counts, nor does a press in the half second after something new shows.
+- If strata can't find out what would be lost, it says so. You can still discard.
+- It also counts the agent's designs in `.strata/`, and says that the files git ignores go too, without counting those.
+- **Delete…**, in a session's menu, and **Discard…**, on a closed session, ask in a sheet that lists the same. `Enter` and `Esc` cancel it: only a click on **Delete** goes ahead. If the work changed meanwhile, the sheet shows it and asks again. Cancel works until the daemon is told to delete; the button then reads **Close**.
+- A refusal, such as a conflict or uncommitted changes in your checkout, shows in the window or the inbox with the daemon's reason. One that comes after you looked away shows when you are back.
+- A character that can't be seen, such as a zero-width space, shows as its code (`‹U+200B›`), in the diff, paths and messages. Control characters and those that turn the text around never get that far: strata takes them out of a diff, as on Linux.
+- There are no notes on lines and no pull requests yet.
 
 ### Designs on macOS
 

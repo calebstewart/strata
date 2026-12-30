@@ -417,8 +417,36 @@ pub fn exclude_strata(program: &str, path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+/// git would not delete the branch of `w`, as another worktree (or the
+/// checkout) has it. Asked before anything goes, since the branch is what
+/// goes last.
+pub fn check_removable(program: &str, w: &Worktree) -> Result<(), RpcError> {
+    let repo = Path::new(&w.repo);
+    if !repo.is_dir() || !branch_exists(program, repo, &w.branch) {
+        return Ok(());
+    }
+    let list = git(program, repo, &["worktree", "list", "--porcelain"])
+        .map_err(|e| RpcError::internal(format!("cannot list {}'s worktrees: {e}", w.repo)))?;
+    let real = |p: &str| Path::new(p).canonicalize().unwrap_or_else(|_| p.into());
+    let own = real(&w.path);
+    let branch = format!("branch refs/heads/{}", w.branch);
+    let mut at = "";
+    for line in list.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            at = path;
+        } else if line == branch && real(at) != own {
+            return Err(super::review::refused(format!(
+                "the branch {} is checked out in {at}: check out another one there first; nothing was removed",
+                w.branch
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Removes a worktree, whatever is in it, and its branch. One already gone
-/// (removed by hand) is not an error.
+/// (removed by hand) is not an error. Refused, with nothing removed, while
+/// the branch is checked out elsewhere.
 pub fn remove(program: &str, w: &Worktree) -> Result<(), RpcError> {
     let repo = Path::new(&w.repo);
     if !repo.is_dir() {
@@ -428,6 +456,7 @@ pub fn remove(program: &str, w: &Worktree) -> Result<(), RpcError> {
         )));
     }
     let path = Path::new(&w.path);
+    check_removable(program, w)?;
     if path.symlink_metadata().is_ok() {
         // Twice: also when it is locked.
         git(

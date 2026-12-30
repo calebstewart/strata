@@ -436,7 +436,8 @@ extension AgentModel {
     /// not for one that comes up, also when it was only behind another. The
     /// keyboard goes to the reply box with the card that had it.
     func noteShownCard() {
-        let shown: (any DockCard)? = ask ?? card
+        // None shows beside the changes, and it comes up again after them.
+        let shown: (any DockCard)? = review == nil ? ask ?? card : nil
         let old = cards.shown
         guard shown !== old else { return }
         cards.shown = shown

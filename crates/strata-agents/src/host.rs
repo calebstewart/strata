@@ -1345,6 +1345,11 @@ impl AgentService {
             let loaded = inner.agents.get(id).is_some_and(|a| a.loaded);
             (tree, loaded)
         };
+        // Not after its session was stopped for nothing.
+        let (git, w) = (self.git(), tree.clone());
+        tokio::task::spawn_blocking(move || worktree::check_removable(&git, &w))
+            .await
+            .map_err(|e| RpcError::internal(format!("agent.discard failed: {e}")))??;
         if loaded {
             self.stop(id).await?;
         }
