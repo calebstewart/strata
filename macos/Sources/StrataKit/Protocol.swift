@@ -15,6 +15,9 @@ public nonisolated struct Project: Codable, Equatable, Sendable, Identifiable {
     public var home: Bool
     /// Which of the theme's project colours it has, while it is open.
     public var color: Int?
+    /// What its new sessions start on, unless one is picked.
+    public var defaultModel: String?
+    public var defaultPermissionMode: String?
 
     public init(
         id: Int, name: String, path: String, open: Bool = true, active: Bool = false,
@@ -74,8 +77,17 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
         }
         nonisolated struct Queued: Decodable, Equatable, Sendable {
             var uuid: String?
+            var text: String?
+            var truncated: Bool?
+            /// It keeps this when it is sent again under another uuid.
+            var sentAt: Double?
             /// The session has it: it is in the conversation.
             var taken: Bool?
+            /// Sent while a turn ran, so it waits.
+            var midTurn: Bool?
+            /// Kept from the session, to be edited.
+            var held: Bool?
+            var attachments: [Staged]?
         }
         nonisolated struct Context: Decodable, Equatable, Sendable {
             var tokens: Double
@@ -142,6 +154,7 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
     var handedOffAt: Double?
     var cwd: String?
     var worktree: String?
+    var branch: String?
     /// The project's intake conversation, which is no session.
     var intake: Bool?
     var model: String?
@@ -161,8 +174,6 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
     var isHosted: Bool { hosted ?? false }
     /// It has a tab in its project's window.
     var isSession: Bool { !(intake ?? false) && (isHosted || handedOffAt != nil) }
-    /// Prompts it has not taken yet.
-    var waitingPrompts: Int { (live?.queued ?? []).count { !($0.taken ?? false) } }
 }
 
 /// The parts of the daemon's state the app follows.

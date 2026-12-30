@@ -97,6 +97,112 @@ private func until(_ done: () -> Bool) async -> Bool {
         #expect(await until { names == ["first", "second"] })
     }
 
+    /// The replies as crates/strata-agents writes them: attachment.rs
+    /// (Staged, Sent), host.rs (take_unsent, hold_prompt, move_prompt),
+    /// model.rs, commands.rs, files.rs, reopen.rs and rpc.rs.
+    @Test func readsTheReplyBoxsReplies() async throws {
+        let big = #"""
+            "id":"a1","name":"big.png","kind":"image","mediaType":"image/png","bytes":6500000,"path":"/p/big.png"
+            """#
+        let small = #"""
+            {"id":"a1","name":"big.png","kind":"image","mediaType":"image/jpeg","bytes":400000,\#
+            "preview":"/run/a1","pixels":{"width":1568,"height":980},"scaledFrom":{"width":6000,"height":3750}}
+            """#
+        let results = [
+            #"{"attachment":{\#(big),"preview":"/run/a1","oversize":true,"pixels":{"width":6000,"height":3750}}}"#,
+            #"{"attachment":\#(small)}"#,
+            #"{"attachment":{"id":"a1","name":"big.png","kind":"file","bytes":6500000,"path":"/p/big.png"}}"#,
+            #"{}"#,
+            #"""
+            {"prompts":[{"uuid":"u1","text":"look","truncated":false,"attachments":[\#(small)],"lost":["b.txt"]},\#
+            {"uuid":"u2","text":"kept","truncated":true,"attachments":[{"id":7,"name":"new.bin"}],"lost":[]}]}
+            """#,
+            #"{"agent":null,"commands":[]}"#,
+            #"""
+            {"agent":"a","commands":[{"name":"compact","description":"Compacts","hint":"[focus]","kind":"builtin"},\#
+            {"name":"x","description":"","hint":"","kind":null}]}
+            """#,
+            #"{"files":["a b.txt","src/main.rs"],"truncated":true}"#,
+            #"""
+            {"sessions":[{"agent":"c","project":2,"projectName":"p","title":"C","branch":"fix","worktree":"/w",\#
+            "createdAt":1,"closedAt":null,"left":"worktree","commits":null,"unmerged":null,"uncommitted":false}],\#
+            "total":1}
+            """#,
+            #"{"cancelled":true}"#,
+            #"{"held":true,"text":"all of it","truncated":false}"#,
+            #"{"held":false}"#,
+            #"{}"#,
+            #"{"moved":true}"#,
+            #"{"model":null,"applied":"nextStart"}"#,
+            #"{"mode":"plan","applied":"session"}"#,
+        ]
+        let server = FakeServer()
+        server.serve(
+            [Self.snapshot(1, "p")]
+                + results.enumerated().map {
+                    #"{"jsonrpc":"2.0","id":\#($0 + 2),"result":\#($1.replacing("\n", with: ""))}"#
+                })
+        let daemon = Daemon(socket: server.path)
+        var isConnected = false
+        daemon.onConnected = { isConnected = $0 }
+        daemon.connect()
+        #expect(await until { isConnected })
+
+        let added = try await daemon.attach("/p/big.png")
+        #expect(added.isTooBig)
+        #expect(added.pixels == .init(width: 6000, height: 3750))
+        let scaled = try await daemon.fit("a1", .scaled)
+        #expect(!scaled.isTooBig)
+        #expect(scaled.scaledFrom == .init(width: 6000, height: 3750))
+        #expect(Chip.details(scaled) == "391 KiB · scaled to 1568×980")
+        #expect(try await daemon.fit("a1", .path).kind == "file")
+        try await daemon.unstage("a1")
+        let back = try await daemon.unsent(of: "a")
+        #expect(back.map(\.text) == ["look", "kept"])
+        #expect(back[0].attachments == [scaled])
+        #expect(back[0].lost == ["b.txt"])
+        // One that cannot be read does not take its prompt with it.
+        #expect(back[1].truncated == true)
+        #expect(back[1].attachments == [])
+        #expect(back[1].lost == ["new.bin"])
+        #expect(try await daemon.commands(at: .project(2)).commands.isEmpty)
+        let commands = try await daemon.commands(at: .agent("a"))
+        #expect(commands.agent == "a")
+        #expect(commands.commands.map(\.kind) == ["builtin", nil])
+        #expect(
+            try await daemon.files(at: .agent("a"))
+                == WorktreeFiles(files: ["a b.txt", "src/main.rs"], truncated: true))
+        #expect(
+            try await daemon.ended(in: 2) == [EndedSession(agent: "c", title: "C", branch: "fix")])
+        #expect(try await daemon.cancel(prompt: "u", of: "a"))
+        #expect(
+            try await daemon.hold(prompt: "u", of: "a")
+                == HeldPrompt(held: true, text: "all of it", truncated: false))
+        #expect(try await daemon.hold(prompt: "u", of: "a") == HeldPrompt(held: false))
+        try await daemon.release(prompt: "u", of: "a", text: "new")
+        #expect(try await daemon.move(prompt: "u", of: "a", to: 0))
+        #expect(try await daemon.set(model: "default", of: "a").waits)
+        #expect(
+            try await daemon.set(mode: "plan", of: "a", confirmed: false)
+                == Applied(mode: "plan", applied: "session"))
+    }
+
+    /// live.rs (Queued), with what it carries (attachment.rs, Sent).
+    @Test func readsAQueue() throws {
+        let agent = try JSONDecoder().decode(
+            Agent.self,
+            from: Data(
+                #"""
+                {"id":"a","state":"running","live":{"queued":[{"uuid":"u","text":"t","truncated":false,\#
+                "sentAt":1767000000123,"taken":false,"midTurn":true,"held":true,"attachments":\#
+                [{"id":"a1","name":"big.png","kind":"image","bytes":2048,"scaled":true}]}],"unsent":[]}}
+                """#.utf8))
+        let queued = try #require(agent.live?.queued?.first)
+        #expect(queued.sentAt == 1_767_000_000_123)
+        #expect(queued.held == true)
+        #expect(queued.attachments.map { Chip.details($0[0]) } == "2 KiB · scaled")
+    }
+
     @Test func updatesReadWithTheSnapshotAreNewer() async {
         let update = """
             {"jsonrpc":"2.0","method":"state.update","params":{"seq":2,"part":"projects","value":\

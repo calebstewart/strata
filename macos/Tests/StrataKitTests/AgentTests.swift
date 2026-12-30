@@ -312,6 +312,20 @@ final class FakeAgents: AgentBackend {
     var failsApproval = false
     var onPrompt: () -> Void = {}
     var onSpawn: () -> Void = {}
+    var starts: [AgentStart] = []
+    var applied = "session"
+    var onMode: () -> Void = {}
+    var slashes = SlashCommands(commands: [])
+    var tree = WorktreeFiles(files: [])
+    var closed: [EndedSession] = []
+    var places: [Place] = []
+    var back: [UnsentPrompt] = []
+    var unsentFails = false
+    var sentFiles: [[String]] = []
+    var staged: [Staged] = []
+    var files: [String] = []
+    /// The session took the queued prompt first.
+    var isTaken = false
 
     private func call(_ name: String) throws {
         calls.append(name)
@@ -328,16 +342,21 @@ final class FakeAgents: AgentBackend {
         try self.call("whole \(call)")
         return whole ?? FullCall()
     }
-    func spawn(in directory: String, prompt: String) async throws -> String {
+    func spawn(_ start: AgentStart) async throws -> String {
         onSpawn()
-        try call("spawn \(directory) \(prompt)")
+        starts.append(start)
+        try call("spawn \(start.cwd) \(start.prompt)")
         return "new"
     }
-    func prompt(agent: String, _ text: String) async throws {
+    func prompt(agent: String, _ text: String, attachments: [String]) async throws {
         onPrompt()
+        sentFiles.append(attachments)
         try call("prompt \(agent) \(text)")
     }
-    func unsent(of agent: String) async throws -> [String] { given }
+    func unsent(of agent: String) async throws -> [UnsentPrompt] {
+        if unsentFails { throw CallError(message: "unreadable") }
+        return given.map { UnsentPrompt(text: $0) } + back
+    }
     func interrupt(agent: String) async throws { try call("interrupt \(agent)") }
     func stop(agent: String) async throws { try call("stop \(agent)") }
     func forget(agent: String) async throws { try call("forget \(agent)") }
@@ -353,6 +372,55 @@ final class FakeAgents: AgentBackend {
         if failsApproval { throw CallError.disconnected }
         return Approval(pullRequest: true, codeReview: false, custom: false)
     }
+    func set(model: String, of agent: String) async throws -> Applied {
+        try call("model \(agent) \(model)")
+        return Applied(model: model, applied: applied)
+    }
+    func set(mode: String, of agent: String, confirmed: Bool) async throws -> Applied {
+        onMode()
+        try call("mode \(agent) \(mode)" + (confirmed ? " confirmed" : ""))
+        return Applied(mode: mode, applied: applied)
+    }
+    func commands(at place: Place) async throws -> SlashCommands {
+        places.append(place)
+        return slashes
+    }
+    func files(at place: Place) async throws -> WorktreeFiles {
+        places.append(place)
+        return tree
+    }
+    func ended(in project: Int) async throws -> [EndedSession] { closed }
+    func attach(_ path: String) async throws -> Staged {
+        files.append(path)
+        guard !staged.isEmpty else { throw CallError(message: "not a file") }
+        return staged.removeFirst()
+    }
+    func fit(_ attachment: String, _ fit: Fit) async throws -> Staged {
+        try call("fit \(attachment) \(fit.rawValue)")
+        return fit == .path
+            ? Staged(id: attachment, name: "n", kind: "file")
+            : Staged(
+                id: attachment, name: "n", kind: "image", pixels: .init(width: 1568, height: 980),
+                scaledFrom: .init(width: 3136, height: 1960))
+    }
+    func unstage(_ attachment: String) async throws { try call("unstage \(attachment)") }
+    func cancel(prompt: String, of agent: String) async throws -> Bool {
+        try call("cancel \(agent) \(prompt)")
+        return !isTaken
+    }
+    func hold(prompt: String, of agent: String) async throws -> HeldPrompt {
+        try call("hold \(agent) \(prompt)")
+        return HeldPrompt(held: !isTaken, text: isTaken ? nil : "text \(prompt)")
+    }
+    func release(prompt: String, of agent: String, text: String?) async throws {
+        try call("release \(agent) \(prompt)" + (text.map { " " + $0 } ?? ""))
+    }
+    func move(prompt: String, of agent: String, to place: Int) async throws -> Bool {
+        try call("move \(agent) \(prompt) \(place)")
+        return !isTaken
+    }
+    func setDefault(model: String, of project: Int) async throws { try call("default \(project) \(model)") }
+    func setDefault(mode: String, of project: Int) async throws { try call("default \(project) \(mode)") }
     func deliver(held key: String, to agent: String) async throws -> String {
         try call("deliver \(key) \(agent)")
         return delivery

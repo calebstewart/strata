@@ -9,6 +9,9 @@ struct AgentView: View {
     let onReply: (ReplyTextView) -> Void
     /// The window's own buttons are in the first row, except in full screen.
     let buttons: WindowButtons
+    /// The reply box has the keyboard.
+    @State private var isReplying = false
+    @State private var isDropping = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,11 +19,26 @@ struct AgentView: View {
             SessionHeader(model: model, theme: theme)
             if let agent = model.agent {
                 StatusStrip(
-                    agent: agent, theme: theme, onStop: model.interrupt,
-                    onResume: model.resumeAtReset)
+                    agent: agent, theme: theme, controls: ModelMode(model: model, theme: theme),
+                    onStop: model.interrupt, onResume: model.resumeAtReset)
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Composer(model: model, theme: theme, onReply: onReply)
+                .overlay(alignment: .bottom) {
+                    if isReplying, !model.isReadOnly, model.completion.isOpen {
+                        CompletionList(completion: model.completion, theme: theme, onPick: model.onFocus)
+                    }
+                }
+            Composer(
+                model: model, theme: theme, isFocused: $isReplying, isDropping: $isDropping,
+                onReply: onReply)
+        }
+        .overlay { if isDropping, model.takesFiles { DropHint(theme: theme) } }
+        .dropDestination(for: URL.self) { files, _ in
+            guard model.takesFiles else { return false }
+            model.attach(files)
+            return true
+        } isTargeted: {
+            isDropping = $0
         }
         .background(Color(hex: theme.background))
         .ignoresSafeArea()
@@ -30,15 +48,18 @@ struct AgentView: View {
         if let id = model.agent?.id {
             ConversationHost(list: model.conversation(of: id).list)
         } else if model.selected == .new {
-            Text(
-                """
-                Type a prompt below and press Enter to start an agent in \(model.name). It works in \
-                its own git worktree, on a branch of its own, and keeps working when this window is \
-                closed.
-                """
-            )
-            .font(.system(size: 14))
-            .foregroundStyle(Color(hex: theme.text2))
+            VStack(alignment: .leading, spacing: 12) {
+                Text(
+                    """
+                    Type a prompt below and press Enter to start an agent in \(model.name). It works in \
+                    its own git worktree, on a branch of its own, and keeps working when this window is \
+                    closed.
+                    """
+                )
+                .font(.system(size: 14))
+                .foregroundStyle(Color(hex: theme.text2))
+                StartsWith(model: model, theme: theme)
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, ConversationList.margin)
             .padding(.top, 24)
@@ -321,6 +342,7 @@ private struct SessionHeader: View {
 private struct StatusStrip: View {
     let agent: Agent
     let theme: Theme
+    let controls: ModelMode
     let onStop: () -> Void
     let onResume: (Bool) -> Void
     @State private var showsTodos = false
@@ -369,11 +391,12 @@ private struct StatusStrip: View {
             .fixedSize()
             Text(status.detail).foregroundStyle(Color(hex: theme.text2)).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if !status.isHandedOff { controls.fixedSize().layoutPriority(2) }
             // Beside other windows there may not be room for all of it.
             ViewThatFits(in: .horizontal) {
-                figures(status, chips: true, stats: true)
-                figures(status, chips: true, stats: false)
-                figures(status, chips: false, stats: false)
+                figures(status, context: true, stats: true)
+                figures(status, context: true, stats: false)
+                figures(status, context: false, stats: false)
             }
             .layoutPriority(1)
         }
@@ -384,16 +407,9 @@ private struct StatusStrip: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func figures(_ status: AgentStatus, chips: Bool, stats: Bool) -> some View {
+    private func figures(_ status: AgentStatus, context isShown: Bool, stats: Bool) -> some View {
         HStack(spacing: 12) {
-            if chips, !status.isHandedOff {
-                HStack(spacing: 4) {
-                    chip(AgentStatus.model(agent.model))
-                    chip(Self.modes[agent.permissionMode ?? "default"] ?? agent.permissionMode ?? "",
-                        warns: ["auto", "bypassPermissions"].contains(agent.permissionMode))
-                }
-            }
-            if let context = status.context { self.context(context) }
+            if isShown, let context = status.context { self.context(context) }
             if stats, !status.stats.isEmpty {
                 Text((status.context == nil ? "" : "· ") + status.stats)
                     .foregroundStyle(Color(hex: theme.text3)).monospacedDigit()
@@ -409,22 +425,6 @@ private struct StatusStrip: View {
             }
         }
         .fixedSize()
-    }
-
-    private static let modes = [
-        "default": "Ask", "acceptEdits": "Accept edits", "plan": "Plan", "auto": "Auto",
-        "dontAsk": "Don't ask", "bypassPermissions": "Bypass",
-    ]
-
-    private func chip(_ text: String, warns: Bool = false) -> some View {
-        let color = Color(hex: warns ? theme.warn : theme.text2)
-        return Text(text).foregroundStyle(color)
-            .padding(.horizontal, 8).padding(.vertical, 2)
-            .background(warns ? color.opacity(0.12) : .clear, in: .rect(cornerRadius: 4))
-            .overlay {
-                RoundedRectangle(cornerRadius: 4)
-                    .strokeBorder(warns ? color : Color(hex: theme.surfaceHigh))
-            }
     }
 
     private func context(_ percent: Int) -> some View {
@@ -509,9 +509,10 @@ private struct StatusStrip: View {
 private struct Composer: View {
     @Bindable var model: AgentModel
     let theme: Theme
+    @Binding var isFocused: Bool
+    @Binding var isDropping: Bool
     let onReply: (ReplyTextView) -> Void
     @State private var height: CGFloat = 17
-    @State private var isFocused = false
 
     private static let mostLines: CGFloat = 8
 
@@ -521,10 +522,25 @@ private struct Composer: View {
     private var stops: Bool { model.isBusy && !model.isReadOnly && isEmpty }
     private var isEmpty: Bool {
         model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (model.asked != nil || model.chips.isEmpty)
     }
 
     var body: some View {
         VStack(spacing: 4) {
+            if !model.queue.prompts.isEmpty {
+                QueuedPrompts(
+                    queue: model.queue, theme: theme, onDrop: model.attach,
+                    onFilesOver: { isDropping = $0 }
+                )
+                .padding(.bottom, 4)
+            }
+            if !model.chips.isEmpty, model.agent?.isHosted != false {
+                AttachmentChips(
+                    chips: model.chips, theme: theme, isLocked: model.isReadOnly,
+                    onRemove: model.remove, onFit: model.fit
+                )
+                .padding(.bottom, 4)
+            }
             box
             hints
         }
@@ -539,7 +555,16 @@ private struct Composer: View {
             text: $model.draft, height: $height, tab: model.selected, isReadOnly: model.isReadOnly,
             style: RowStyle(theme), onSubmit: { Task { await model.send() } },
             onApprove: { if let plan = model.plan { Task { await model.answer(plan, approve: true) } } },
-            onEscape: model.interrupt, onFocusChange: { isFocused = $0 }, onReady: onReply
+            onEscape: model.interrupt, onCycleMode: model.cycleMode, onKey: model.press,
+            onType: model.completion.type, onFiles: model.attach,
+            onImage: { model.attach(image: $0, type: $1) }, onFilesOver: { isDropping = $0 },
+            onScale: model.scaleAll, isAway: model.queue.hasKeys, onClick: model.queue.leave,
+            branches: model.completion.branches,
+            onFocusChange: { isFocused = $0 },
+            onReady: { view in
+                model.completion.onEdit = { [weak view] in view?.apply($0) }
+                onReply(view)
+            }
         )
         .overlay(alignment: .topLeading) {
             if model.draft.isEmpty {
@@ -554,7 +579,7 @@ private struct Composer: View {
         .overlay(alignment: .bottomTrailing) { button.padding(8) }
         .overlay {
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color(hex: isFocused ? tone : theme.surfaceHigh))
+                .strokeBorder(Color(hex: isFocused && !model.queue.hasKeys ? tone : theme.surfaceHigh))
         }
     }
 
@@ -592,25 +617,58 @@ private struct Composer: View {
     }
 
     private var hints: some View {
-        HStack(spacing: 16) {
-            if !model.isReadOnly {
-                key("Enter", sends)
-                if let plan = model.plan {
-                    key("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan")
+        let status = Text(message.text).foregroundStyle(Color(hex: message.color)).truncationMode(.tail)
+        // Beside other windows there is not room for all the keys, and a
+        // message goes before them.
+        return ViewThatFits(in: .horizontal) {
+            ForEach([8, 4, 2, 0], id: \.self) { count in
+                HStack(spacing: 16) {
+                    ForEach(keys.prefix(count), id: \.0) { key($0.0, $0.1) }
+                    Spacer(minLength: 0)
+                    if count == 0 { status } else { status.fixedSize() }
                 }
-                key("Shift+Enter", "new line")
-                if model.isBusy { key("Esc", "stop turn") }
             }
-            Spacer(minLength: 0)
-            Text(model.error ?? status)
-                .foregroundStyle(Color(hex: model.error == nil ? theme.text3 : theme.error))
-                .truncationMode(.tail)
-                .help(model.error ?? "")
         }
+        .help(model.error ?? "")
         .font(hint)
         .lineLimit(1)
         .padding(.horizontal, 4)
         .frame(height: 16)
+    }
+
+    private var message: (text: String, color: String) {
+        if let error = model.error { return (error, theme.error) }
+        if let note = model.note { return (note, theme.text3) }
+        if let branch = model.completion.unresolved {
+            return ("no session on “\(branch)” in this project", theme.warn)
+        }
+        return (status, theme.text3)
+    }
+
+    /// The ones to keep first come first.
+    private var keys: [(String, String)] {
+        guard !model.isReadOnly else { return [] }
+        if model.queue.hasKeys {
+            return [
+                ("E", "edit"), ("Del", "withdraw"), ("Option+↑↓", "move"), ("Space", "more"),
+                ("Esc", "back"),
+            ]
+        }
+        var keys = [("Enter", sends)]
+        if let plan = model.plan {
+            keys.append(("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan"))
+        }
+        if model.isBusy { keys.append(("Esc", "stop turn")) }
+        if model.chips.contains(where: { $0.staged.isTooBig && !$0.isFitting }) {
+            keys.append(("Cmd+Shift+S", "scale down"))
+        }
+        if !model.queue.prompts.isEmpty, model.queue.edit == nil, model.draft.isEmpty {
+            keys.insert(("↑", "edit queued"), at: 0)
+        }
+        return keys + [
+            ("Shift+Enter", "new line"), ("/", "commands"),
+            ("@", model.completion.sessions.isEmpty ? "files" : "files, sessions"), ("Shift+Tab", "mode"),
+        ]
     }
 
     /// What Enter does.
@@ -626,8 +684,7 @@ private struct Composer: View {
         if model.sending.contains(model.selected) {
             return model.selected == .new ? "Starting…" : "Sending…"
         }
-        guard let waiting = model.agent?.waitingPrompts, waiting > 0 else { return "markdown" }
-        return waiting == 1 ? "1 prompt waits for its turn" : "\(waiting) prompts wait for their turn"
+        return "markdown"
     }
 
     private func key(_ key: String, _ action: String) -> some View {

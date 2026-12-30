@@ -15,6 +15,25 @@ struct ReplyBox: NSViewRepresentable {
     /// Cmd+Enter, or Ctrl+Enter as on Linux.
     var onApprove: () -> Void
     var onEscape: () -> Void
+    /// Shift+Tab.
+    var onCycleMode: () -> Void = {}
+    /// Asked first about the keys of what is beside the box.
+    var onKey: (_ key: ReplyKey, _ isRepeat: Bool) -> Bool = { _, _ in false }
+    /// The text or the caret in it changed.
+    var onType: (_ text: String, _ caret: Int) -> Void = { _, _ in }
+    /// Files and images pasted or dropped, and files over the box.
+    var onFiles: ([URL]) -> Void = { _ in }
+    var onImage: (Data, String) -> Void = { _, _ in }
+    /// Dropped files, when they go elsewhere than pasted ones.
+    var onDrop: (([URL]) -> Void)?
+    var onFilesOver: (Bool) -> Void = { _ in }
+    /// Cmd+Shift+S, or Ctrl+Shift+S as on Linux.
+    var onScale: () -> Void = {}
+    /// Its keys are the list's above it.
+    var isAway = false
+    var onClick: () -> Void = {}
+    /// Sessions that a reference can name.
+    var branches: Set<String> = []
     var onFocusChange: (Bool) -> Void
     /// Gives the window its text view, to focus.
     var onReady: (ReplyTextView) -> Void
@@ -25,7 +44,23 @@ struct ReplyBox: NSViewRepresentable {
         /// Its own, or it would hold the title field's edits too.
         let undo = UndoManager()
 
+        /// The view is being given its text: what follows waits until that
+        /// is over.
+        var isUpdating = false
+
         init(_ box: ReplyBox) { self.box = box }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let view = notification.object as? ReplyTextView, !isUpdating else { return }
+            report(view)
+        }
+
+        func report(_ view: ReplyTextView) {
+            // What an input method composes is not typed yet.
+            guard !view.hasMarkedText() else { return }
+            let selection = view.selectedRange()
+            box.onType(view.string, selection.length == 0 ? selection.location : NSMaxRange(selection))
+        }
 
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
@@ -33,6 +68,7 @@ struct ReplyBox: NSViewRepresentable {
             guard let view = notification.object as? ReplyTextView else { return }
             box.text = view.string
             view.highlight()
+            report(view)
             measure(view)
         }
 
@@ -75,13 +111,36 @@ struct ReplyBox: NSViewRepresentable {
         view.onSubmit = onSubmit
         view.onApprove = onApprove
         view.onEscape = onEscape
+        view.onCycleMode = onCycleMode
+        view.onKey = onKey
+        view.onFiles = onFiles
+        view.onImage = onImage
+        view.onDrop = onDrop ?? onFiles
+        view.onFilesOver = onFilesOver
+        view.onScale = onScale
+        view.onClick = onClick
+        view.insertionPointColor = isAway ? .clear : style.foreground
         view.onFocusChange = onFocusChange
         view.isEditable = !isReadOnly
+        let isRenamed = view.branches != branches
+        view.branches = branches
         if view.string != text {
+            context.coordinator.isUpdating = true
+            defer { context.coordinator.isUpdating = false }
             view.string = text
             view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
             view.highlight()
             context.coordinator.measure(view)
+            reportLater(view, context)
+        } else {
+            if isRenamed { view.highlight() }
+            if isOther { reportLater(view, context) }
+        }
+    }
+
+    private func reportLater(_ view: ReplyTextView, _ context: Context) {
+        Task { [weak view, coordinator = context.coordinator] in
+            if let view { coordinator.report(view) }
         }
     }
 }
@@ -90,8 +149,20 @@ final class ReplyTextView: NSTextView {
     var onSubmit: () -> Void = {}
     var onApprove: () -> Void = {}
     var onEscape: () -> Void = {}
+    var onCycleMode: () -> Void = {}
+    var onKey: (ReplyKey, Bool) -> Bool = { _, _ in false }
+    var onFiles: ([URL]) -> Void = { _ in }
+    var onImage: (Data, String) -> Void = { _, _ in }
+    var onDrop: ([URL]) -> Void = { _ in }
+    var onFilesOver: (Bool) -> Void = { _ in }
+    var onScale: () -> Void = {}
+    var onClick: () -> Void = {}
+    /// Another than the clipboard, for the tests.
+    var board = NSPasteboard.general
+    var branches: Set<String> = []
     var onFocusChange: (Bool) -> Void = { _ in }
     var onResize: () -> Void = {}
+    var takesFocus = false
     private var style: RowStyle?
 
     static func make(style: RowStyle) -> ReplyTextView {
@@ -126,6 +197,19 @@ final class ReplyTextView: NSTextView {
         return view
     }
 
+    /// Takes the keyboard once it is in a window, which is some time after
+    /// it was made.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard takesFocus, window != nil else { return }
+        // Not while SwiftUI is drawing, which the change of focus changes.
+        Task { [weak self] in
+            guard let self, takesFocus, let window else { return }
+            takesFocus = false
+            window.makeFirstResponder(self)
+        }
+    }
+
     override func setFrameSize(_ size: NSSize) {
         let changed = size.width != frame.width
         super.setFrameSize(size)
@@ -136,6 +220,11 @@ final class ReplyTextView: NSTextView {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         // An input method's keys are its own.
         guard !hasMarkedText() else { return super.keyDown(with: event) }
+        if let key = ReplyKey(event) {
+            // It first goes to the start of a longer text.
+            let isAtStart = selectedRange() == NSRange(location: 0, length: 0)
+            if key != .leave || isAtStart, onKey(key, event.isARepeat) { return }
+        }
         switch (event.specialKey, event.charactersIgnoringModifiers) {
         case (.carriageReturn, _) where flags.isEmpty, (.enter, _) where flags.isEmpty:
             // Holding it down would send the next prompt too.
@@ -145,6 +234,11 @@ final class ReplyTextView: NSTextView {
         case (.carriageReturn, _) where flags == .command || flags == .control,
             (.enter, _) where flags == .command || flags == .control:
             if !event.isARepeat { onApprove() }
+        case (.backTab, _) where flags == .shift, (.tab, _) where flags == .shift:
+            if !event.isARepeat { onCycleMode() }
+        case (_, "s") where flags == [.command, .shift] || flags == [.control, .shift],
+            (_, "S") where flags == [.command, .shift] || flags == [.control, .shift]:
+            if !event.isARepeat { onScale() }
         case (_, "\u{1B}"):
             if !event.isARepeat { onEscape() }
         case (_, "u") where flags == .control && isEditable:
@@ -152,6 +246,11 @@ final class ReplyTextView: NSTextView {
         default:
             super.keyDown(with: event)
         }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick()
+        super.mouseDown(with: event)
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -166,6 +265,77 @@ final class ReplyTextView: NSTextView {
         return resigned
     }
 
+    // MARK: Files
+
+    /// Files and an image are attached; anything else is text.
+    override func paste(_ sender: Any?) {
+        guard isEditable else { return }
+        let files = PastedImage.files(board)
+        if !files.isEmpty {
+            onFiles(files)
+        } else if let (data, type) = PastedImage.read(board) {
+            onImage(data, type)
+        } else {
+            super.paste(sender)
+        }
+    }
+
+    /// Or Paste is off for an image, which plain text does not take.
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste) { return isEditable }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { super.acceptableDragTypes + [.fileURL] }
+
+    private func hasFiles(_ drag: any NSDraggingInfo) -> Bool {
+        drag.draggingPasteboard.types?.contains(.fileURL) ?? false
+    }
+
+    override func draggingEntered(_ drag: any NSDraggingInfo) -> NSDragOperation {
+        guard hasFiles(drag) else { return super.draggingEntered(drag) }
+        guard isEditable else { return [] }
+        onFilesOver(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ drag: any NSDraggingInfo) -> NSDragOperation {
+        guard hasFiles(drag) else { return super.draggingUpdated(drag) }
+        return isEditable ? .copy : []
+    }
+
+    override func draggingExited(_ drag: (any NSDraggingInfo)?) {
+        onFilesOver(false)
+        super.draggingExited(drag)
+    }
+
+    override func prepareForDragOperation(_ drag: any NSDraggingInfo) -> Bool {
+        hasFiles(drag) || super.prepareForDragOperation(drag)
+    }
+
+    override func performDragOperation(_ drag: any NSDraggingInfo) -> Bool {
+        guard hasFiles(drag) else { return super.performDragOperation(drag) }
+        onFilesOver(false)
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        let urls = drag.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options)
+        onDrop((urls as? [URL] ?? []).map { ($0 as NSURL).filePathURL ?? $0 })
+        return true
+    }
+
+    override func concludeDragOperation(_ drag: (any NSDraggingInfo)?) {
+        if let drag, hasFiles(drag) { return }
+        super.concludeDragOperation(drag)
+    }
+
+    /// Makes one change that undo takes back whole.
+    func apply(_ edit: TextEdit) {
+        guard isEditable, NSMaxRange(edit.range) <= (string as NSString).length else { return }
+        breakUndoCoalescing()
+        insertText(edit.text, replacementRange: edit.range)
+        breakUndoCoalescing()
+        setSelectedRange(NSRange(location: min(edit.caret, (string as NSString).length), length: 0))
+    }
+
     /// Colours markdown, which stays as typed.
     func highlight() {
         guard let storage = textStorage, let style else { return }
@@ -178,6 +348,20 @@ final class ReplyTextView: NSTextView {
             case .strong, .heading: storage.addAttribute(.font, value: style.strong, range: mark.range)
             case .sign: storage.addAttribute(.foregroundColor, value: style.text3, range: mark.range)
             }
+        }
+        if let command = storage.string.prefixMatch(of: /\/\S*/) {
+            storage.addAttribute(
+                .foregroundColor, value: style.attention,
+                range: NSRange(command.range, in: storage.string))
+        }
+        for reference in Reference.find(in: storage.string) {
+            storage.addAttributes(
+                branches.contains(reference.branch)
+                    ? [.foregroundColor: style.accent, .backgroundColor: style.surfaceHigh]
+                    : [
+                        .underlineStyle: NSUnderlineStyle([.thick, .patternDot]).rawValue,
+                        .underlineColor: style.warn,
+                    ], range: reference.range)
         }
         storage.endEditing()
         typingAttributes = [.font: style.body, .foregroundColor: style.foreground]

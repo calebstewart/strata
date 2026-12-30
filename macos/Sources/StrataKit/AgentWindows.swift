@@ -141,6 +141,14 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
         // Or the window would be as big as its text.
         view.sizingOptions = []
         contentView = view
+        model.onBypass = { [weak self] title in
+            guard let self else { return false }
+            return await ModeQuestions.bypass(for: title, on: self)
+        }
+        model.onOtherModel = { [weak self] current in
+            guard let self else { return nil }
+            return await ModeQuestions.model(current, on: self)
+        }
         model.onFocus = { [weak self] in
             self?.focusReply()
             self?.onLook()
@@ -170,7 +178,11 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) { onLook() }
     func windowDidResignKey(_ notification: Notification) { onLook() }
-    func windowWillClose(_ notification: Notification) { onClose() }
+    func windowWillClose(_ notification: Notification) {
+        // Or what it asks would wait for good.
+        if let attachedSheet { endSheet(attachedSheet) }
+        onClose()
+    }
     func windowWillEnterFullScreen(_ notification: Notification) { buttons.width = 16 }
     func windowWillExitFullScreen(_ notification: Notification) { buttons.width = 84 }
 

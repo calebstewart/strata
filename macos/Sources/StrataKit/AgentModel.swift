@@ -3,16 +3,16 @@ import Observation
 import SwiftUI
 
 /// What an agent window asks of the daemon.
-public protocol AgentBackend: AnyObject {
+public protocol AgentBackend: ModeBackend, MentionBackend, AttachmentBackend, QueueBackend {
     func follow(agent: String) async throws
     func unfollow(agent: String) async throws
     func history(of agent: String, limit: Int) async throws -> History
     func whole(call: String, of agent: String) async throws -> FullCall
     /// Starts an agent in a worktree of its own, and returns its id.
-    func spawn(in directory: String, prompt: String) async throws -> String
-    func prompt(agent: String, _ text: String) async throws
+    func spawn(_ start: AgentStart) async throws -> String
+    func prompt(agent: String, _ text: String, attachments: [String]) async throws
     /// Takes back the prompts its session ended without taking.
-    func unsent(of agent: String) async throws -> [String]
+    func unsent(of agent: String) async throws -> [UnsentPrompt]
     func interrupt(agent: String) async throws
     func stop(agent: String) async throws
     func forget(agent: String) async throws
@@ -24,6 +24,28 @@ public protocol AgentBackend: AnyObject {
     func approval(of agent: String) async throws -> Approval
     /// Lets in a message the session holds, and returns what became of it.
     func deliver(held key: String, to agent: String) async throws -> String
+}
+
+/// A new agent, and what the user picked for it.
+public nonisolated struct AgentStart: Encodable, Equatable, Sendable {
+    var cwd: String
+    var prompt: String
+    var model: String?
+    var permissionMode: String?
+    /// The user agreed to Bypass.
+    var confirm: Bool?
+    var attachments: [String]?
+}
+
+/// A prompt its session ended without taking.
+public nonisolated struct UnsentPrompt: Decodable, Equatable, Sendable {
+    var uuid: String?
+    var text: String?
+    /// Only its start was kept.
+    var truncated: Bool?
+    var attachments: [Staged]?
+    /// The names of those that are no longer held.
+    var lost: [String]?
 }
 
 extension Daemon: AgentBackend {
@@ -43,9 +65,12 @@ extension Daemon: AgentBackend {
 
     private nonisolated struct Delivered: Decodable, Sendable { var outcome: String }
 
-    private nonisolated struct Unsent: Decodable, Sendable {
-        nonisolated struct Prompt: Decodable, Sendable { var text: String? }
-        var prompts: [Prompt]
+    private nonisolated struct Unsent: Decodable, Sendable { var prompts: [UnsentPrompt] }
+
+    private nonisolated struct Prompt: Encodable {
+        var id: String
+        var prompt: String
+        var attachments: [String]?
     }
 
     public func follow(agent: String) async throws {
@@ -64,19 +89,18 @@ extension Daemon: AgentBackend {
         try await self.call("agent.messages.full", ["id": agent, "toolUseId": call])
     }
 
-    public func spawn(in directory: String, prompt: String) async throws -> String {
-        try await call(
-            "agent.spawn", ["cwd": directory, "prompt": prompt], returning: Spawned.self
-        ).agent
+    public func spawn(_ start: AgentStart) async throws -> String {
+        try await call("agent.spawn", start, returning: Spawned.self).agent
     }
 
-    public func prompt(agent: String, _ text: String) async throws {
-        try await run("agent.prompt", ["id": agent, "prompt": text])
+    public func prompt(agent: String, _ text: String, attachments: [String]) async throws {
+        try await run(
+            "agent.prompt",
+            Prompt(id: agent, prompt: text, attachments: attachments.isEmpty ? nil : attachments))
     }
 
-    public func unsent(of agent: String) async throws -> [String] {
-        try await call("agent.prompt.unsent", ["id": agent], returning: Unsent.self)
-            .prompts.compactMap(\.text)
+    public func unsent(of agent: String) async throws -> [UnsentPrompt] {
+        try await call("agent.prompt.unsent", ["id": agent], returning: Unsent.self).prompts
     }
 
     public func interrupt(agent: String) async throws { try await run("agent.interrupt", ["id": agent]) }
@@ -287,11 +311,35 @@ public final class AgentModel {
     private var asking: [String: RequestModel] = [:]
     /// What went wrong last, by tab.
     private var errors: [Tab: String] = [:]
+    /// What came of a change, by tab.
+    private var notes: [Tab: String] = [:]
     var isRenaming = false
+    private(set) var projectModel: String?
+    private(set) var projectMode: String?
+    /// Picked for the next new agent, over the project's defaults.
+    var newModel: String?
+    var newMode: String?
+    /// Modes on their way to their agents, and whether they are confirmed.
+    var askedModes: [String: String] = [:]
+    @ObservationIgnored var confirmedModes: [String: Bool] = [:]
+    @ObservationIgnored var isConfirming = false
+    /// Asks whether to turn on Bypass, for a session's title or a new agent.
+    @ObservationIgnored var onBypass: (String?) async -> Bool = { _ in false }
+    /// Asks for a model's full id, starting from the one there is.
+    @ObservationIgnored var onOtherModel: (String) async -> String? = { _ in nil }
+
+    /// What goes with the next prompt, by tab, and how many files are still
+    /// on their way to the daemon.
+    var attached: [Tab: [Chip]] = [:]
+    var staging: [Tab: Int] = [:]
+    /// Our copies of pasted images that may go as their path, by attachment.
+    @ObservationIgnored var pasted: [String: URL] = [:]
+    let completion: CompletionModel
+    let queue: QueueModel
 
     /// The reply box should take the keyboard.
     @ObservationIgnored var onFocus: () -> Void = {}
-    @ObservationIgnored private let backend: any AgentBackend
+    @ObservationIgnored let backend: any AgentBackend
     @ObservationIgnored private let theme: Theme
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
     @ObservationIgnored private var restoring: Set<String> = []
@@ -306,8 +354,16 @@ public final class AgentModel {
         name = project.name
         color = project.color
         path = project.path
+        projectModel = project.defaultModel
+        projectMode = project.defaultPermissionMode
         self.backend = backend
         self.theme = theme
+        completion = CompletionModel(backend: backend, project: project.id)
+        queue = QueueModel(backend: backend)
+        queue.onError = { [weak self] in self?.say($0, on: .agent($1)) }
+        queue.onFocus = { [weak self] in self?.onFocus() }
+        completion.titleOf = { [weak self] id in self?.sessions.first { $0.id == id }?.title }
+        completion.show(.project(project.id))
     }
 
     var agent: Agent? {
@@ -320,12 +376,22 @@ public final class AgentModel {
     var draft: String {
         get { drafts[selected] ?? "" }
         set {
+            queue.leave()
             drafts[selected] = newValue.isEmpty ? nil : newValue
-            errors[selected] = nil
+            say(nil, on: selected)
         }
     }
 
     var error: String? { errors[selected] }
+    var note: String? { notes[selected] }
+
+    /// What went wrong, or `nil` once that is over.
+    func say(_ error: String?, on tab: Tab) {
+        if errors[tab] != error { errors[tab] = error }
+        if notes[tab] != nil { notes[tab] = nil }
+    }
+
+    func note(_ text: String, on tab: Tab) { notes[tab] = text }
 
     /// The reply box takes no text: the session goes on in a terminal, or
     /// what was typed is being sent.
@@ -363,17 +429,25 @@ public final class AgentModel {
         if name != project.name { name = project.name }
         if color != project.color { color = project.color }
         path = project.path
+        if projectModel != project.defaultModel { projectModel = project.defaultModel }
+        if projectMode != project.defaultPermissionMode { projectMode = project.defaultPermissionMode }
     }
 
     func update(_ agents: [Agent]) {
         let mine = agents.filter { $0.projectId == project && $0.isSession && $0.id != nil }
         let before = sessions
-        if mine != before { sessions = mine }
-        for id in conversations.keys where !mine.contains(where: { $0.id == id }) {
+        if mine != before {
+            sessions = mine
+            completion.update(mine)
+        }
+        for id in Set(conversations.keys).union(before.compactMap(\.id))
+        where !mine.contains(where: { $0.id == id }) {
             conversations[id] = nil
             asking[id] = nil
             drafts[.agent(id)] = nil
-            errors[.agent(id)] = nil
+            dropCopies(of: (attached[.agent(id)] ?? []).map(\.id))
+            attached[.agent(id)] = nil
+            say(nil, on: .agent(id))
         }
         if let wanted, mine.contains(where: { $0.id == wanted }) {
             select(.agent(wanted))
@@ -387,18 +461,36 @@ public final class AgentModel {
                 ?? mine.max { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) }
             if let id = first?.id { select(.agent(id)) }
         }
+        // The session shown was handed off, say.
+        showCompletion()
+        showQueue()
         restoreUnsent()
+        queue.dropLostEdits(mine, but: restoring)
     }
 
     func update(connected: Bool) {
         isConnected = connected
         if connected {
+            completion.loadEnded()
             for conversation in conversations.values { conversation.follow() }
         }
     }
 
     func receive(_ event: MessageEvent) {
         conversations[event.agent]?.receive(event)
+        // A queued prompt may be there before the queue says that it went.
+        if case .message(let agent, let item) = event, let uuid = item.uuid, agent == self.agent?.id,
+            queue.prompts.contains(where: { $0.uuid == uuid })
+        {
+            showQueue()
+        }
+    }
+
+    private func showQueue() {
+        let rows = agent?.id.flatMap { conversations[$0]?.state.rows } ?? []
+        let queued = Set((agent?.live?.queued ?? []).compactMap(\.uuid))
+        queue.show(
+            agent, delivered: queued.isEmpty ? [] : Set(rows.compactMap(\.uuid)).intersection(queued))
     }
 
     /// Its window closed. It is used again for the next one.
@@ -410,6 +502,8 @@ public final class AgentModel {
         asking = [:]
         isRenaming = false
         hasChosen = false
+        // It was agreed to for an agent that was not started.
+        if newMode == Choices.bypass { newMode = nil }
     }
 
     /// A session that ended before it took a prompt gives it back.
@@ -421,14 +515,47 @@ public final class AgentModel {
             else { continue }
             Task {
                 defer { restoring.remove(id) }
-                guard let texts = try? await backend.unsent(of: id) else { return }
-                let tab = Tab.agent(id)
-                let all = (texts + [drafts[tab] ?? ""]).filter { !$0.isEmpty }
-                guard !texts.isEmpty else { return }
-                drafts[tab] = all.joined(separator: "\n\n")
-                errors[tab] = "The session ended before taking your reply: it is back in the box."
+                let prompts: [UnsentPrompt]
+                do {
+                    prompts = try await backend.unsent(of: id)
+                } catch {
+                    log("cannot take back what \(id) did not take: \(error)")
+                    return say(
+                        "The session ended before taking your reply, which could not be put back: "
+                            + StrataKit.text(of: error), on: .agent(id))
+                }
+                guard !prompts.isEmpty else { return }
+                // The one being edited comes back as it was typed.
+                let edit = queue.takeEdit(of: id)
+                giveBack(
+                    prompts.map {
+                        guard let edit, $0.uuid == edit.uuid else { return $0 }
+                        var prompt = $0
+                        (prompt.text, prompt.truncated) = (edit.text, false)
+                        return prompt
+                    }, to: .agent(id))
             }
         }
+    }
+
+    private func giveBack(_ prompts: [UnsentPrompt], to tab: Tab) {
+        let texts = prompts.compactMap(\.text).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let files = prompts.flatMap { $0.attachments ?? [] }
+        let lost = prompts.flatMap { $0.lost ?? [] }
+        for file in files { add(file, to: tab) }
+        let draft = drafts[tab] ?? ""
+        if !texts.isEmpty { drafts[tab] = (texts + (draft.isEmpty ? [] : [draft])).joined(separator: "\n\n") }
+        var words =
+            texts.isEmpty
+            ? "The session ended before taking your reply: its attachments are back."
+            : texts.count == 1
+                ? "The session ended before taking your reply: it is back in the box."
+                : "The session ended before taking \(texts.count) replies: they are back in the box."
+        if prompts.contains(where: { $0.truncated == true }) { words += " Only the start of one was kept." }
+        if !lost.isEmpty {
+            words += " \(lost.joined(separator: ", ")) \(lost.count == 1 ? "is" : "are") no longer attached."
+        }
+        say(words, on: tab)
     }
 
     // MARK: From the user
@@ -440,7 +567,31 @@ public final class AgentModel {
         if selected != tab {
             selected = tab
         }
+        showCompletion()
+        showQueue()
         onFocus()
+    }
+
+    private func showCompletion() {
+        switch selected {
+        case .new: completion.show(.project(project))
+        case .agent(let id): completion.show(agent?.isHosted == true ? .agent(id) : nil)
+        }
+    }
+
+    /// A key the reply box asks about. Whether it is not to type it.
+    func press(_ key: ReplyKey, isRepeat: Bool) -> Bool {
+        guard !isReadOnly else { return false }
+        if queue.press(key, isRepeat: isRepeat) || completion.press(key, isRepeat: isRepeat) { return true }
+        guard let newest = queue.prompts.last?.uuid else { return false }
+        switch key {
+        // As in Claude Code: the newest one.
+        case .up where draft.isEmpty:
+            if !isRepeat { queue.edit(newest) }
+        case .leave: queue.enter()
+        default: return false
+        }
+        return true
     }
 
     /// Shows a session, once the daemon lists it.
@@ -467,7 +618,12 @@ public final class AgentModel {
         let tab = selected
         let typed = draft
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isReadOnly else { return }
+        // An answer is only text: what is attached waits for the next prompt.
+        let files = asked == nil ? chips.map(\.id) : []
+        guard !text.isEmpty || !files.isEmpty || asked == nil && staging[tab] != nil, !isReadOnly else {
+            return
+        }
+        if asked == nil, let why = waitsForFiles { return say(why, on: tab) }
         if let asked {
             if asked.kind == .plan { return await answer(asked, approve: false) }
             return await send(typed, from: tab) {
@@ -475,14 +631,21 @@ public final class AgentModel {
                     ? nil : "That question was already answered."
             }
         }
-        await send(typed, from: tab) {
+        await send(typed, from: tab, with: files) {
             switch tab {
             case .new:
-                let id = try await self.backend.spawn(in: self.path, prompt: text)
+                let mode = self.newMode
+                let id = try await self.backend.spawn(
+                    AgentStart(
+                        cwd: self.path, prompt: text, model: self.newModel, permissionMode: mode,
+                        confirm: mode == Choices.bypass ? true : nil,
+                        attachments: files.isEmpty ? nil : files))
+                // It was agreed to for this agent, not for the next.
+                if mode == Choices.bypass, self.newMode == mode { self.newMode = nil }
                 // Not when the user has gone to another tab meanwhile.
                 if self.selected == .new { self.show(id) }
             case .agent(let id):
-                try await self.backend.prompt(agent: id, text)
+                try await self.backend.prompt(agent: id, text, attachments: files)
             }
             return nil
         }
@@ -493,7 +656,7 @@ public final class AgentModel {
         let tab = Tab.agent(plan.agent)
         guard !sending.contains(tab), !plan.isAnswering else { return }
         guard !approve || plan.isWhole else {
-            errors[tab] = "See the plan in full before approving."
+            say("See the plan in full before approving.", on: tab)
             return
         }
         let typed = drafts[tab] ?? ""
@@ -515,22 +678,23 @@ public final class AgentModel {
     /// Sends what was typed, which stays in the box when `call` fails or says
     /// why it did not go.
     private func send(
-        _ typed: String, from tab: Tab, _ call: @MainActor () async throws -> String?
+        _ typed: String, from tab: Tab, with files: [String] = [], _ call: @MainActor () async throws -> String?
     ) async {
         sending.insert(tab)
-        errors[tab] = nil
+        say(nil, on: tab)
         defer {
             sending.remove(tab)
             restoreUnsent()
         }
         do {
             if let refusal = try await call() {
-                errors[tab] = refusal
+                say(refusal, on: tab)
             } else {
                 sent(typed, from: tab)
+                detach(files, from: tab)
             }
         } catch {
-            errors[tab] = StrataKit.text(of: error)
+            say(StrataKit.text(of: error), on: tab)
         }
     }
 
@@ -572,14 +736,14 @@ public final class AgentModel {
         attempt { try await $0.resumeAtReset(agent: id, on) }
     }
 
-    private func attempt(on tab: Tab? = nil, _ call: @escaping @MainActor (any AgentBackend) async throws -> Void) {
+    func attempt(on tab: Tab? = nil, _ call: @escaping @MainActor (any AgentBackend) async throws -> Void) {
         let tab = tab ?? selected
-        errors[tab] = nil
+        say(nil, on: tab)
         Task {
             do {
                 try await call(backend)
             } catch {
-                errors[tab] = StrataKit.text(of: error)
+                say(StrataKit.text(of: error), on: tab)
             }
         }
     }

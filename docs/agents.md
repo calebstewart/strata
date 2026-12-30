@@ -467,8 +467,11 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - A request is answered on its card, as on Linux, and the card shows the tool's whole input, not only the command or path. The reply box answers a question that asks one thing.
 - A plan is read as text on its card, and can be approved once all of it is there. `Cmd+Enter` (or `Ctrl+Enter`) approves it, and Enter keeps planning.
 - There is no design viewer, so a request to show a design can only be dismissed.
+- The model and permission mode open the Mac's own menus, and Bypass asks in a sheet. `Shift+Tab` changes the mode as on Linux, also for a new agent.
+- `Cmd+V` attaches an image, or files copied in the Finder. `Cmd+Shift+S` (or `Ctrl+Shift+S`) scales down the images that are too big.
+- `Cmd+Up` goes from the reply box to the queued prompts, since macOS often takes `Ctrl+Up` for Mission Control. `Option+Up` and `Option+Down` move one.
 - A closed session is reopened from the palette, with "Reopen" or "Search conversations…".
-- Not there yet: Changes, Delete…, the list of closed sessions, changing the model or mode, suggested replies, and in the reply box `/`, `@` and attachments. A prompt sent mid-turn is counted under the box, not listed.
+- Not there yet: Changes, Delete…, the list of closed sessions and suggested replies. A reference to a session is plain text in the conversation.
 
 The inbox has Linux's keys, but for review, merge, rebase, pull request, dismiss and discard, which are not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits. A request of an [intake conversation](#project-intake), which has no tab, is answered here or, when it needs more, with `strata agent answer`.
 
