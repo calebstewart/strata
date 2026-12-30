@@ -79,7 +79,7 @@ final class Listener {
                                 .split(separator: "\r\n").first ?? ""
                             let words = line.split(separator: " ")
                             if name == "tcp", words.count > 1 { self?.heard.insert(String(words[1])) }
-                            let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nAccess-Control-Allow-Origin: *\r\n\r\nok"
+                            let reply = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\nAccess-Control-Allow-Origin: *\r\n\r\nok"
                             connection.send(
                                 content: name == "tcp" ? Data(reply.utf8) : nil,
                                 completion: .contentProcessed { _ in connection.cancel() })
