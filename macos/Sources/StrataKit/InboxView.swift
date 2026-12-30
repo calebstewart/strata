@@ -184,6 +184,8 @@ private struct InboxRow: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(hex: theme.background).opacity(0.6), in: .rect(cornerRadius: 4))
+            } else if request.kind == .design {
+                line("Design: " + (request.request.target ?? ""), theme.text2).lineLimit(isSelected ? 12 : 1)
             } else {
                 let what = request.kind == .question ? "Question: " : ""
                 line(what + (request.request.summary ?? request.request.tool ?? ""), theme.text2)
@@ -208,7 +210,7 @@ private struct InboxRow: View {
         switch request.kind {
         case .question: return row.isPickable ? nil : "Enter answers it in the agent window."
         case .plan: return "Enter shows it in the agent window, where it can be approved."
-        case .design: return "strata has no design viewer on macOS yet, so it can only be dismissed."
+        case .design: return nil
         case .permission:
             var notes = request.request.blockedPath.map { ["Outside the allowed directories: " + $0] } ?? []
             if request.hidesText {
@@ -267,6 +269,7 @@ private struct InboxRow: View {
                         KeyHint(key: "a", label: "always", isAvailable: isAllowed, theme: theme)
                     }
                 }
+                if request.kind == .design { KeyHint(key: "y", label: "open design", theme: theme) }
                 KeyHint(
                     key: "n",
                     label: request.kind == .plan

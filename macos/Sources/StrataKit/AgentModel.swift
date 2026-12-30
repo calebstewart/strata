@@ -4,7 +4,7 @@ import SwiftUI
 
 /// What an agent window asks of the daemon.
 public protocol AgentBackend: ModeBackend, MentionBackend, AttachmentBackend, QueueBackend,
-    IntakeBackend, IntakeCardBackend
+    IntakeBackend, IntakeCardBackend, DesignBackend
 {
     func follow(agent: String) async throws
     func unfollow(agent: String) async throws
@@ -147,7 +147,10 @@ final class ConversationModel {
     var onRequests: () -> Void = {}
     /// A plan's button: whether to approve it.
     var onPlan: (RequestModel, Bool) -> Void = { _, _ in }
+    /// Brings the agent's design to the front. Whether it has a window.
+    var onDesign: () -> Bool = { false }
     private let backend: any AgentBackend
+    private let designs: ShownDesigns
     private let theme: Theme
     private var isLoading = false
     private var hasAll = false
@@ -155,9 +158,10 @@ final class ConversationModel {
     /// Whether its first prompt is a brief from intake, once that is known.
     private var isFromIntake: Bool?
 
-    init(agent: String, backend: any AgentBackend, theme: Theme) {
+    init(agent: String, backend: any AgentBackend, designs: ShownDesigns, theme: Theme) {
         self.agent = agent
         self.backend = backend
+        self.designs = designs
         self.theme = theme
         list = ConversationList(theme: theme)
         list.card = { [weak self] in self?.card(of: $0) }
@@ -231,12 +235,13 @@ final class ConversationModel {
     }
 
     private func make(_ request: Item.Request) -> RequestModel {
-        let model = RequestModel(request, of: agent, backend: backend)
+        let model = RequestModel(request, of: agent, backend: backend, designs: designs)
         model.onDone = { [weak self] in self?.focusReply() }
         model.onPlan = { [weak self, unowned model] in self?.onPlan(model, $0) }
+        model.onDesign = { [weak self] in self?.onDesign() ?? false }
         if model.kind == .plan {
             model.loadApproval()
-            // There is no viewer that has all of it.
+            // Neither its page nor its card has all of it.
             if request.truncated == true { model.fetch(tries: 5) }
         }
         return model
@@ -371,6 +376,11 @@ public final class AgentModel {
     /// The reply box should take the keyboard.
     @ObservationIgnored var onFocus: () -> Void = {}
     @ObservationIgnored let backend: any AgentBackend
+    @ObservationIgnored let designs: ShownDesigns
+    /// Brings the design's window of an agent to the front.
+    @ObservationIgnored var onDesign: (String) -> Bool = { _ in false }
+    /// Asks which design of a session to show.
+    @ObservationIgnored var onOpenDesign: (Agent) -> Void = { _ in }
     @ObservationIgnored private let theme: Theme
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
     @ObservationIgnored private var restoring: Set<String> = []
@@ -379,7 +389,7 @@ public final class AgentModel {
     @ObservationIgnored private var hasChosen = false
 
     init(
-        project: Project, backend: any AgentBackend, theme: Theme
+        project: Project, backend: any AgentBackend, theme: Theme, designs: ShownDesigns = ShownDesigns()
     ) {
         self.project = project.id
         name = project.name
@@ -388,6 +398,7 @@ public final class AgentModel {
         projectModel = project.defaultModel
         projectMode = project.defaultPermissionMode
         self.backend = backend
+        self.designs = designs
         self.theme = theme
         completion = CompletionModel(backend: backend, project: project.id)
         queue = QueueModel(backend: backend)
@@ -445,7 +456,7 @@ public final class AgentModel {
     /// The conversation of the tab shown.
     func conversation(of id: String) -> ConversationModel {
         if let known = conversations[id] { return known }
-        let conversation = ConversationModel(agent: id, backend: backend, theme: theme)
+        let conversation = ConversationModel(agent: id, backend: backend, designs: designs, theme: theme)
         conversations[id] = conversation
         if issues.briefed.contains(id) { conversation.startsWithBrief() }
         conversation.onRequests = { [weak self, unowned conversation] in
@@ -460,6 +471,7 @@ public final class AgentModel {
         conversation.onPlan = { [weak self] plan, approve in
             Task { await self?.answer(plan, approve: approve) }
         }
+        conversation.onDesign = { [weak self] in self?.onDesign(id) ?? false }
         if isConnected { conversation.follow() }
         return conversation
     }
@@ -735,8 +747,11 @@ public final class AgentModel {
     func answer(_ plan: RequestModel, approve: Bool) async {
         let tab = tab(of: plan.agent)
         guard !sending.contains(tab), !plan.isAnswering else { return }
-        guard !approve || plan.isWhole else {
-            say("See the plan in full before approving.", on: tab)
+        guard !approve || plan.canApprove else {
+            say(
+                plan.isWhole
+                    ? "See the \(plan.isOwnDesign ? "design" : "plan") before approving."
+                    : "See the plan in full before approving.", on: tab)
             return
         }
         let typed = drafts[tab] ?? ""
@@ -809,6 +824,13 @@ public final class AgentModel {
             attempt { try await $0.rename(agent: id, to: title) }
         }
         onFocus()
+    }
+
+    var hasDesign: Bool { agent?.id.map { designs.all[$0] != nil } ?? false }
+
+    func focusDesign() {
+        guard let id = agent?.id, !onDesign(id) else { return }
+        say("The design window is not open yet.", on: selected)
     }
 
     func resumeAtReset(_ on: Bool) {

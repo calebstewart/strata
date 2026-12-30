@@ -21,7 +21,8 @@ struct AgentView: View {
             if let agent = model.agent, !model.isBlankIntake {
                 StatusStrip(
                     agent: agent, theme: theme, controls: ModelMode(model: model, theme: theme),
-                    onStop: model.interrupt, onResume: model.resumeAtReset)
+                    onStop: model.interrupt, onResume: model.resumeAtReset,
+                    hasDesign: model.hasDesign, onDesign: model.focusDesign)
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
@@ -293,6 +294,13 @@ private struct SessionTab: View {
             Text("In strata and in Claude Code. The branch keeps its name.")
         }
         .disabled(!agent.isHosted)
+        Button {
+            model.onOpenDesign(agent)
+        } label: {
+            Text("Open design…")
+            Text("Show one of its designs again, or an .html file from its worktree, in a design window.")
+        }
+        .disabled(!agent.isHosted || agent.worktree == nil)
     }
 }
 
@@ -360,6 +368,9 @@ private struct StatusStrip: View {
     let controls: ModelMode
     let onStop: () -> Void
     let onResume: (Bool) -> Void
+    /// It shows a design, whose window a click goes to.
+    let hasDesign: Bool
+    let onDesign: () -> Void
     @State private var showsTodos = false
     @State private var showsTasks = false
 
@@ -406,6 +417,7 @@ private struct StatusStrip: View {
             .fixedSize()
             Text(status.detail).foregroundStyle(Color(hex: theme.text2)).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if hasDesign, !status.isHandedOff { DesignChip(theme: theme, action: onDesign).layoutPriority(3) }
             if !status.isHandedOff { controls.fixedSize().layoutPriority(2) }
             // Beside other windows there may not be room for all of it.
             ViewThatFits(in: .horizontal) {
@@ -516,6 +528,28 @@ private struct StatusStrip: View {
                 .fixedSize()
         }
         .frame(height: 28)
+    }
+}
+
+private struct DesignChip: View {
+    let theme: Theme
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        let color = Color(hex: theme.attention)
+        Button(action: action) {
+            Text("◧ design open").foregroundStyle(color)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .background(isHovered ? color.opacity(0.12) : .clear, in: .rect(cornerRadius: 4))
+                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(color) }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .help("Go to the design's window")
+        .accessibilityLabel("Design open, go to its window")
     }
 }
 

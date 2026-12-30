@@ -20,11 +20,13 @@
 //! the plan did not move. The page takes strata's theme from the
 //! `--strata-*` variables the viewer sets.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use super::design::{records, write_tree_file};
+use strata_ipc::RpcError;
+
+use super::design::{records, write_tree_file, Resolved};
 use super::messages::markdown::{render_plain, Block, Kind};
-use super::{now_ms, AgentService};
+use super::{now_ms, AgentService, Inner};
 use strata_base::markup::escape;
 
 /// Where a plan's page goes, relative to the worktree.
@@ -191,54 +193,32 @@ impl AgentService {
         if self.reopen_design(request).await {
             return;
         }
-        let found = {
-            let mut inner = self.lock();
-            let Some(r) = inner.requests.get(&request).filter(|r| r.waits()).cloned() else {
+        let _page = self.plan_page.lock().await;
+        let agent = {
+            let inner = self.lock();
+            let Some(r) = inner.requests.get(&request).filter(|r| r.waits()) else {
                 return;
             };
-            let Some(plan) = r.plan_text().map(str::to_owned) else {
+            // Nothing to show, or a newer plan has the page.
+            if r.plan_text().is_none() || Self::waiting_plan(&inner, &r.agent) != Some(request) {
                 return;
-            };
+            }
             // Design mode: the agent's own design is what it asks to have
-            // approved, and stays shown; no page is made of the plan.
-            if inner
+            // approved, and stays shown (or closed, if the user just closed
+            // it); no page is made of the plan.
+            let own = inner
                 .designs
                 .get(&r.agent)
-                .is_some_and(|d| d.path != PLAN_PATH)
-            {
+                .is_some_and(|d| d.path != PLAN_PATH);
+            if own || r.closed_design.is_some() {
                 return;
             }
-            // Another session's page in the same worktree is not written
-            // over: refused before the file is touched, not after.
-            let tree = Self::design_worktree(&mut inner, &r.agent)
-                .and_then(|tree| self.check_owner(&inner, &r.agent, PLAN_PATH).map(|()| tree));
-            match tree {
-                Ok(tree) => Some((r.agent, plan, r.truncated, tree)),
-                Err(err) => {
-                    tracing::info!("{}: the plan is not shown: {}", r.agent, err.message);
-                    None
-                }
-            }
+            r.agent.clone()
         };
-        let Some((agent, plan, truncated, tree)) = found else {
-            return;
-        };
-        let written = tokio::task::spawn_blocking(move || write_plan(tree, &plan, truncated)).await;
-        match written {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                tracing::warn!("{agent}: cannot write {PLAN_PATH}: {err}");
-                return;
-            }
-            Err(err) => {
-                tracing::warn!("{agent}: writing the plan failed: {err}");
-                return;
-            }
-        }
-        let resolved = match self.resolve_design(&agent, PLAN_PATH).await {
+        let resolved = match self.write_plan_page(&agent, request).await {
             Ok(resolved) => resolved,
             Err(err) => {
-                tracing::warn!("{agent}: the plan's page is refused: {}", err.message);
+                tracing::warn!("{agent}: the plan is not shown: {}", err.message);
                 return;
             }
         };
@@ -270,6 +250,86 @@ impl AgentService {
             Err(err) => tracing::warn!("{agent}: cannot show the plan: {}", err.message),
         }
     }
+}
+
+impl AgentService {
+    /// The plan of `agent` that waits and whose page [`PLAN_PATH`] is: the
+    /// newest with a text, else the newest.
+    pub(super) fn waiting_plan(inner: &Inner, agent: &str) -> Option<i64> {
+        inner
+            .requests
+            .values()
+            .filter(|r| r.agent == agent && r.is_plan() && r.waits())
+            .max_by_key(|r| (r.plan_text().is_some(), r.id))
+            .map(|r| r.id)
+    }
+
+    /// `path` checked as a design of `id` to show it. While a plan of its
+    /// waits, [`PLAN_PATH`] is written from that plan first, whatever is
+    /// there: a page from an earlier round, or one that could not be
+    /// written over, must not pass for it. An error then shows nothing.
+    /// The caller holds `plan_page` until the page is shown.
+    pub(super) async fn resolve_to_show(&self, id: &str, path: &str) -> Result<Resolved, RpcError> {
+        let waiting = {
+            let mut inner = self.lock();
+            match Self::waiting_plan(&inner, id) {
+                Some(request) => Some((request, Self::design_worktree(&mut inner, id)?)),
+                None => None,
+            }
+        };
+        let Some((request, tree)) = waiting else {
+            return self.resolve_design(id, path).await;
+        };
+        // By its name first: the page may not be there yet. Then as
+        // resolved, however it was spelled.
+        if !names_plan(&tree, path) {
+            let resolved = self.resolve_design(id, path).await?;
+            if resolved.rel != PLAN_PATH {
+                return Ok(resolved);
+            }
+        }
+        self.write_plan_page(id, request).await
+    }
+
+    /// Writes the page of `agent`'s waiting plan `request`, to be shown.
+    async fn write_plan_page(&self, agent: &str, request: i64) -> Result<Resolved, RpcError> {
+        let (plan, truncated, tree) = {
+            let mut inner = self.lock();
+            let Some(r) = inner.requests.get(&request).filter(|r| r.waits()) else {
+                return Err(RpcError::invalid_params("the plan was answered meanwhile"));
+            };
+            let Some(plan) = r.plan_text().map(str::to_owned) else {
+                return Err(RpcError::invalid_params(
+                    "the plan that waits has no text to show",
+                ));
+            };
+            let truncated = r.truncated;
+            let tree = Self::design_worktree(&mut inner, agent)?;
+            // Another session's page in the same worktree is not written
+            // over: refused before the file is touched, not after.
+            self.check_owner(&inner, agent, PLAN_PATH)?;
+            (plan, truncated, tree)
+        };
+        tokio::task::spawn_blocking(move || write_plan(tree, &plan, truncated))
+            .await
+            .map_err(|err| RpcError::internal(format!("writing the plan failed: {err}")))?
+            .map_err(|err| RpcError::internal(format!("cannot write {PLAN_PATH}: {err}")))?;
+        let resolved = self.resolve_design(agent, PLAN_PATH).await?;
+        Ok(Resolved {
+            plan: Some(request),
+            ..resolved
+        })
+    }
+}
+
+/// Whether `path`, relative to `tree` or absolute in it, is [`PLAN_PATH`].
+fn names_plan(tree: &Path, path: &str) -> bool {
+    let path = Path::new(path);
+    path.strip_prefix(tree)
+        .unwrap_or(path)
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .eq(Path::new(PLAN_PATH).components())
 }
 
 impl AgentService {

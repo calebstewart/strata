@@ -49,6 +49,7 @@ public struct PaletteView: View {
             if model.mode == .conversations {
                 HitPreview(hit: model.hit, keys: model.keys, theme: theme)
             }
+            if model.mode == .designs { PaletteKeys(text: model.keys, theme: theme) }
             if let agent = model.newAgent {
                 NewAgentInfo(agent: agent, theme: theme)
             }
@@ -65,6 +66,7 @@ public struct PaletteView: View {
         switch model.mode {
         case .search: "Search projects, windows, apps and actions"
         case .clipboard: "Search the clipboard's history"
+        case .designs: "Search designs…"
         case .conversations:
             "Search what was said in \(model.scope.isAll ? "any session" : model.scope.name)…"
         case .newAgent: model.newAgent?.field == .name ? "The branch's name" : "What should it do?"
@@ -174,6 +176,7 @@ struct PaletteRow: View {
         case .intake: idea
         case .reopen: symbol("arrow.counterclockwise")
         case .conversations: symbol("text.magnifyingglass")
+        case .designs, .design: symbol("rectangle.lefthalf.inset.filled")
         case .hit(let hit, let tone):
             if hit.idea != nil {
                 idea

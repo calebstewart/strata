@@ -4,7 +4,7 @@ import StrataKit
 // Strata.app: strata's surfaces on macOS. It draws the daemon's state and
 // keeps none but the clipboard's history and unsent replies, so it can restart
 // at any time. So far, the palette, the timers' cards, the status line,
-// the agent windows and the inbox (#601).
+// the agent windows, the designs' and the inbox (#601).
 
 var config = Config()
 var showPalette = false
@@ -85,7 +85,10 @@ let statusLine =
         }
     } : nil
 
-let agentWindows = AgentWindows(backend: daemon, theme: config.theme) { project in
+let designs = ShownDesigns()
+let designWindows = DesignWindows(backend: daemon, designs: designs, theme: config.theme)
+let sessionFocus = SessionFocus(backend: daemon)
+let agentWindows = AgentWindows(backend: daemon, theme: config.theme, designs: designs) { project in
     do {
         try await daemon.show(project: project)
     } catch {
@@ -98,7 +101,11 @@ notices?.looking = { agentWindows.looking }
 notices?.onOpen = { project, agent in
     Task { await agentWindows.open(project: project, agent: agent) }
 }
-agentWindows.onLook = { notices?.look() }
+agentWindows.onLook = {
+    notices?.look()
+    sessionFocus.look(at: agentWindows.talking)
+}
+agentWindows.onDesign = designWindows.focus
 
 let inbox = InboxModel(backend: daemon, theme: config.theme)
 let inboxPanel = InboxPanel(model: inbox, theme: config.theme)
@@ -131,6 +138,8 @@ daemon.onConnected = { connected in
     palette.update(connected: connected)
     statusLine?.update(connected: connected)
     agentWindows.update(connected: connected)
+    designWindows.update(connected: connected)
+    sessionFocus.update(connected: connected)
     inbox.update(connected: connected)
     // A daemon that restarts forgets them, and could not be told an answer.
     if !connected { ringing.update([]) }
@@ -143,7 +152,11 @@ daemon.onParts = { parts in
     if let awake = parts.awake { palette.update(awake: awake) }
     if let rung = parts.ringing { ringing.update(rung) }
     statusLine?.update(parts)
+    // Before the windows that draw them.
+    designs.update(parts)
     agentWindows.update(parts)
+    designWindows.update(parts)
+    sessionFocus.look(at: agentWindows.talking)
     inbox.update(parts)
     notices?.update(parts)
     if let project = showAgents {

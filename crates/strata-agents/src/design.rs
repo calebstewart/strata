@@ -62,6 +62,8 @@ use strata_ipc::RpcError;
 
 use super::host::hosted_id;
 use super::messages::text::clean_input;
+use super::plan::PLAN_PATH;
+use super::requests::ClosedDesign;
 use super::{now_ms, worktree, AgentService, Inner};
 use strata_base::config::TerminalConfig;
 use strata_base::rpc::Registry;
@@ -274,6 +276,9 @@ pub struct DesignInfo {
     /// The user approved it (`approvePlan`, with the agent's plan) since
     /// it was last opened.
     pub approved: bool,
+    /// A plan's page: the request it was written from. `null` for any other
+    /// page, and for one from before strata-core restarted.
+    pub plan_request: Option<i64>,
     /// Its unsent notes, oldest first.
     pub notes: Vec<Note>,
 }
@@ -310,6 +315,8 @@ pub struct Resolved {
     pub title: String,
     /// The page's revision marker, if it has one.
     pub marker: Option<Marker>,
+    /// The waiting plan (its request) the page was just written from.
+    pub plan: Option<i64>,
 }
 
 /// The design viewer: whether one is attached, and when one was last
@@ -1823,9 +1830,12 @@ impl AgentService {
     /// same file again bumps its `rev`; another file hides the shown design
     /// (its record stays, its unsent notes go) and shows that file's record,
     /// made the first time. Also makes sure the worktree's exclude file has
-    /// `.strata/` (worktrees made before design mode get it here).
+    /// `.strata/` (worktrees made before design mode get it here). A plan's
+    /// page is first written from the plan that waits, if one does
+    /// ([`Self::resolve_to_show`]).
     pub async fn open_design(&self, id: &str, path: &str) -> Result<DesignInfo, RpcError> {
-        let resolved = self.resolve_design(id, path).await?;
+        let _page = self.plan_page.lock().await;
+        let resolved = self.resolve_to_show(id, path).await?;
         self.open_resolved_design(id, resolved)
     }
 
@@ -1834,16 +1844,20 @@ impl AgentService {
     /// whose file is gone.
     pub async fn open_design_record(&self, id: &str, design: i64) -> Result<DesignInfo, RpcError> {
         let record = self.own_record(id, design)?;
-        let resolved = self.resolve_design(id, &record.path).await.map_err(|err| {
-            if err.code == strata_ipc::codes::INVALID_PARAMS {
-                invalid(format!(
-                    "{} is gone from the worktree: {}",
-                    record.path, err.message
-                ))
-            } else {
-                err
-            }
-        })?;
+        let _page = self.plan_page.lock().await;
+        let resolved = self
+            .resolve_to_show(id, &record.path)
+            .await
+            .map_err(|err| {
+                if err.code == strata_ipc::codes::INVALID_PARAMS && record.path != PLAN_PATH {
+                    invalid(format!(
+                        "{} is gone from the worktree: {}",
+                        record.path, err.message
+                    ))
+                } else {
+                    err
+                }
+            })?;
         self.open_resolved_design(id, resolved)
     }
 
@@ -1872,7 +1886,12 @@ impl AgentService {
             if let Err(err) = worktree::exclude_strata(&git, &tree) {
                 tracing::warn!("cannot exclude .strata/ in {}: {err}", tree.display());
             }
-            Ok::<_, RpcError>(Resolved { rel, title, marker })
+            Ok::<_, RpcError>(Resolved {
+                rel,
+                title,
+                marker,
+                plan: None,
+            })
         })
         .await
         .map_err(|e| RpcError::internal(format!("agent.design.open failed: {e}")))?
@@ -1930,8 +1949,19 @@ impl AgentService {
     ) -> Result<DesignInfo, RpcError> {
         // Forgotten or handed off meanwhile.
         Self::design_worktree(inner, id)?;
-        let Resolved { rel, title, marker } = resolved;
+        let Resolved {
+            rel,
+            title,
+            marker,
+            plan,
+        } = resolved;
         self.check_owner(inner, id, &rel)?;
+        // While a plan waits, its page is that plan's or it is not shown.
+        if rel == PLAN_PATH && Self::waiting_plan(inner, id) != plan {
+            return Err(invalid(
+                "another plan came or was answered meanwhile: open the plan from its card",
+            ));
+        }
         // The page's number, else one more than the last.
         let next = |rev: i64| marker.as_ref().and_then(|m| m.rev).unwrap_or(rev + 1);
         let summary = marker
@@ -2014,6 +2044,14 @@ impl AgentService {
             design.rev
         );
         inner.designs.insert(id.to_owned(), design);
+        match plan {
+            Some(plan) => inner.plan_shown.insert(id.to_owned(), plan),
+            None => inner.plan_shown.remove(id),
+        };
+        // The plan that waits is for what is shown now.
+        for r in inner.requests.values_mut().filter(|r| r.agent == id) {
+            r.closed_design = None;
+        }
         self.drop_design_request_locked(inner, id, "opened");
         self.publish(inner);
         self.design_info(inner, id)
@@ -2043,6 +2081,18 @@ impl AgentService {
             tracing::warn!("cannot hide the design of {id}: {err}");
         }
         self.sweep_shots(inner, id, design.id);
+        inner.plan_shown.remove(id);
+        if design.path != PLAN_PATH {
+            for r in inner.requests.values_mut() {
+                if r.agent == id && r.is_plan() && r.waits() {
+                    r.closed_design = Some(ClosedDesign {
+                        design: design.id,
+                        path: design.path.clone(),
+                        rev: design.rev,
+                    });
+                }
+            }
+        }
         tracing::info!("closed the design of {id}");
         true
     }
@@ -2081,9 +2131,18 @@ impl AgentService {
         self.sweep_shots(&inner, id, design);
         if shown {
             inner.designs.remove(id);
+            inner.plan_shown.remove(id);
+        }
+        // It cannot be shown again: the plan is all there is to approve.
+        let mut was_closed = false;
+        for r in inner.requests.values_mut() {
+            if r.closed_design.as_ref().is_some_and(|d| d.design == design) {
+                r.closed_design = None;
+                was_closed = true;
+            }
         }
         tracing::info!("{id} forgot the design {} (#{design})", record.path);
-        if shown {
+        if shown || was_closed {
             self.publish(&mut inner);
         }
         Ok(())
@@ -2493,6 +2552,7 @@ impl AgentService {
             last_opened_at: design.last_opened_at,
             remote: design.remote,
             approved: design.approved(),
+            plan_request: inner.plan_shown.get(id).copied(),
             notes: design.unsent().cloned().collect(),
         })
     }

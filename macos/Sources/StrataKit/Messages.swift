@@ -52,6 +52,8 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
         var canAlwaysAllow: Bool?
         /// The plan is the design the agent has open.
         var ownDesign: Bool?
+        /// It was, until that was closed while the plan waits.
+        var closedDesign: ClosedDesign?
         var agent: String?
         var agentName: String?
         var projectId: Int?
@@ -83,6 +85,13 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
     }
 
     /// A number or a string, by where it comes from.
+    /// A plan's design that is not shown any more.
+    nonisolated struct ClosedDesign: Decodable, Equatable, Sendable {
+        var design: Int
+        var path: String
+        var rev: Int
+    }
+
     nonisolated struct Number: Codable, Hashable, Sendable {
         var text: String
 

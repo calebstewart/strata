@@ -276,6 +276,42 @@ import Testing
 
     // MARK: Conversations
 
+    @Test func designsAreShownAgainOrForgotten() async throws {
+        backend.designs = try decode(
+            #"[{"id":1,"agent":"a","session":"s","project":2,"title":"One","path":"1.html","lastOpenedAt":0,"shown":false,"missing":false},{"id":2,"agent":"b","session":"t","project":2,"title":"Two","path":"2.html","lastOpenedAt":0,"shown":false,"missing":true},{"id":3,"agent":"c","session":"u","project":1,"title":"Three","path":"3.html","lastOpenedAt":0,"shown":true,"missing":false}]"#)
+        model.open()
+        await model.settled()
+        await model.choose("action design-list")
+        await model.settled()
+        #expect(model.mode == .designs)
+        #expect(model.rows.map(\.id) == ["design 1", "design 2", "design 3"])
+        #expect(model.keys == "↑↓ choose  -  Enter open  -  Shift+Del forget  -  Esc back")
+        await model.choose("design 2")
+        #expect(model.isOpen && model.message == "2.html is gone from the worktree. Shift+Del forgets it.")
+        #expect(backend.designCalls == [])
+        model.forget()
+        model.forget()
+        await pause()
+        await model.settled()
+        #expect(backend.designCalls == ["forget b 2"])
+        #expect(model.rows.map(\.id) == ["design 1", "design 3"])
+        #expect(model.selected == "design 3")
+        await model.choose()
+        #expect(backend.designCalls.last == "open c 3")
+        #expect(!model.isOpen)
+
+        backend.designs = []
+        model.open(.designs)
+        await model.settled()
+        #expect(model.message == "No designs yet. Agents make them in design mode.")
+        #expect(model.keys == "Esc close")
+        model.close()
+        model.update(connected: false)
+        model.open(.designs)
+        await model.settled()
+        #expect(model.message == "strata is not running")
+    }
+
     @Test func conversationsAreSearchedHereThenEverywhere() async throws {
         backend.hits = [
             "@2": [try hit("a", "closed")], "wifi@2": [],

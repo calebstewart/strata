@@ -182,6 +182,7 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
 public nonisolated struct Parts: Decodable, Sendable {
     public static let names = [
         "projects", "aerospace", "timers", "ringing", "agents", "agentRequests", "awake", "intake",
+        "designs",
     ]
 
     public var projects: [Project]?
@@ -192,6 +193,8 @@ public nonisolated struct Parts: Decodable, Sendable {
     /// What hosted agents wait on the user for, oldest first.
     public var agentRequests: [Item.Request]?
     public var awake: Awake?
+    /// The design each agent shows, by its id.
+    public var designs: [String: Design]?
     /// Each project's intake conversation.
     public var intake: [Intake]?
 }

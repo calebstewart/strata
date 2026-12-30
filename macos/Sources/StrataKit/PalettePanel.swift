@@ -48,7 +48,11 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
     public override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, !isComposing, let command = Command(event) {
             // Elsewhere it deletes what was typed, as without Shift.
-            if case .forget = command, model.mode != .clipboard { return super.sendEvent(event) }
+            if case .forget = command {
+                guard model.mode == .clipboard || model.mode == .designs else { return super.sendEvent(event) }
+                // Holding it down would forget one design after another.
+                if model.mode == .designs, event.isARepeat { return }
+            }
             // Holding Enter down would confirm what it chose.
             if case .choose = command, event.isARepeat { return }
             if case .tab = command {

@@ -234,6 +234,9 @@ pub(super) struct Request {
     pub truncated: bool,
     /// Given, but not yet received by the host.
     pub answer: Option<HostAnswer>,
+    /// A plan's own design, closed while it waits
+    /// ([`RequestInfo::closed_design`]). Not stored.
+    pub closed_design: Option<ClosedDesign>,
 }
 
 impl Request {
@@ -348,6 +351,17 @@ impl Request {
     }
 }
 
+/// A design that was closed while the plan it belongs to waits.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosedDesign {
+    /// Its record, which `agent.design.open` takes.
+    pub design: i64,
+    pub path: String,
+    /// The revision it was closed at.
+    pub rev: i64,
+}
+
 /// One request as clients see it: an element of the `agentRequests` part
 /// and of `agent.request.list`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -384,6 +398,11 @@ pub struct RequestInfo {
     /// A plan whose page is the agent's own shown design (design mode), not
     /// `.strata/design/plan.html`: approving it approves that design.
     pub own_design: bool,
+    /// A plan whose own design was the one shown, and was closed while the
+    /// plan waits (`ownDesign` is false then). An approval would leave that
+    /// design out, so a surface offers to show it again first. `null` once
+    /// any design is open, and after strata-core restarts.
+    pub closed_design: Option<ClosedDesign>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub blocked_path: Option<String>,
@@ -678,6 +697,7 @@ impl AgentService {
                 "permission"
             },
             summary: r.summary(),
+            closed_design: r.closed_design.clone().filter(|_| own.is_none()),
             own_design: own.is_some(),
             target: own.or_else(|| r.target()),
             tool: r.tool,
@@ -845,6 +865,7 @@ impl AgentService {
             asked_at: now,
             truncated: r.truncated,
             answer: None,
+            closed_design: None,
         };
         request.id = store::insert(&self.store.conn(), &request)
             .map_err(|e| RpcError::internal(format!("cannot store the request: {e}")))?;
@@ -1251,6 +1272,7 @@ impl AgentService {
             asked_at: now,
             truncated: false,
             answer: None,
+            closed_design: None,
         };
         request.id = store::insert(&self.store.conn(), &request)
             .map_err(|e| RpcError::internal(format!("cannot store the request: {e}")))?;
@@ -1315,7 +1337,8 @@ impl AgentService {
                     }
                     path
                 };
-                let resolved = self.resolve_design(agent, &path).await;
+                let _page = self.plan_page.lock().await;
+                let resolved = self.resolve_to_show(agent, &path).await;
                 let mut inner = self.lock();
                 inner.design_opening.remove(&request.id);
                 let rel = resolved?;
@@ -1402,6 +1425,7 @@ pub(super) mod store {
             asked_at: row.get(11)?,
             answer: answer.and_then(|a| serde_json::from_str(&a).ok()),
             truncated: row.get(13)?,
+            closed_design: None,
         })
     }
 
@@ -1515,6 +1539,7 @@ mod tests {
             asked_at: 0,
             truncated: false,
             answer: None,
+            closed_design: None,
         }
     }
 

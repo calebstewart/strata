@@ -353,6 +353,9 @@ struct Inner {
     /// a plan does not ask about that page again until it changes
     /// ([`plan`]). Not stored.
     design_dismissed: HashMap<(String, String), i64>,
+    /// The waiting plan (its request) each shown plan page was written
+    /// from, by agent ([`plan`]). Not stored.
+    plan_shown: HashMap<String, i64>,
     /// Each project's current intake conversation, by project ([`intake`]).
     intakes: BTreeMap<i64, intake::Intake>,
     /// Projects whose intake is starting a session (`project.intake.start`),
@@ -395,6 +398,9 @@ pub struct AgentService {
     adapters: Adapters,
     processes: Processes,
     inner: Mutex<Inner>,
+    /// Held from writing a plan's page to showing it, so that another
+    /// plan's page does not come between ([`plan`]).
+    plan_page: tokio::sync::Mutex<()>,
     transitions: broadcast::Sender<Transition>,
     /// The attached agent host, if any. Never locked together with `inner`.
     host: Mutex<host::HostSlot>,
@@ -624,6 +630,7 @@ impl AgentService {
                 ideas,
                 ..Inner::default()
             }),
+            plan_page: tokio::sync::Mutex::new(()),
             transitions,
             // Hosted agents loaded from the database wait for the host to
             // attach and say which of them still run.

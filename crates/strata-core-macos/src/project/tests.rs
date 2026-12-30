@@ -373,6 +373,22 @@ fn a_window_goes_to_the_previous_project_and_is_followed() {
 }
 
 #[test]
+fn a_window_goes_to_a_project_without_being_followed() {
+    let t = setup();
+    t.open(&t.repo("a"));
+    t.open(&t.repo("b"));
+    t.window(8, "b");
+    let shown = t.shown();
+    assert!(t.s.window_to_project("8", "a").unwrap());
+    assert_eq!(t.s.windows().unwrap()[0].workspace, "a");
+    assert_eq!(t.shown(), shown);
+    assert!(!t.s.window_to_project("8", "a").unwrap());
+    let unknown = strata_ipc::codes::NOT_FOUND;
+    assert_eq!(t.s.window_to_project("9", "a").unwrap_err().code, unknown);
+    assert_eq!(t.s.window_to_project("8", "c").unwrap_err().code, unknown);
+}
+
+#[test]
 fn what_shows_while_the_focus_settles_is_not_remembered() {
     let t = setup();
     let (a, b, c) = (t.repo("a"), t.repo("b"), t.repo("c"));

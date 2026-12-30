@@ -787,7 +787,7 @@ These need no host. Without a runtime directory, they fail with -32603.
 
 A hosted agent can show an HTML design, and the user pins notes to it that go to the agent with the next prompt ([agents.md](agents.md#design-mode)). A design is a record owned by the session that opened it, one per file: its id, path, title, `rev`, when it was first and last opened, and whether it is shown. Each hosted agent has at most one design shown, published in the [`designs` part](#parts) with its unsent notes; its other designs are kept, hidden, as long as its worktree is (closing it with `agent.forget` keeps them for `agent.reopen`; `agent.discard` deletes them), or until the user forgets one (`agent.design.forget`), and listed by `agent.design.list`. A session acts only on its own designs: another session's design, by id or by a path in a worktree it shares, is refused with -32602 naming whose it is. Stopping an agent keeps its designs; handing it off hides the shown one and keeps its records. A design's title is the page's `<title>` (read from its first 64 KiB when it is opened, character references decoded, cleaned like a note's page text: no control or bidirectional characters, white space runs made one space, cut to 120 characters), or the file's name without `.html` when it has none. It is page content: show it as plain text. A design is a regular `.html` file inside the agent's worktree, by convention `.strata/design/<name>.html`: its `path` (relative to the worktree, or absolute inside it) must resolve, symlinks included, to a regular file ending in `.html` inside the worktree, and anything else is refused with -32602 before anything changes. The design must be self-contained: the viewer lets the page load no other local file, not even one beside it (inline styles and scripts, `data:` images). These work without a host; -32001 for an unknown agent, -32602 for one that is not hosted or has no worktree.
 
-- **`agent.design.open`** `{"agent", "path"}` or `{"agent", "design": int}`: shows the file, or the agent's design record `design`, as the agent's design, for the CLI (`strata agent design <id> <path>`, `--id <design>`), the palette and the agent window, always without asking; it settles the agent's design request, if it has one (closed `opened`). Opening the shown design again bumps its `rev` (a new revision: reload it) and keeps its notes. Another file hides the shown design (its record and sent notes stay, its unsent notes are dropped) and shows that file's record, made with `rev` 1 the first time and bumped each time after. Its title and revision marker are read again each time. A page with a revision marker, `<meta name="strata-revision" content="N: summary">` (the first such meta in the file's first 64 KiB; `content` may be `N` alone, or a summary alone), gets `N` as its `rev` instead (1 to 1000000000; any other number is part of the summary), and its summary (cleaned like a title, cut to 200 characters) is the revision's. Each revision opened is kept, with its summary and when it was opened (the same `rev` again replaces it; the newest 100 are kept), for the part's `revisions`. A `design` of another agent is refused (-32602), as is one whose file is gone from the worktree; -32001 for no such design; -32602 for both `path` and `design`, or neither. Also adds `.strata/` to the exclude file git reads for the worktree, if it is not there (worktrees spawned since design mode have it already). Returns the design, as in the part.
+- **`agent.design.open`** `{"agent", "path"}` or `{"agent", "design": int}`: shows the file, or the agent's design record `design`, as the agent's design, for the CLI (`strata agent design <id> <path>`, `--id <design>`), the palette and the agent window, always without asking; it settles the agent's design request, if it has one (closed `opened`). Opening the shown design again bumps its `rev` (a new revision: reload it) and keeps its notes. Another file hides the shown design (its record and sent notes stay, its unsent notes are dropped) and shows that file's record, made with `rev` 1 the first time and bumped each time after. Its title and revision marker are read again each time. A page with a revision marker, `<meta name="strata-revision" content="N: summary">` (the first such meta in the file's first 64 KiB; `content` may be `N` alone, or a summary alone), gets `N` as its `rev` instead (1 to 1000000000; any other number is part of the summary), and its summary (cleaned like a title, cut to 200 characters) is the revision's. Each revision opened is kept, with its summary and when it was opened (the same `rev` again replaces it; the newest 100 are kept), for the part's `revisions`. A `design` of another agent is refused (-32602), as is one whose file is gone from the worktree; -32001 for no such design; -32602 for both `path` and `design`, or neither. While a plan of the agent's waits, its page (`.strata/design/plan.html`, by either parameter) is written again from that plan before it is shown, so it is never another plan's; the call fails and shows nothing if it can't be written or the plan has no text (-32602). Also adds `.strata/` to the exclude file git reads for the worktree, if it is not there (worktrees spawned since design mode have it already). Returns the design, as in the part.
 - **`agent.window.focus`** `{"agent", "focused": bool}`: the shell says which hosted session the user has in focus (an agent window is Hyprland's active window and shows that session's tab), or that it no longer is. An unfocus for an agent other than the focused one changes nothing. The focus lasts as long as the connection that reported it (-32602 without one): when it closes, no session is in focus. Not stored: the shell says it again when it reconnects. Returns `null`.
 - **`agent.design.close`** `{"agent"}`: hides the shown design; its unsent notes are dropped, its record stays. Returns `null`, also when none was shown.
 - **`agent.design.list`** `{"agent"?}`: the design records of hosted agents (or of `agent` alone), most recently opened first: `[{"id", "agent", "session", "project", "title", "path", "file", "rev", "createdAt", "lastOpenedAt", "shown", "missing"}]`. `session` and `project` are the agent's `title` and `projectId`, as in the `agents` part; `title` the design's (above); `file` absolute; `missing` true when the file is no longer a file (deleted, or reset away): it cannot be opened until it is back. A handed-off agent's designs are not listed. Fetched on demand (the palette's "Open design…", the tab menu), not in the state stream.
@@ -1378,7 +1378,9 @@ The outputs come from the same `pw-dump --monitor` as the `capture` part. An unp
   "projectId": 1,
   "projectName": "strata",
   "canAlwaysAllow": true,
-  "hiddenChars": false
+  "hiddenChars": false,
+  "ownDesign": false,
+  "closedDesign": null
 }
 ```
 
@@ -1392,6 +1394,8 @@ The outputs come from the same `pw-dump --monitor` as the `capture` part. An unp
 | `summary` | One line: the tool and what it acts on, or a question's first question. |
 | `target` | The command (`Bash`), file path (`Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`), URL (`WebFetch`), search (`WebSearch`) or pattern (`Grep`, `Glob`), or `null`. |
 | `title`, `description`, `blockedPath`, `decisionReason` | What the SDK says about the request ("Claude wants to read foo.txt", the path outside the allowed directories, why a hook asked), or `null`. |
+| `ownDesign` | A plan that is for the design its agent shows: `target` is that design. |
+| `closedDesign` | The design a plan was for, closed while the plan waits: `{"design", "path", "rev"}`, its record (which `agent.design.open` takes), file and revision. `ownDesign` is `false` then and `target` the plan's page, and an approval would leave the design out, so show it again first. `null` once the agent shows any design, once the record is forgotten, and after strata-core restarts. |
 | `questions` | For a question: the `questions` of its input (each `{"question", "header", "options": [{"label", "description"}], "multiSelect"}`), answered in order. Empty for a permission. |
 | `subagent` | A helper agent inside the session asked. |
 | `askedAt` | Unix milliseconds. |
@@ -1477,6 +1481,7 @@ The outputs come from the same `pw-dump --monitor` as the `capture` part. An unp
     "openedAt": 1797641854203,
     "lastOpenedAt": 1797641899120,
     "remote": false,
+    "planRequest": null,
     "notes": [{"id": 12, "kind": "element", "note": "Should be secondary", "selector": "#notif button", "tag": "button", "excerpt": "Save changes", "box": [612, 402, 118, 32], "createdAt": 1797641900000, "sentAt": null}]
   }
 }
@@ -1493,9 +1498,10 @@ The outputs come from the same `pw-dump --monitor` as the `capture` part. An unp
 | `revisions` | The revisions it was opened at, newest first (at most 20): `{"rev", "summary", "openedAt"}`. |
 | `openedAt`, `lastOpenedAt` | When it was first and last opened, unix milliseconds. |
 | `remote` | Remote resources are allowed (`design.remote.allow`); `false` by default. |
+| `planRequest` | For a plan's page (`plan.html`): the request it was written from. `null` for any other design, and after strata-core restarts. The page is one file for every plan, so compare this with the request before taking it for that plan's. |
 | `notes` | Its unsent notes, oldest first (at most 50). Text from the page: show it as plain text. |
 
-The design viewer is started by strata-core, through `terminal.launcher` as `app.launch` starts apps (the daemon config's `design.viewer`; never when it is unset), whenever a design is open and no viewer is attached. One that was started, or that may still run from before a restart of strata-core, gets 10 seconds to attach before another is started. A viewer window maps with the title `strata-design:<agent id>`; strata-core moves it, once, to the agent's project's workspace (or with the project's hidden windows, when it is closed) without focusing it, so the user may move it elsewhere afterwards. The viewer (`shell/design/`) attaches on every connection, shows a window per entry and quits once `designs` is empty; closing a window calls `agent.design.close`.
+The design viewer is started by strata-core, through `terminal.launcher` as `app.launch` starts apps (the daemon config's `design.viewer`; never when it is unset), whenever a design is open and no viewer is attached. One that was started, or that may still run from before a restart of strata-core, gets 10 seconds to attach before another is started. A viewer window maps with the title `strata-design:<agent id>`; strata-core moves it, once, to the agent's project's workspace (or with the project's hidden windows, when it is closed) without focusing it, so the user may move it elsewhere afterwards. The viewer (`shell/design/`) attaches on every connection, shows a window per entry and quits once `designs` is empty; closing a window calls `agent.design.close`. On macOS, Strata.app shows the windows itself: `design.viewer` is unset, nothing attaches, and the app moves each window with [`window.toProject`](#windowtoproject).
 
 **`portals`**: strata's portal backend.
 
@@ -1713,7 +1719,7 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 - `core.ping`, `state.get`, `state.subscribe`
 - `project.open`, `project.close`, `project.previous`, `project.list`, `project.rename`, `project.forget`, `project.defaultMode`, `project.defaultModel`
 - `window.list`, `window.focus`, `window.toPrevious`
-- `space.toggle`, `terminal.open` and `wm.changed`, which only macOS has
+- `window.toProject`, `space.toggle`, `terminal.open` and `wm.changed`, which only macOS has
 - `palette.rank`, `palette.record`, `palette.frecency`
 - `timer.start`, `timer.cancel`, `timer.answer`
 - `awake.set`, `awake.get`
@@ -1725,6 +1731,10 @@ What differs:
 - `project.close` leaves the project's windows on its workspace, which nothing then shows. `terminals` is always 0, since terminals are not restored.
 - A window's `address` is AeroSpace's window id, and its `class` is the app's bundle identifier.
 - Home's `open` is true while it has windows.
+
+### `window.toProject`
+
+Params: `{"address": "123", "project": <key>}`. Moves the window to the project's workspace, without following it or giving it the focus. A closed project stays closed: the window shows once it is opened. Returns `{"moved": bool}`, `false` when it is there already; `-32001` for an unknown window or project. Strata.app puts a design's window beside its session with it.
 
 ### `space.toggle`
 

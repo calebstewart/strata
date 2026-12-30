@@ -66,6 +66,20 @@ final class FakeBackend: PaletteBackend {
         if let failure { throw failure }
         return "new"
     }
+    var designs: [DesignRecord] = []
+    var designCalls: [String] = []
+    func designs(of agent: String?) async throws -> [DesignRecord] {
+        if let failure { throw failure }
+        return designs
+    }
+    func open(design: Int, of agent: String) async throws {
+        designCalls.append("open \(agent) \(design)")
+        if let failure { throw failure }
+    }
+    func forget(design: Int, of agent: String) async throws {
+        designCalls.append("forget \(agent) \(design)")
+        if let failure { throw failure }
+    }
     var intakes: [String] = []
     private func intake(_ call: String) throws -> Intake {
         if let failure { throw failure }

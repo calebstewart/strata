@@ -155,10 +155,10 @@ struct RequestCard: View {
             ForEach(Array(details.enumerated()), id: \.offset) { _, line in
                 note(line, theme.text2)
             }
-            if model.kind == .question {
-                questions
-            } else {
-                input
+            switch model.kind {
+            case .question: questions
+            case .plan where !model.isTextOpen: inputNotes
+            default: input
             }
             buttons
             if model.isGivingReason { reason }
@@ -180,13 +180,8 @@ struct RequestCard: View {
         let lines: [String?] =
             switch model.kind {
             case .question: []
-            case .plan:
-                [
-                    model.isOwnDesign
-                        ? "◧ " + ((request.target ?? "") as NSString).lastPathComponent : request.summary
-                ]
-            case .design: ["strata has no design viewer on macOS yet, so it can only be dismissed."]
-            case .permission:
+            case .plan: [plan]
+            case .permission, .design:
                 [
                     request.title, request.description,
                     request.blockedPath.map { "Outside the allowed directories: " + $0 },
@@ -194,6 +189,16 @@ struct RequestCard: View {
                 ]
             }
         return lines.compactMap(\.self).filter { !$0.isEmpty }
+    }
+
+    private var plan: String {
+        let name = ((model.planPath ?? "") as NSString).lastPathComponent
+        let shown = model.shownPlan
+        return [
+            model.isOwnDesign ? "◧ " + name : request.summary ?? "",
+            model.isOwnDesign ? shown.map { "rev \($0.rev)" } : nil,
+            model.hidesPage ? nil : "shown in the design window",
+        ].compactMap(\.self).joined(separator: " · ")
     }
 
     private func note(_ text: String, _ color: String) -> some View {
@@ -212,8 +217,12 @@ struct RequestCard: View {
         let shown = model.shown
         InputText(
             text: InputText.text(shown.main, shown.rest, RowStyle(theme)), style: RowStyle(theme),
-            // A plan is read here, not in a viewer.
             most: model.kind == .plan ? 480 : 320, onKey: onKey)
+        inputNotes
+    }
+
+    /// What is said of the input, also of a plan that is read as a page.
+    @ViewBuilder private var inputNotes: some View {
         if request.truncated == true {
             HStack(spacing: 8) {
                 note(cutShort, model.isWhole ? theme.text3 : theme.warn)
@@ -243,7 +252,7 @@ struct RequestCard: View {
         guard let full = model.full else {
             let cut =
                 isPlan
-                ? "The plan above was cut short. See it in full before approving."
+                ? "The plan was cut short. See it in full before approving."
                 : "The input above was cut short; the tool runs with all of it. See it in full before "
                     + "allowing."
             return cut + (model.fetchError.map { " " + $0 } ?? "")
@@ -300,14 +309,23 @@ struct RequestCard: View {
             .font(hint)
             .foregroundStyle(Color(hex: theme.text3))
         }
+        let what = model.isOwnDesign ? "design" : "plan"
+        if let why = model.whyNot { small(why, theme.text3) }
         Flow {
             switch model.kind {
             case .plan:
-                let what = model.isOwnDesign ? "design" : "plan"
+                if model.hidesPage {
+                    CardButton(title: "Show \(what)", theme: theme) { model.showPlan() }
+                }
                 CardButton(title: "Approve \(what)", isPrimary: true, theme: theme) { model.onPlan(true) }
-                    .disabled(!model.isWhole)
+                    .disabled(!model.canApprove)
                 CardButton(title: model.isOwnDesign ? "Keep designing" : "Keep planning", theme: theme) {
                     model.onPlan(false)
+                }
+                if model.planPath != nil, model.hasPlanText {
+                    CardButton(title: model.isTextOpen ? "Hide text" : "Plan as text", theme: theme) {
+                        model.toggleText()
+                    }
                 }
             case .permission:
                 CardButton(title: "Allow", isPrimary: true, theme: theme) { model.allow() }
@@ -328,6 +346,7 @@ struct RequestCard: View {
                 }
                 CardButton(title: "Dismiss", theme: theme) { model.deny() }
             case .design:
+                CardButton(title: "Open", isPrimary: true, theme: theme) { model.open() }
                 CardButton(title: "Dismiss", theme: theme) { model.deny() }
             }
         }

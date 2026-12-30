@@ -93,6 +93,27 @@ private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
         #expect(model.text(of: shown).string == "Write: /a\ncontent\nevil")
     }
 
+    @Test func aDesignIsOpenedOrDismissed() async throws {
+        let agents = [agent("a", "needs_permission")]
+        let path = ".strata/design/x.html"
+        model.update(
+            try parts(
+                agents,
+                [
+                    request(1, of: "a", kind: "design", tool: "design_open", command: path, at: 1),
+                    request(2, of: "a", kind: "design", tool: "design_open", command: path, at: 2),
+                ]))
+        model.open()
+        #expect(!model.press(.letter("a")))
+        #expect(model.press(.letter("y")))
+        await settle()
+        model.press(.letter("j"))
+        model.press(.letter("n"))
+        await settle()
+        #expect(backend.answers.map(\.decision) == [.allow, .deny])
+        #expect(backend.answers.map(\.id.text) == ["1", "2"])
+    }
+
     @Test func numbersAnswerAQuestion() async throws {
         let question = #","questions":[{"question":"?","options":[{"label":"A"},{"label":"B"}]}]"#
         model.update(
