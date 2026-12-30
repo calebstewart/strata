@@ -25,7 +25,9 @@ struct OverlayView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            tabs
+            TabRow(
+                tabs: content.tabs, width: layout.size.width, notch: layout.notch, theme: theme,
+                open: open)
             VStack(alignment: .leading, spacing: 16) {
                 header
                 agents
@@ -49,62 +51,6 @@ struct OverlayView: View {
 
     private var shape: UnevenRoundedRectangle {
         .rect(bottomLeadingRadius: 16, bottomTrailingRadius: 16)
-    }
-
-    // MARK: the status line, grown into tabs
-
-    private var tabs: some View {
-        let places = StatusSegment.layout(content.tabs.map(\.segment), width: layout.size.width)
-        let height = layout.housing + OverlayLayout.tabs
-        return ZStack(alignment: .topLeading) {
-            ForEach(Array(zip(content.tabs, places)), id: \.0.id) { tab, place in
-                Group {
-                    if let project = tab.project {
-                        Button { open(project) } label: { label(tab) }.buttonStyle(.plain)
-                    } else {
-                        label(tab)
-                    }
-                }
-                .frame(width: place.width, height: height)
-                .offset(x: place.x)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
-    }
-
-    private func label(_ tab: OverlayContent.Tab) -> some View {
-        var isShown = false
-        var line = Color(hex: theme.attention)
-        var text = Color(hex: theme.attention)
-        switch tab.segment {
-        case .project(_, let color, let shown):
-            isShown = shown
-            line = theme.project(color).opacity(shown ? 1 : 0.45)
-            text = Color(hex: shown ? theme.foreground : theme.text2)
-        case .finished: (line, text) = (Color(hex: theme.notify), Color(hex: theme.text2))
-        case .failed: (line, text) = (Color(hex: theme.error), Color(hex: theme.error))
-        case .needsYou: break
-        }
-        return VStack(alignment: .leading, spacing: 0) {
-            line.frame(height: isShown ? 5 : StatusLine.height)
-            Spacer(minLength: 0)
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                HStack(spacing: 0) {
-                    Text(verbatim: tab.name)
-                    Text(verbatim: tab.tail).fixedSize()
-                }
-                .font(.system(size: 14, weight: isShown ? .medium : .regular))
-                .foregroundStyle(text).layoutPriority(1)
-                if let hint = tab.hint {
-                    Text(verbatim: hint).font(StrataKit.hint).foregroundStyle(Color(hex: theme.text3))
-                }
-            }
-            .lineLimit(1)
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .contentShape(.rect)
     }
 
     // MARK: the clock and the tiles
@@ -199,6 +145,104 @@ struct OverlayView: View {
         case .error: Color(hex: theme.error)
         case .quiet: Color(hex: theme.text3)
         }
+    }
+}
+
+/// The status line, grown into tabs: the overlay's first row, and what the
+/// line shows under the pointer.
+struct TabRow: View {
+    let tabs: [OverlayContent.Tab]
+    let width: Double
+    let notch: Notch?
+    let theme: Theme
+    /// Not over a line that is there already.
+    var hasLine = true
+    let open: (_ project: Int) -> Void
+
+    private var height: Double {
+        guard let notch else { return OverlayLayout.tabs }
+        return notch.height + (hasLine ? StatusLine.height : 0)
+    }
+
+    var body: some View {
+        let places = StatusSegment.layout(tabs.map(\.segment), width: width, notch: notch)
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(zip(tabs, places)), id: \.0.id) { tab, place in
+                if hasLine { line(tab, place) }
+                Group {
+                    if let project = tab.project {
+                        Button { open(project) } label: { label(tab) }.buttonStyle(.plain)
+                    } else {
+                        label(tab)
+                    }
+                }
+                .frame(width: place.labelWidth, height: height)
+                .offset(x: place.labelX)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
+        // The strip beside a housing is black, which would show through.
+        .background(notch == nil ? .clear : Color(hex: theme.surface))
+    }
+
+    private func isShown(_ tab: OverlayContent.Tab) -> Bool {
+        if case .project(_, _, true) = tab.segment { true } else { false }
+    }
+
+    /// At the top edge, or under the names beside a housing: where it is
+    /// without them.
+    private func line(_ tab: OverlayContent.Tab, _ place: StatusSegment.Place) -> some View {
+        let color =
+            switch tab.segment {
+            case .project(_, let color, let shown): theme.project(color).opacity(shown ? 1 : 0.45)
+            case .finished: Color(hex: theme.notify)
+            case .failed: Color(hex: theme.error)
+            case .needsYou: Color(hex: theme.attention)
+            }
+        return color
+            .frame(width: place.width, height: notch == nil && isShown(tab) ? 5 : StatusLine.height)
+            .offset(x: place.x, y: notch?.height ?? 0)
+    }
+
+    private func label(_ tab: OverlayContent.Tab) -> some View {
+        Group {
+            if notch == nil {
+                words(tab, hint: tab.hint).frame(height: 28)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    words(tab, hint: tab.hint)
+                    words(tab, hint: nil)
+                }
+                .padding(.bottom, hasLine ? StatusLine.height : 0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
+        }
+        .contentShape(.rect)
+    }
+
+    private func words(_ tab: OverlayContent.Tab, hint: String?) -> some View {
+        let isShown = isShown(tab)
+        let color =
+            switch tab.segment {
+            case .project: isShown ? theme.foreground : theme.text2
+            case .finished: theme.text2
+            case .failed: theme.error
+            case .needsYou: theme.attention
+            }
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(spacing: 0) {
+                Text(verbatim: tab.name)
+                Text(verbatim: tab.tail).fixedSize()
+            }
+            .font(.system(size: 14, weight: isShown ? .medium : .regular))
+            .foregroundStyle(Color(hex: color)).layoutPriority(1)
+            if let hint {
+                Text(verbatim: hint).font(StrataKit.hint).foregroundStyle(Color(hex: theme.text3))
+            }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 12)
     }
 }
 

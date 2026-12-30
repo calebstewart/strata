@@ -111,7 +111,8 @@ in
     type = lib.types.bool;
     default = true;
     description = ''
-      Draw Strata.app's status line, 3px along the top of every monitor. With
+      Draw Strata.app's status line, 3px along the top of every monitor, and
+      use the strip beside a camera housing for the project and the time. With
       {option}`aerospace.enable`, AeroSpace's `gaps.outer.top` is 3 to keep it
       free, unless you set that yourself.
     '';
