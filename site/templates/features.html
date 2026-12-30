@@ -20,7 +20,7 @@
   <section class="fx-row" id="{{ p.slug }}">
     <a class="fx-fig ill" href="{{ p.permalink }}" tabindex="-1" aria-hidden="true">{{ p.extra.figure | safe }}<span class="ill-tag">Illustration</span></a>
     <div class="fx-text">
-      <div class="eb">{{ loop.index }} / {{ section.pages | length }}{% if p.extra.key and not p.extra.macos_key %} · <span class="kbd">{{ p.extra.key }}</span>{% endif %}</div>
+      <div class="eb">{{ loop.index }} / {{ section.pages | length }}{% if p.extra.key and not p.extra.split_keys %} · <span class="kbd">{{ p.extra.key }}</span>{% endif %}</div>
       <h2><a href="{{ p.permalink }}">{{ p.title }}</a></h2>
       {%- set f = p %}
       {% include "platforms.html" %}

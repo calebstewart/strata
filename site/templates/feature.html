@@ -17,7 +17,7 @@
     <a href="{{ get_url(path='@/documentation/_index.md') }}">Documentation</a>
   </nav>
   <article class="art">
-    <div class="crumb"><a href="{{ features.permalink }}">Features</a> / {{ page.title }}{% if page.extra.key and not page.extra.macos_key %}<span class="kbd">{{ page.extra.key }}</span>{% endif %}</div>
+    <div class="crumb"><a href="{{ features.permalink }}">Features</a> / {{ page.title }}{% if page.extra.key and not page.extra.split_keys %}<span class="kbd">{{ page.extra.key }}</span>{% endif %}</div>
     <h1>{{ page.title }}</h1>
     {%- set f = page %}
     {% include "platforms.html" %}

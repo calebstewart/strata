@@ -283,6 +283,8 @@ def stage(repo, out, rev):
                 f"key = {toml_str(page.get('key', ''))}",
                 f"macos = {toml_str(page['macos'])}",
                 f"macos_key = {toml_str(page.get('macos_key', ''))}",
+                # Another key on macOS, or none there: each is shown with its system.
+                f"split_keys = {'true' if 'macos_key' in page else 'false'}",
                 f"figure = {toml_str(illustration(site, page['figure'][0]['name']))}",
                 f"source = {toml_str('site/features/' + page['source'])}",
             ],
@@ -292,13 +294,18 @@ def stage(repo, out, rev):
     (content / "documentation" / "_index.md").write_text(
         "+++\n" 'title = "Documentation"\n' 'sort_by = "weight"\n' 'template = "documentation.html"\n' "+++\n"
     )
+    index = "site/features/_index.md"
+    anchors[index] = set()  # it has no headings of its own
     (content / "features" / "_index.md").write_text(
         "+++\n"
         'title = "Features"\n'
         'sort_by = "weight"\n'
         'template = "features.html"\n'
         'page_template = "feature.html"\n'
-        "+++\n" + (site / "features" / "_index.md").read_text()
+        "+++\n" + LINK.sub(
+            lambda m: m.group(1) + rewrite_link(m.group(2), index, anchors, sections, repo, rev) + m.group(3),
+            (repo / index).read_text(),
+        )
     )
     intro = readme_intro((repo / "README.md").read_text())
     (content / "_index.md").write_text(

@@ -87,6 +87,10 @@ programs.strata.enable = <span class="n">true</span>;
 <span class="c"># Linux only: strata needs Hyprland's Lua config.</span>
 wayland.windowManager.hyprland.configType = <span class="s">"lua"</span>;
 
+<span class="c"># macOS only: strata installs no terminal there. The default is Alacritty.</span>
+programs.strata.terminal.package = pkgs.ghostty-bin;
+home.packages = [ pkgs.ghostty-bin ];
+
 <span class="c"># Optional: agents. The agent host turns on with Claude Code.</span>
 programs.claude-code.enable = <span class="n">true</span>;</pre>
 </section>

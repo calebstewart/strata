@@ -61,10 +61,14 @@ A Mac with Apple silicon and macOS 26 or later, and Nix with home-manager.
 
 ```nix
 # home.nix
-{ inputs, ... }: {
+{ inputs, pkgs, ... }: {
   imports = [ inputs.strata.homeModules.default ];
 
   programs.strata.enable = true;
+
+  # strata installs no terminal on a Mac. Its default is Alacritty.
+  programs.strata.terminal.package = pkgs.ghostty-bin;
+  home.packages = [ pkgs.ghostty-bin ];
 
   # Optional: agents. The agent host turns on with Claude Code.
   programs.claude-code.enable = true;

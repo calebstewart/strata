@@ -9,7 +9,8 @@
 # index, and its illustrations; the first is also its card on the index.
 # Features appear in this order. `macos` says whether it is on macOS too:
 # "yes", "partly" or "no". Unless it is "no", the page needs an "On macOS"
-# section. `macos_key` is the key there, if it is another one.
+# section. `macos_key` is the key there if it is another one, "" if it has
+# none.
 #
 # A figure goes after the first paragraph under the heading named in
 # `after` (its text as written, without the #s), or after the list that
@@ -231,6 +232,7 @@ source = "notifications.md"
 macos = "partly"
 title = "Notifications"
 key = "Mod+N"
+macos_key = ""
 summary = "strata is the notification server: glass toasts, a notification centre grouped by app, and focus mode per project."
 
 [[feature.figure]]
@@ -313,6 +315,7 @@ source = "spaces.md"
 macos = "yes"
 title = "Spaces"
 key = "Mod+C · Mod+R · Mod+`"
+macos_key = "Mod+C · Mod+R"
 summary = "Comms, research and a scratch terminal, each one key away, over any project. The same key puts them away."
 
 [[feature.figure]]
@@ -337,6 +340,7 @@ source = "lock.md"
 macos = "partly"
 title = "Lock and keep awake"
 key = "Mod+Backspace"
+macos_key = ""
 summary = "A lock screen that fails closed and shows counts, never content. Keep awake holds off the idle chain, and names the app that is holding it up."
 
 [[feature.figure]]
