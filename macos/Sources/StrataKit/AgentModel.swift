@@ -170,6 +170,7 @@ final class ConversationModel {
     func startsWithBrief() {
         isFromIntake = true
         state.startsWithBrief = true
+        if let brief = state.brief { list.show(state, .row(brief)) }
     }
 
     /// Also after a reconnect: the daemon has forgotten who followed.
@@ -395,6 +396,7 @@ public final class AgentModel {
         }
         queue.onFocus = { [weak self] in self?.onFocus() }
         issues.onError = { [weak self] in self?.say($0, on: .intake) }
+        issues.onFocus = { [weak self] in self?.onFocus() }
         completion.titleOf = { [weak self] id in self?.sessions.first { $0.id == id }?.title }
     }
 
@@ -459,6 +461,9 @@ public final class AgentModel {
         if isConnected { conversation.follow() }
         return conversation
     }
+
+    /// Folds the first prompt of a session that may have been opened already.
+    func foldBrief(of id: String) { conversations[id]?.startsWithBrief() }
 
     // MARK: From the daemon
 

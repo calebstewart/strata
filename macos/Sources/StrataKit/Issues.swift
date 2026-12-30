@@ -168,6 +168,8 @@ final class IssuesModel {
 
     /// Another order or label could not be read, and the list stays.
     @ObservationIgnored var onError: (String) -> Void = { _ in }
+    /// The card that had the keyboard is gone.
+    @ObservationIgnored var onFocus: () -> Void = {}
     @ObservationIgnored private let project: Int
     @ObservationIgnored private let backend: any IssueBackend
 
@@ -178,7 +180,7 @@ final class IssuesModel {
 
     var sort: String { picked.sort }
     var label: String? { picked.label }
-    var isVisible: Bool { list != nil || !isQuiet && (isLoading || failure != nil) }
+    var isVisible: Bool { !strays.isEmpty || list != nil || !isQuiet && (isLoading || failure != nil) }
 
     // MARK: The list
 
@@ -227,7 +229,7 @@ final class IssuesModel {
             settledAt = .now
         }
         // They are another repository's.
-        for (number, card) in cards where card.issue?.repo != new.repo && card.isIdle { drop(number) }
+        closeCards(notOf: new.repo)
         shown = asked
         if list != new { list = new }
         failure = nil
@@ -322,11 +324,34 @@ final class IssuesModel {
     var card: ProposalModel? { selected.flatMap { cards[$0] }.flatMap { $0.isSpent ? nil : $0 } }
 
     /// It has a card that was edited, which is not in sight.
-    func hasEdits(_ number: Int) -> Bool { number != selected && cards[number] != nil }
+    func hasEdits(_ number: Int) -> Bool {
+        number != selected && cards[number].map { $0.isEdited && !$0.isSpent } ?? false
+    }
+
+    /// Issues whose edited card has no row to click.
+    var strays: [Int] {
+        let listed = Set(list?.issues.map(\.number) ?? [])
+        return cards.keys.filter { !listed.contains($0) && hasEdits($0) }.sorted()
+    }
+
+    private func closeCards(notOf repo: String) {
+        let old = cards.filter { $1.issue?.repo != repo && $1.isIdle }
+        guard !old.isEmpty else { return }
+        let edited = old.filter { $1.isEdited }.keys.sorted()
+        let hadKeyboard = card.map { card in card.hasKeyboard && old.values.contains { $0 === card } } ?? false
+        for number in old.keys { drop(number) }
+        if !edited.isEmpty {
+            let numbers = edited.map { "#\($0)" }.joined(separator: ", ")
+            onError("This project's origin is \(repo) now: what you edited for \(numbers) of the one before is gone.")
+        }
+        if hadKeyboard { onFocus() }
+    }
 
     /// The session at work on the card's issue.
     func taker(of card: ProposalModel) -> GitHubIssue.Taken? {
-        list?.issues.first { $0.number == card.issue?.number }?.taken.flatMap { $0.kind == "session" ? $0 : nil }
+        // Its own session is told of before its start is answered.
+        guard !card.isStarting else { return nil }
+        return list?.issues.first { $0.number == card.issue?.number }?.taken.flatMap { $0.kind == "session" ? $0 : nil }
     }
 
     /// Shows the card there is of an issue. `false` if there is none.
@@ -403,13 +428,11 @@ extension AgentModel {
     /// A click on a row: its card, or what took it.
     func open(_ issue: GitHubIssue) {
         guard let taken = issue.taken else {
-            if !issues.reopen(issue.number), issues.claim(issue.number) {
+            if !reopen(issue.number), issues.claim(issue.number) {
                 Task {
                     // A conversation may have begun meanwhile.
                     if let card = await card(of: issue.number), !intake.isStarted {
-                        let hadKeyboard = issues.card?.hasKeyboard == true
-                        issues.show(card)
-                        if hadKeyboard { onFocus() }
+                        replaceCard { issues.show(card) }
                     }
                 }
             }
@@ -424,6 +447,21 @@ extension AgentModel {
         }
     }
 
+    /// Shows the card there is of an issue. `false` if there is none.
+    @discardableResult
+    func reopen(_ number: Int) -> Bool { replaceCard { issues.reopen(number) } }
+
+    /// The keyboard goes to the reply box if it was in a card that goes.
+    private func replaceCard<Result>(_ change: () -> Result) -> Result {
+        let before = issues.card
+        let result = change()
+        if let before, before !== issues.card, before.hasKeyboard {
+            before.hasKeyboard = false
+            if selected == .intake { onFocus() }
+        }
+        return result
+    }
+
     /// Start on a row: its card as it is, unless one is open or was edited.
     func quickStart(_ issue: GitHubIssue) {
         guard issue.taken == nil, !issues.starting.contains(issue.number),
@@ -431,7 +469,7 @@ extension AgentModel {
         else { return }
         if issue.number == issues.selected, let card = issues.card {
             Task { await start(card, inBackground: false) }
-        } else if !issues.reopen(issue.number), issues.claim(issue.number) {
+        } else if !reopen(issue.number), issues.claim(issue.number) {
             Task {
                 guard let card = await card(of: issue.number) else { return }
                 // The click was for this one.

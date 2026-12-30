@@ -170,7 +170,7 @@ extension AgentModel {
             propose(nil, of: agent, from: card.source)
         }
         propose(part.proposal, of: part.agent, from: .intake(project: project))
-        if issues.hide(intake.isStarted) { onFocus() }
+        if issues.hide(intake.isStarted), selected == .intake { onFocus() }
     }
 
     private func propose(_ proposal: Proposal?, of agent: String, from source: ProposalModel.Source) {
@@ -184,8 +184,10 @@ extension AgentModel {
     }
 
     func removeProposal(of agent: String) {
+        guard let card = proposals.removeValue(forKey: agent), card.hasKeyboard else { return }
+        card.hasKeyboard = false
         // The keyboard would go with it.
-        if proposals.removeValue(forKey: agent)?.hasKeyboard == true { onFocus() }
+        if selected == tab(of: agent) { onFocus() }
     }
 
     private func tab(of card: ProposalModel) -> Tab { card.issue == nil ? tab(of: card.agent) : .intake }
@@ -197,6 +199,7 @@ extension AgentModel {
         let tab = tab(of: card)
         if let issue { issues.begin(issue) }
         defer { if let issue { issues.end(issue) } }
+        let shown = self.card
         starts += 1
         let number = starts
         let wasConnected = isConnected
@@ -213,12 +216,19 @@ extension AgentModel {
                 case .issue(let issue):
                     try await backend.start(issue: issue.number, of: issue.project, edited)
                 }
-            let hadKeyboard = card.hasKeyboard
+            // What the user has gone on to keeps the keyboard.
+            let now = self.card
+            let hadKeyboard = card.hasKeyboard && now === card
+            let hasMovedOn =
+                now !== card && (now?.hasKeyboard == true || issue != nil && now != nil && now !== shown)
             card.started()
-            if let issue { issues.started(issue, as: id, titled: edited.title) }
+            if let issue {
+                issues.started(issue, as: id, titled: edited.title)
+                foldBrief(of: id)
+            }
             if hadKeyboard { onFocus() }
             // Not when the user has gone elsewhere, or started another.
-            if inBackground || number != starts || selected != tab {
+            if inBackground || number != starts || selected != tab || hasMovedOn {
                 note("Started “\(edited.title)” in the background.", on: tab)
             } else {
                 show(id)

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 
 @testable import StrataKit
@@ -357,8 +357,128 @@ extension FakeAgents: IssueBackend {
     @Test func anotherRepositorysCardGoes() async throws {
         await show(list(issue(1)))
         try await card(1).title = "mine"
+        model.card?.hasKeyboard = true
+        seen.focused = 0
         await show(list(issue(1), repo: "o/s"))
-        #expect(model.card == nil)
+        #expect(model.card == nil && seen.focused == 1)
+        #expect(model.error?.contains("o/s now: what you edited for #1") == true)
+        // Nothing is said of one that was not edited.
+        model.say(nil, on: .intake)
+        _ = try await card(1)
+        await show(list(issue(1)))
+        #expect(model.card == nil && model.error == nil)
+    }
+
+    // MARK: Where the keyboard is
+
+    @Test func aSlowStartLeavesTheKeyboardWhereItIs() async throws {
+        await show(list(issue(1), issue(2)))
+        let one = try await card(1)
+        one.hasKeyboard = true
+        backend.onStart = { [self] in
+            model.open(issue(2))
+            await settle()
+            model.card?.hasKeyboard = true
+            seen.focused = 0
+        }
+        await model.start(one, inBackground: false)
+        #expect(seen.focused == 0 && !one.hasKeyboard)
+        #expect(model.card?.issue?.number == 2 && model.note?.contains("in the background") == true)
+        try agents(#",{"id":"new1","projectId":2,"hosted":true,"state":"running"}"#)
+        #expect(model.selected == .intake && seen.focused == 0)
+    }
+
+    @Test func aCardOnAnotherTabGoesQuietly() async throws {
+        let proposal = #","proposal":{"title":"T","branch":"b","brief":"x","model":null,"proposedAt":1}"#
+        try agents(#",{"id":"a","projectId":2,"hosted":true,"state":"idle"\#(proposal)}"#)
+        model.select(.agent("a"))
+        let card = try #require(model.card)
+        card.hasKeyboard = true
+        model.select(.intake)
+        seen.focused = 0
+        try agents(#",{"id":"a","projectId":2,"hosted":true,"state":"idle","proposal":null}"#)
+        #expect(seen.focused == 0 && !card.hasKeyboard)
+    }
+
+    @Test func aReopenedCardGivesTheReplyBoxTheKeyboard() async throws {
+        await show(list(issue(1), issue(2)))
+        try await card(1).title = "mine"
+        let two = try await card(2)
+        two.title = "too"
+        for isQuick in [false, true] {
+            model.reopen(2)
+            two.hasKeyboard = true
+            seen.focused = 0
+            if isQuick { model.quickStart(issue(1)) } else { model.open(issue(1)) }
+            #expect(model.card?.issue?.number == 1 && seen.focused == 1 && !two.hasKeyboard)
+        }
+    }
+
+    @Test func aFieldThatIsTakenAwayHasNoKeyboard() {
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = CardTextView(usingTextLayoutManager: false)
+        var focus: [Bool] = []
+        view.onFocusChange = { focus.append($0) }
+        window.contentView?.addSubview(view)
+        window.makeFirstResponder(view)
+        #expect(focus == [true])
+        view.removeFromSuperview()
+        #expect(focus.last == false)
+    }
+
+    // MARK: The way back to what was edited
+
+    @Test func anEditedCardWithoutARowIsStillThere() async throws {
+        await show(list(issue(1), issue(2), issue(3)))
+        try await card(1).title = "mine"
+        try await card(3).title = "too"
+        model.close(try await card(2))
+        #expect(issues.strays.isEmpty)
+        let taken = GitHubIssue.Taken(kind: "pull", number: 9, url: "https://github.com/o/r/pull/9")
+        await show(list(issue(2), issue(3, taken: taken)))
+        #expect(issues.strays == [1] && issues.hasEdits(3))
+        model.reopen(1)
+        #expect(model.card?.title == "mine" && issues.strays.isEmpty)
+        model.reopen(3)
+        #expect(model.card?.title == "too" && issues.strays == [1])
+        // Without any list too.
+        github.list = .failure(try decode(#"{"code":-32006,"message":"m","data":{"reason":"no_origin"}}"#))
+        issues.fetch()
+        await settle()
+        issues.appear()
+        #expect(issues.isVisible && issues.strays == [1])
+    }
+
+    // MARK: Its own session
+
+    @Test func aStartingCardIsNotTakenByItself() async throws {
+        await show(list(issue(1)))
+        let card = try await card(1)
+        let own = GitHubIssue.Taken(kind: "session", agent: "new1", title: "T", state: "running")
+        var isQuiet = false
+        backend.refusal = CallError(message: "no")
+        backend.onStart = { [self] in
+            await show(list(issue(1, taken: own)))
+            isQuiet = issues.taker(of: card) == nil
+        }
+        await model.start(card, inBackground: false)
+        #expect(isQuiet && issues.taker(of: card) == own)
+    }
+
+    @Test func aSessionOpenedBeforeItsStartIsAnsweredIsFolded() async throws {
+        await show(list(issue(1)))
+        let card = try await card(1)
+        var wasFolded = true
+        backend.onStart = { [self] in
+            try? agents(#",{"id":"new1","projectId":2,"hosted":true,"state":"running"}"#)
+            model.select(.agent("new1"))
+            _ = model.conversation(of: "new1")
+            await settle()
+            wasFolded = model.conversation(of: "new1").state.startsWithBrief
+        }
+        await model.start(card, inBackground: false)
+        #expect(!wasFolded && model.conversation(of: "new1").state.startsWithBrief)
     }
 
     // MARK: Start on a row

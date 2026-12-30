@@ -17,6 +17,7 @@ struct IssueListView: View {
         TimelineView(.periodic(from: .now, by: 30)) { time in
             VStack(alignment: .leading, spacing: 8) {
                 header(time.date)
+                if !issues.strays.isEmpty { strays }
                 if let list = issues.list {
                     chips(list)
                     if list.issues.isEmpty {
@@ -151,6 +152,19 @@ struct IssueListView: View {
         .font(label)
     }
 
+    /// The way back to a card whose issue is not listed.
+    private var strays: some View {
+        Flow(spacing: 8) {
+            Text("Edited, and not listed here:").foregroundStyle(Color(hex: theme.warn))
+            ForEach(issues.strays, id: \.self) { number in
+                PlainLink(title: "#\(number)", theme: theme, color: theme.text2) { model.reopen(number) }
+                    .help("Show its card as you left it")
+                    .accessibilityLabel("Show the edited card of issue \(number)")
+            }
+        }
+        .font(hint)
+    }
+
     // MARK: The labels
 
     @ViewBuilder private func chips(_ list: IssueList) -> some View {
@@ -280,6 +294,9 @@ private struct IssueRow: View {
         .accessibilityActions {
             if issue.taken == nil { Button("Start", action: start) }
             Button("Open on GitHub", action: browse)
+            if model.issues.hasEdits(issue.number) {
+                Button("Show the edited card") { model.reopen(issue.number) }
+            }
         }
     }
 
@@ -313,8 +330,10 @@ private struct IssueRow: View {
                     }
                     Text(verbatim: takenBy).foregroundStyle(Color(hex: theme.text2))
                 }
-            } else if model.issues.hasEdits(issue.number) {
-                Text("edited").foregroundStyle(Color(hex: theme.warn)).help("Its card is as you left it")
+            }
+            if model.issues.hasEdits(issue.number) {
+                PlainLink(title: "edited", theme: theme, color: theme.warn) { model.reopen(issue.number) }
+                    .help("Show its card as you left it")
             }
             if isHovered {
                 HStack(spacing: 8) {
