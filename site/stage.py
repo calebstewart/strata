@@ -38,6 +38,8 @@ import tomllib
 from pathlib import Path
 
 LINK = re.compile(r"(\]\()([^)\s]+)(\))")
+# A code span ends at as many backticks as it began with.
+CODE_OR_LINK = re.compile(r"(?P<code>(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`))|(?P<open>\]\()(?P<target>[^)\s]+)\)")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 
@@ -177,12 +179,12 @@ def stage_page(source, page, front, text, anchors, sections, site, repo, rev):
             line = f"{line.rstrip()} {{#{slug}}}"
         elif not fenced:
             # Not inside inline code: `[x](y)` there is text, not a link.
-            parts = re.split(r"(`[^`]*`)", line)
-            parts = [
-                p if p.startswith("`") else LINK.sub(lambda m: m.group(1) + rewrite_link(m.group(2), source, anchors, sections, repo, rev) + m.group(3), p)
-                for p in parts
-            ]
-            line = "".join(parts)
+            line = CODE_OR_LINK.sub(
+                lambda m: m.group(0)
+                if m.group("code")
+                else m.group("open") + rewrite_link(m.group("target"), source, anchors, sections, repo, rev) + ")",
+                line,
+            )
         out.append(line)
     front = "\n".join(["+++", f"title = {toml_str(page['title'])}", *front, "+++"])
     return front + "\n" + "\n".join(out).strip("\n") + "\n"
