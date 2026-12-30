@@ -7,6 +7,8 @@ struct InboxView: View {
     let model: InboxModel
     let theme: Theme
     @State private var height: CGFloat = 0
+    /// Of the pull request's card.
+    @State private var cardHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { space in
@@ -23,7 +25,7 @@ struct InboxView: View {
                     .padding(.horizontal, 20).frame(height: 40)
                 } else {
                     // What the heading, the status and the footer leave.
-                    list(most: space.size.height - 160)
+                    list(most: space.size.height - 160 - (model.review.pullRequest.isOpen ? cardHeight : 0))
                 }
                 if let status = model.current?.request?.error ?? model.status {
                     Text(verbatim: status).font(label).foregroundStyle(Color(hex: theme.error))
@@ -37,6 +39,11 @@ struct InboxView: View {
                         .lineLimit(5)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20).padding(.bottom, 8)
+                }
+                if model.review.pullRequest.isOpen {
+                    PullRequestCard(ask: model.review.pullRequest, theme: theme)
+                        .padding(.horizontal, 16).padding(.bottom, 8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                 }
                 line
                 Text("↑↓ move · ↩\u{FE0E} open conversation · p go to project · Esc close")
@@ -203,7 +210,8 @@ private struct InboxRow: View {
             let isFailed = row.group == .failed
             let color = !isFailed ? theme.text2 : agent.resumeAt == nil ? theme.error : theme.warn
             let stat = row.isReviewable ? model.review.stat(of: agent.id) : nil
-            line(stat?.text ?? (status.detail.isEmpty ? status.label : status.detail), color).lineLimit(1)
+            let opened = agent.pullRequest.map { " · PR #\($0.number)" } ?? ""
+            line(stat.map { $0.text + opened } ?? (status.detail.isEmpty ? status.label : status.detail), color).lineLimit(1)
         }
     }
 
@@ -277,6 +285,16 @@ private struct InboxRow: View {
             KeyHint(key: "d", label: "diff", isAvailable: row.project != nil, theme: theme)
             KeyHint(key: "m", label: "merge", isAvailable: isAvailable, theme: theme)
             KeyHint(key: "r", label: "rebase", isAvailable: isAvailable, theme: theme)
+            if model.review.canPullRequest(row.agentID) {
+                let ask = model.review.pullRequest
+                let isShown = ask.agent == row.agentID && ask.shown != nil
+                KeyHint(
+                    key: "o",
+                    label: !isShown
+                        ? "pull request"
+                        : ask.shown?.draft.existing == nil ? "again to open the pull request" : "again to push",
+                    isAvailable: isAvailable, theme: theme)
+            }
             KeyHint(key: "x", label: "discard", isAvailable: isAvailable, theme: theme)
             KeyHint(key: "z", label: "dismiss", isAvailable: isAvailable, theme: theme)
         }

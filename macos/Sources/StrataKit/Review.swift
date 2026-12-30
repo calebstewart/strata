@@ -7,6 +7,13 @@ public nonisolated struct Diff: Decodable, Equatable, Sendable {
         var files: Int
         var insertions: Int
         var deletions: Int
+        /// Only `agent.diffStat` has it here.
+        var canPullRequest: Bool?
+
+        /// Whether it says the same of the work.
+        func isSame(as other: Stat) -> Bool {
+            files == other.files && insertions == other.insertions && deletions == other.deletions
+        }
 
         /// `+48 −11 in 3 files`
         var text: String { "+\(insertions) −\(deletions) in \(count(files, "file"))" }
@@ -79,6 +86,10 @@ public nonisolated struct Diff: Decodable, Equatable, Sendable {
     var files: [File]
     /// Files past the most the daemon lists.
     var omittedFiles: Int?
+    /// `gh` is signed in, and origin is on GitHub.
+    var canPullRequest: Bool?
+    /// The one last opened from the branch.
+    var pullRequest: PullRequest?
 
     /// The same work, going to the same branch.
     func isSameWork(as other: Diff) -> Bool {
@@ -128,7 +139,7 @@ public nonisolated struct Reopened: Decodable, Equatable, Sendable {
     var transcriptOnly: Bool?
 }
 
-public protocol ReviewBackend: AnyObject {
+public protocol ReviewBackend: PullRequestBackend {
     func diff(of agent: String) async throws -> Diff
     func diffStat(of agent: String) async throws -> Diff.Stat
     func merge(agent: String) async throws -> Merged
@@ -159,12 +170,13 @@ extension Daemon: ReviewBackend {
 
 /// What can be done with a finished agent's branch.
 enum ReviewAction: String {
-    case merge, rebase, dismiss, discard
+    case merge, rebase, pullRequest, dismiss, discard
 
     var key: String {
         switch self {
         case .merge: "m"
         case .rebase: "r"
+        case .pullRequest: "o"
         case .dismiss: "z"
         case .discard: "x"
         }
@@ -174,13 +186,20 @@ enum ReviewAction: String {
         switch key {
         case "m": self = .merge
         case "r": self = .rebase
+        case "o": self = .pullRequest
         case "z": self = .dismiss
         case "x": self = .discard
         default: return nil
         }
     }
 
-    var verb: String { self == .dismiss ? "dismiss the review" : rawValue }
+    var verb: String {
+        switch self {
+        case .dismiss: "dismiss the review"
+        case .pullRequest: "write the pull request"
+        default: rawValue
+        }
+    }
 }
 
 /// What came of an action, or why there was none.
@@ -199,13 +218,25 @@ public final class Reviews {
 
     func isBusy(_ agent: String) -> Bool { running[agent] != nil }
 
-    /// Does it, and says what happened.
-    func run(_ action: ReviewAction, on agent: String, branch: String, _ backend: any ReviewBackend) async
-        -> ReviewNotice
-    {
+    /// Nothing else is done with the agent's branch during `work`.
+    func occupy(_ agent: String, with action: ReviewAction, _ work: () async -> ReviewNotice) async -> ReviewNotice {
         guard running[agent] == nil else { return ReviewNotice(text: "Working…") }
         running[agent] = action
         defer { running[agent] = nil }
+        return await work()
+    }
+
+    /// Does it, and says what happened. A pull request is sent with
+    /// [`send`], which takes what was shown.
+    func run(_ action: ReviewAction, on agent: String, branch: String, _ backend: any ReviewBackend) async
+        -> ReviewNotice
+    {
+        await occupy(agent, with: action) { await perform(action, on: agent, branch: branch, backend) }
+    }
+
+    private func perform(_ action: ReviewAction, on agent: String, branch: String, _ backend: any ReviewBackend) async
+        -> ReviewNotice
+    {
         do {
             switch action {
             case .merge:
@@ -219,6 +250,8 @@ public final class Reviews {
                 return ReviewNotice(
                     text: done.upToDate == true
                         ? "\(branch) is on \(done.onto) already." : "Rebased \(branch) onto \(done.onto).")
+            case .pullRequest:
+                return ReviewNotice(text: "The pull request was not shown.", isError: true)
             case .dismiss:
                 try await backend.dismiss(reviewOf: agent)
                 return ReviewNotice(text: "Review closed. \(branch) and its worktree stay.")

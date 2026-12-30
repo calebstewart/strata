@@ -248,7 +248,7 @@ Terminal agents get read-only toasts.
 | `x` twice | **Discard** the worktree, branch and agent | `strata agent discard <id>` |
 | `j` `k`, `Space`, `Esc` | Next/previous file, scroll, back to the conversation | |
 
-Merge and rebase are refused while the agent's worktree is on another branch than its own, since the changes shown are then not the ones they would move. Discard is refused, with nothing removed, while the agent's branch is checked out somewhere else.
+Merge, rebase and a pull request are refused while the agent's worktree is on another branch than its own, since the changes shown are then not the ones they would move. Discard is refused, with nothing removed, while the agent's branch is checked out somewhere else.
 
 #### Notes on lines
 
@@ -289,10 +289,10 @@ The reason is shown in the window, in the inbox and in the CLI.
 `o` pushes the agent's branch to origin and opens a pull request from it on GitHub. It goes into the branch your checkout is on, the one merge would go into.
 
 - **When it shows.** Only for a project whose origin is on github.com, and while `gh` is signed in there (`gh auth login`). strata checks once every few minutes, so a new sign-in can take that long to show.
-- **The first `o` writes it.** A model writes the title and the body in a separate call, which leaves the agent's conversation alone. It works from the session's brief, its last reply, the commits and the files changed. A session started from an issue gets `Closes #N`, unless the text already closes it. A card above the buttons shows where the pull request goes, its title and the start of its body. If no text could be written (no agent host, or the call failed), the card uses the session's title and brief, and says so.
-- **The second `o` sends it.** strata pushes the branch (never forced) and opens exactly what the card showed. Esc or any other key closes the card, and nothing is sent. If anything the card showed changes before you press `o` a second time, nothing is sent and the pull request has to be written again: for example, the agent commits again, or your checkout moves to another branch. This applies to an update to an open pull request too, so only the commits you saw are pushed.
-- **Afterwards.** The pull request's URL shows, and opening one closes the review, as a merge does. strata remembers the pull request: Changes shows **PR #N** beside the branch with a button that opens it, the inbox shows its number, and so does `strata agent worktrees`. Later work on the same branch goes to the same pull request: `o` pushes the new commits, while the pull request stays open.
-- **Refused, with nothing changed,** while the agent works, with uncommitted work, when your checkout is not on a branch, when origin has no branch of that name (as your checkout last fetched it), or when there is nothing new to send.
+- **The first `o` writes it.** A model writes the title and the body in a separate call, which leaves the agent's conversation alone. It works from the session's brief, its last reply, the commits and the files changed. A session started from an issue gets `Closes #N`, unless the text already closes it. A card above the buttons shows where the pull request goes, how many commits it has, its title and the start of its body. If your checkout's branch has commits that origin does not, and the agent's branch has them too, they go with the pull request though Changes does not show them: the card then says how many, and names the newest five. If no text could be written (no agent host, or the call failed), the card uses the session's title and brief, and says so.
+- **The second `o` sends it.** strata pushes the branch (never forced) and opens exactly what the card showed. Esc or any other key closes the card, and nothing is sent. If anything the card showed changes before you press `o` a second time, nothing is sent and the pull request has to be written again: for example, the agent commits again, your checkout moves to another branch, or the text is written again from another window or a terminal. This applies to an update to an open pull request too, so only the commits you were told of are pushed. No tag, submodule or other branch goes along, whatever git's settings say.
+- **Afterwards.** The pull request's URL shows, and opening one closes the review, as a merge does. strata remembers the pull request: Changes shows **PR #N** beside the branch with a button that opens it, the inbox shows its number, and so does `strata agent worktrees`. Later work on the same branch goes to the same pull request: `o` pushes the new commits, while the pull request stays open, and opens a new one once it is merged or closed. If `gh` fails after the push, strata looks for the pull request on GitHub once. If it can't tell, it says that one may be open.
+- **Refused, with nothing changed,** while the agent works, while its worktree is on another branch than its own, with uncommitted work, when your checkout is not on a branch, when origin has no branch of that name (as your checkout last fetched it), when there is nothing new to send, or when origin has several push addresses, or one that is not the repository it is read from over https or ssh.
 
 `strata agent pr <id>` shows the same text on the terminal and asks before it sends; `--yes` skips the question (it is needed without a terminal).
 
@@ -472,7 +472,7 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - The model and permission mode open the Mac's own menus, and Bypass asks in a sheet. `Shift+Tab` changes the mode as on Linux, also for a new agent.
 - `Cmd+V` attaches an image, or files copied in the Finder. `Cmd+Shift+S` (or `Ctrl+Shift+S`) scales down the images that are too big.
 - `Cmd+Up` goes from the reply box to the queued prompts, since macOS often takes `Ctrl+Up` for Mission Control. `Option+Up` and `Option+Down` move one.
-- [Changes](#diff-review), the closed sessions under **+ new** and **Delete…** work as on Linux, but for notes and pull requests. See [Reviewing changes](#reviewing-changes-on-macos).
+- [Changes](#diff-review), the closed sessions under **+ new** and **Delete…** work as on Linux, but for notes. See [Reviewing changes](#reviewing-changes-on-macos).
 - Not there yet: suggested replies. A reference to a session is plain text in the conversation, and so is the line that says a proposal was started. Once your next message has taken a change's receipt, the line under that message has *open on GitHub ↗* (`Cmd`+click), but not **Start session**.
 - [Open issues](#project-intake) are listed on the project's tab as on Linux. A card you edited is kept when you open another issue's, or start a conversation: its row says **edited**, and a click on that brings it back. A line above the list has those whose issue is no longer listed. **Start** on a row does nothing for half a second after the rows move, and shows an edited card instead of starting it. The card *edit first…* opens on a receipt stays beside the conversation that filed the issue, and is kept in the same way once you edited it.
 - strata reads GitHub with `gh`'s token: `programs.gh.package`'s if home-manager has it, else the `gh` your login shell (`zsh -l`) finds. A `GH_TOKEN` or `GITHUB_TOKEN` counts only if that shell sets it, so not one from `~/.zshrc`.
@@ -480,7 +480,7 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - Characters that cannot be seen are taken out of a proposed change or message, and the card says how many. If you paste some into the card, the first press only takes them out, and nothing goes until you press again. A card that goes without your answer, for example when Strata's daemon restarts, says why. If you had edited it, it stays until you dismiss it, but can no longer be approved.
 - Ending an intake conversation (Park, Close, Start, or resuming an idea in the window) first puts the prompts that still wait in it back in the reply box.
 
-The inbox has Linux's keys, but for the pull request (`o`), which is not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits.
+The inbox has Linux's keys. A row shows the whole input of a request, and `y` and `a` work only when it fits.
 
 An agent that needs you or fails sends a macOS notification, unless you are looking at its session. Clicking it opens the session, and it goes once the agent no longer waits.
 
@@ -498,7 +498,7 @@ What else differs from Linux:
 
 ### Reviewing changes on macOS
 
-**Changes**, beside **Conversation**, has Linux's layout and keys: `j` `k` for the files, `Space` and `Shift+Space` to scroll, `m`, `r` and `z`, `x` twice, and `Esc` back to the conversation, which keeps what you typed. What it does differently:
+**Changes**, beside **Conversation**, has Linux's layout and keys: `j` `k` for the files, `Space` and `Shift+Space` to scroll, `m`, `r` and `z`, `o` and `x` twice, and `Esc` back to the conversation, which keeps what you typed. What it does differently:
 
 - Merge, rebase and dismiss act on what you have seen. If the agent changed something since, the new changes show first and strata asks for the key again. In the inbox that goes by the row's figures.
 - `x` first says what would be lost: uncommitted changes, new files and commits that are not merged, as they are at that moment. The second press has to be a press of its own on the same agent. Another key, another session, a row that moved, or new work starts over. Holding a key never counts, nor does a press in the half second after something new shows.
@@ -507,7 +507,14 @@ What else differs from Linux:
 - **Delete…**, in a session's menu, and **Discard…**, on a closed session, ask in a sheet that lists the same. `Enter` and `Esc` cancel it: only a click on **Delete** goes ahead. If the work changed meanwhile, the sheet shows it and asks again. Cancel works until the daemon is told to delete; the button then reads **Close**.
 - A refusal, such as a conflict or uncommitted changes in your checkout, shows in the window or the inbox with the daemon's reason. One that comes after you looked away shows when you are back.
 - A character that can't be seen, such as a zero-width space, shows as its code (`‹U+200B›`), in the diff, paths and messages. Control characters and those that turn the text around never get that far: strata takes them out of a diff, as on Linux.
-- There are no notes on lines and no pull requests yet.
+- There are no notes on lines yet.
+
+A [pull request](#pull-requests) takes two presses of `o`, in Changes and in the inbox:
+
+- The card has the whole text, in the inbox too, and says when there is more than it shows. `Space` turns the page, and from the end goes back to the start. `Esc` or any other key closes the card, and what is still being written is dropped. So does another session, another row, or the daemon going away.
+- The second `o` has to be a press of its own, at least half a second after the card came up. If the changes, the branch, where it goes or the text is not what you were shown, nothing is sent: the pull request is written again, and the card says so and asks again.
+- **PR #N** opens only a pull request's page on `https://github.com`.
+- strata runs `gh` and `git push` as your login shell (`zsh -l`) would, so `gh` can keep its sign-in in the keychain, and a push over SSH uses the keys in your `ssh-agent`.
 
 ### Designs on macOS
 

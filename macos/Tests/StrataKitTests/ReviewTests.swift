@@ -13,6 +13,7 @@ final class FakeReviews {
     /// Reading a diff fails.
     var unreadable: CallError?
     var transcriptOnly = false
+    let pulls = FakePulls()
     /// Holds a read back until it is over.
     var onRead: () async -> Void = {}
     var onAct: () async -> Void = {}

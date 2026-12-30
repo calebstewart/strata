@@ -30,6 +30,7 @@ extension AgentModel {
         if let agent, let id = agent.id, id == reviewing, agent.worktree != nil, reviewModels[id] == nil {
             let review = ReviewModel(agent, id: id, backend: backend, reviews: reviews, theme: theme)
             review.onLeave = { [weak self] in self?.showChanges(false) }
+            review.onBrowse = { [weak self] in self?.onBrowse($0) }
             review.onLateError = { [weak self] in self?.say($0, on: .agent(id)) }
             reviewModels[id] = review
         }

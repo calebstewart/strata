@@ -390,6 +390,8 @@ struct Inner {
     /// Pull requests written and shown for confirmation, by agent
     /// ([`pull_request`]): what `agent.pullRequest` sends. Not stored.
     pr_drafts: HashMap<String, pull_request::Written>,
+    /// The last number given to one.
+    last_pr_draft: i64,
 }
 
 pub struct AgentService {

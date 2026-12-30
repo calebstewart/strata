@@ -244,6 +244,27 @@ impl Repo {
         })?;
         Repo::from_remote(&url).map_err(|m| unavailable(Reason::NotGithub, m))
     }
+
+    /// The repository a push to `url` goes to. Stricter than
+    /// [`Repo::from_remote`]: git, or what it runs, must read the address
+    /// the same way.
+    pub fn of_push(url: &str) -> Result<Repo, String> {
+        let known = match url.split_once("://") {
+            Some((scheme, _)) => ["https", "ssh", "git+ssh", "ssh+git"].contains(&scheme),
+            // `git@github.com:owner/name`, but no `helper::address`.
+            None => !url.contains("::"),
+        };
+        let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '#' | '?' | '\\');
+        if !known || url.contains(odd) {
+            return Err("origin's push address is not one of github.com over https or ssh".into());
+        }
+        Repo::from_remote(url)
+    }
+
+    /// Whether both name one repository. GitHub ignores case in names.
+    pub fn is(&self, other: &Repo) -> bool {
+        self.owner.eq_ignore_ascii_case(&other.owner) && self.name.eq_ignore_ascii_case(&other.name)
+    }
 }
 
 // ---- The token ----
