@@ -53,7 +53,10 @@ pub(super) fn message_wait(inner: &Inner, id: &str) -> Option<(Activity, String)
 
 /// Intake agents stored as waiting on a message: cards are not stored, so
 /// after a restart they wait on nothing.
-pub(super) fn forget_waits(agents: &mut BTreeMap<String, Agent>, requests: &BTreeMap<i64, Request>) {
+pub(super) fn forget_waits(
+    agents: &mut BTreeMap<String, Agent>,
+    requests: &BTreeMap<i64, Request>,
+) {
     for agent in agents.values_mut() {
         if agent.intake.is_some()
             && agent.state == AgentState::WaitingInput

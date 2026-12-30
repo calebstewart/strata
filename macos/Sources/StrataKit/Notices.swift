@@ -48,6 +48,7 @@ public final class Notices {
     private let board: any NoticeBoard
     private var agents: [Agent] = []
     private var requests: [Item.Request] = []
+    private var waits = IntakeWaits()
     /// Requests answered here that the daemon still lists.
     private var answered: Set<Item.Number> = []
     /// Where each agent is, also a project's intake.
@@ -82,7 +83,8 @@ public final class Notices {
             requests = all
             answered.formIntersection(all.map(\.id))
         }
-        if parts.agents != nil || parts.agentRequests != nil { sync() }
+        let isWaitNew = waits.update(parts)
+        if parts.agents != nil || parts.agentRequests != nil || isWaitNew { sync() }
     }
 
     /// The user looks at another session, or away.
@@ -193,12 +195,23 @@ public final class Notices {
                 wanted[id] = notice("needs you", agent.detail ?? "", ["waits:\(agent.since ?? 0)"])
             }
         }
+        // A change on GitHub holds nothing up: the inbox lists it.
+        for wait in waits.all where wait.kind == .message { wanted[wait.agent] = Self.notice(for: wait) }
         // A plan's own notification stands for the design it shows.
         let asking = requests.filter { $0.kind != "design" && $0.agent != nil && !answered.contains($0.id) }
         for (agent, group) in Dictionary(grouping: asking, by: { $0.agent ?? "" }) {
             wanted[agent] = Self.notice(for: group, of: agent)
         }
         return wanted
+    }
+
+    /// Without a word of the message: its start would pass for all of it.
+    static func notice(for message: IntakeWait) -> Notice {
+        Notice(
+            agent: message.agent, project: message.project,
+            title: "\(message.name) wants to send a message",
+            body: cut(message.text) + ". Open it to read it, and to send or decline it.", offer: .open,
+            about: [message.id])
     }
 
     static func notice(for requests: [Item.Request], of agent: String) -> Notice {

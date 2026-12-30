@@ -11,7 +11,9 @@
 // nix/hm/inbox.nix).
 //
 // Groups, in order: needs you (each waiting permission request or question,
-// oldest first), running, done (awaiting review), failed, idle (with the
+// and each message a project's intake wants to send, oldest first), GitHub
+// changes intake proposes (they hold nothing up, so they are not counted as
+// needing you), running, done (awaiting review), failed, idle (with the
 // done agents whose review was closed). It lists the agents the agent window
 // has tabs for: hosted ones, and those handed off to a terminal (which
 // strata does not answer for).
@@ -47,6 +49,7 @@ import Quickshell.Wayland
 import QtQuick
 import ".."
 import "../agents"
+import "intake.js" as Intake
 
 PanelWindow {
     id: root
@@ -164,7 +167,8 @@ PanelWindow {
     // --- rows --------------------------------------------------------------
 
     // The agents the inbox lists: those the agent window has tabs for, but
-    // not projects' intake conversations (docs/agents.md, "Project intake").
+    // not projects' intake conversations (docs/agents.md, "Project intake"):
+    // of those, only what waits for you is listed.
     readonly property var agents: (StrataState.parts.agents ?? []).filter(a => (a.hosted || typeof a.handedOffAt === "number") && a.intake !== true)
     readonly property var requests: StrataState.parts.agentRequests ?? []
 
@@ -194,7 +198,8 @@ PanelWindow {
     }
 
     // Headers and entries, in display order. Each has a `key` that stays
-    // the same across updates: "r:<request id>", "a:<agent id>", "h:<group>".
+    // the same across updates: "r:<request id>", "a:<agent id>",
+    // "i:<intake's card>", "h:<group>".
     readonly property var rows: {
         const byId = {};
         for (const a of agents)
@@ -220,17 +225,19 @@ PanelWindow {
             for (const item of items)
                 out.push(item);
         };
-        const need = requests.slice().sort((x, y) => (x.askedAt ?? 0) - (y.askedAt ?? 0)).map(r => ({
+        const intake = Intake.rows(StrataState.parts.intake, StrataState.parts.agents);
+        const need = Intake.queue(requests.map(r => ({
                     kind: "request",
                     key: "r:" + r.id,
                     group: "need",
                     request: r,
                     agent: byId[r.agent] ?? null
-                }));
+                })), intake.messages);
         // Waiting with nothing strata can answer: a handed-off agent asks in
         // its terminal.
         const rest = agents.filter(a => !asking.has(a.id));
         add("need", "Needs you", need.concat(rest.filter(a => waiting(a)).sort(newest).map(a => entry("need", a))));
+        add("github", "GitHub · approve", intake.writes);
         add("running", "Running", rest.filter(a => a.state === "running").sort(newest).map(a => entry("running", a)));
         // Done and reviewed (merged or dismissed): nothing more to do.
         const reviewed = a => a.state === "done" && a.awaitingReview !== true;
@@ -379,11 +386,11 @@ PanelWindow {
     // --- actions -----------------------------------------------------------
 
     function agentId(row) {
-        return row.kind === "request" ? row.request.agent : row.agent.id;
+        return row.intake ? row.intake.agent : row.kind === "request" ? row.request.agent : row.agent.id;
     }
 
     function projectId(row) {
-        return row.kind === "request" ? row.request.projectId : row.agent.projectId;
+        return row.intake ? row.intake.project : row.kind === "request" ? row.request.projectId : row.agent.projectId;
     }
 
     // `y` and `a` act only on what is on screen in full: not on input cut

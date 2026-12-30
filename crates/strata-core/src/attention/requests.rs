@@ -212,7 +212,7 @@ fn message_incoming(m: &WaitingMessage, replaces: Option<u32>) -> Incoming {
         m.project_name.as_deref(),
         format!("{} wants to send a message", m.agent_name),
         format!(
-            "To {}. Open it to read it, and to send or decline it.",
+            "Message to {}. Open it to read it, and to send or decline it.",
             cut(&clean_input(&m.to), FIT_CHARS)
         ),
     );
@@ -781,7 +781,8 @@ mod tests {
     #[tokio::test]
     async fn only_the_shown_request_can_be_answered() {
         let mut f = Fixture::new();
-        f.bridge.sync(&[bash(1, "ls"), bash(2, "rm -rf target")], &[]);
+        f.bridge
+            .sync(&[bash(1, "ls"), bash(2, "rm -rf target")], &[]);
         let id = f.toasts()[0]["id"].as_u64().unwrap() as u32;
         let outcome = |key: &str| Outcome::Action(key.into());
         assert!(f.bridge.on_outcome(id, &outcome("allow:2")).is_none());
@@ -845,14 +846,20 @@ mod tests {
         assert_eq!(t["summary"], "strata intake wants to send a message");
         assert_eq!(
             t["body"],
-            "To Drawer rows. Open it to read it, and to send or decline it."
+            "Message to Drawer rows. Open it to read it, and to send or decline it."
         );
         assert_eq!(keys(&t), ["default"]);
         assert_eq!(t["timeoutMs"], Value::Null);
         let id = t["id"].as_u64().unwrap() as u32;
         // Neither a button it never had.
-        assert!(f.bridge.on_outcome(id, &Outcome::Action("deny:3".into())).is_none());
-        assert_eq!(f.click(id, "default"), [Effect::Open { agent: "in".into() }]);
+        assert!(f
+            .bridge
+            .on_outcome(id, &Outcome::Action("deny:3".into()))
+            .is_none());
+        assert_eq!(
+            f.click(id, "default"),
+            [Effect::Open { agent: "in".into() }]
+        );
         f.bridge.sync(&[], &[message(3)]);
         assert!(f.toasts().is_empty());
         // Another card is told of; one answered anywhere takes it back.
@@ -881,6 +888,9 @@ mod tests {
         f.bridge.sync(&[], &[message(3)]);
         let toasts = f.toasts();
         assert_eq!(toasts.len(), 1);
-        assert_eq!(toasts[0]["summary"], "strata intake wants to send a message");
+        assert_eq!(
+            toasts[0]["summary"],
+            "strata intake wants to send a message"
+        );
     }
 }

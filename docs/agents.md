@@ -12,7 +12,7 @@ Both kinds show in the status line (a mauve pulse while one needs you), in the o
 | `idle` | Open, nothing asked of it yet, or the last turn was interrupted | no |
 | `running` | Working on a turn | no |
 | `needs_permission` | A permission request is waiting | **yes** |
-| `waiting_input` | A question is waiting | **yes** |
+| `waiting_input` | A question is waiting, or a [message](#project-intake) project intake wants to send | **yes** |
 | `done` | Finished its turn | no |
 | `failed` | The turn ended in an error, or the process died | no |
 
@@ -216,6 +216,8 @@ Interrupting a turn denies whatever it waits on. Requests survive a restart of s
 
 `Mod+A` opens one panel listing every project's hosted agents, grouped as **needs you**, **running**, **done** (awaiting review), **failed** and **idle**.
 
+[Project intake](#project-intake) is listed only while something of its waits for you. A message it wants to send is under **needs you**, since its turn waits too. A GitHub change it proposes has a group of its own, **GitHub · approve**: nothing waits for it, so it isn't counted as needing you. Neither row shows the text or acts on it; `Enter` opens the project's tab, where the card is.
+
 | Key | Does |
 |---|---|
 | `↑` `↓` or `j` `k` | Move |
@@ -232,6 +234,8 @@ A request whose input can't be shown whole offers no `y` or `a`. Press `Enter` t
 ### Toasts
 
 A hosted agent's permission request raises a toast with **Allow** and **Deny**. The toast has no timeout and goes away once the request is answered anywhere. Allow is offered only when the toast shows the whole input: a short `Bash`, `Read`, `WebFetch` or `WebSearch` call. Anything else gets **Deny** and **Open**. "Always allow" is never on a toast. Several requests from one agent fold into one toast. A question has no buttons; click it to answer in the window. A plan gets **Keep planning** and **Open**; approve it in the window. A request to show a design raises no toast of its own: the plan's toast covers it. Clicking a toast's body opens the agent's session.
+
+A message that [project intake](#project-intake) wants to send raises a toast too. It says which project's intake and which session, not the text, and has no buttons: click it to read the message in the project's tab and send or decline it there. It goes once the message is sent, declined or dropped. A GitHub change raises none.
 
 Terminal agents get read-only toasts.
 
@@ -476,7 +480,7 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - Not there yet: suggested replies. A reference to a session is plain text in the conversation, and so is the line that says a proposal was started. Once your next message has taken a change's receipt, the line under that message has *open on GitHub ↗* (`Cmd`+click), but not **Start session**.
 - [Open issues](#project-intake) are listed on the project's tab as on Linux. A card you edited is kept when you open another issue's, or start a conversation: its row says **edited**, and a click on that brings it back. A line above the list has those whose issue is no longer listed. **Start** on a row does nothing for half a second after the rows move, and shows an edited card instead of starting it. The card *edit first…* opens on a receipt stays beside the conversation that filed the issue, and is kept in the same way once you edited it.
 - strata reads GitHub with `gh`'s token: `programs.gh.package`'s if home-manager has it, else the `gh` your login shell (`zsh -l`) finds. A `GH_TOKEN` or `GITHUB_TOKEN` counts only if that shell sets it, so not one from `~/.zshrc`.
-- A GitHub change or a message that project intake proposes is a card above the reply box, as on Linux. Its button approves it, or `Cmd+Enter` (or `Ctrl+Enter`) in one of the card's own fields; in the reply box those keys send what you typed. Nothing is approved in the half second after a card appears or changes. `Esc` in a field goes back to the reply box and declines nothing. While a message waits, its turn does too: `Esc` in the reply box, or **Stop turn**, ends the turn, and nothing is sent.
+- A GitHub change or a message that project intake proposes is a card above the reply box, as on Linux. Its button approves it, or `Cmd+Enter` (or `Ctrl+Enter`) in one of the card's own fields; in the reply box those keys send what you typed. Nothing is approved in the half second after a card appears or changes. `Esc` in a field goes back to the reply box and declines nothing. A message that waits sends a notification, unless you are looking at that tab, and is in the [inbox](#inbox); a GitHub change is only in the inbox. While a message waits, its turn does too: `Esc` in the reply box, or **Stop turn**, ends the turn, and nothing is sent.
 - Characters that cannot be seen are taken out of a proposed change or message, and the card says how many. If you paste some into the card, the first press only takes them out, and nothing goes until you press again. A card that goes without your answer, for example when Strata's daemon restarts, says why. If you had edited it, it stays until you dismiss it, but can no longer be approved.
 
 The inbox has Linux's keys. A row shows the whole input of a request, and `y` and `a` work only when it fits.

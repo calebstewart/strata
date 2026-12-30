@@ -1,4 +1,5 @@
-// One row of the inbox: a group's header, a waiting request, or an agent.
+// One row of the inbox: a group's header, a waiting request, what a
+// project's intake waits for (intake.js), or an agent.
 //
 // An entry is the project's colour dot, the agent's name and project, and
 // on the right how long it has been in its state; under them one line of
@@ -21,14 +22,15 @@ Item {
     readonly property bool selected: index === inbox.current
     readonly property var request: modelData.kind === "request" ? modelData.request : null
     readonly property var agent: modelData.agent ?? null
+    readonly property var intake: modelData.intake ?? null
     readonly property string group: modelData.group
     // What a permission request would allow is on screen whole: the
     // selected row shows it at full length, unless it is too long to.
     readonly property bool shownWhole: !!request && selected && !detail.truncated
 
-    readonly property string agentName: agent ? (agent.title || agent.name) : request ? request.agentName ?? "" : ""
-    readonly property string projectName: (agent ? agent.projectName : request ? request.projectName : null) ?? "no project"
-    readonly property var projectId: agent ? agent.projectId : request ? request.projectId : null
+    readonly property string agentName: intake ? intake.name : agent ? (agent.title || agent.name) : request ? request.agentName ?? "" : ""
+    readonly property string projectName: (intake ? intake.projectName : agent ? agent.projectName : request ? request.projectName : null) ?? "no project"
+    readonly property var projectId: intake ? intake.project : agent ? agent.projectId : request ? request.projectId : null
     readonly property var stat: agent && group === "done" ? inbox.stats[agent.id]?.stat ?? null : null
     readonly property bool expanded: !!agent && group === "failed" && inbox.expanded === agent.id
     readonly property var tail: expanded ? inbox.tails[agent.id] ?? null : null
@@ -143,7 +145,7 @@ Item {
 
                 Text {
                     textFormat: Text.PlainText
-                    text: row.inbox.age(row.request ? row.request.askedAt : row.agent ? row.agent.since : null)
+                    text: row.inbox.age(row.intake ? row.intake.since : row.request ? row.request.askedAt : row.agent ? row.agent.since : null)
                     color: Theme.text3
                     font: Theme.hint
                 }
@@ -168,12 +170,14 @@ Item {
                 y: parent.boxed ? Theme.spaceS : 0
                 width: parent.width - 2 * x
                 textFormat: Text.PlainText
-                wrapMode: !row.selected || !row.request ? Text.NoWrap : parent.boxed ? Text.WrapAnywhere : Text.Wrap
-                maximumLineCount: row.selected && row.request ? 12 : 1
+                wrapMode: !row.selected || !row.request && !row.intake ? Text.NoWrap : parent.boxed ? Text.WrapAnywhere : Text.Wrap
+                maximumLineCount: row.selected && (row.request || row.intake) ? 12 : 1
                 elide: Text.ElideRight
                 color: row.group === "failed" ? (row.agent && row.agent.limit && typeof row.agent.resumeAt === "number" ? Theme.warn : Theme.error) : parent.boxed ? Theme.foreground : Theme.text2
                 font: Theme.hint
                 text: {
+                    if (row.intake)
+                        return row.intake.text;
                     if (row.request)
                         return parent.boxed ? row.inbox.requestText(row.request) : (row.request.kind === "question" ? "Question: " : "") + (row.request.summary ?? row.request.tool ?? "");
                     const a = row.agent;
@@ -194,13 +198,15 @@ Item {
 
         // Where the request needs more than the inbox shows.
         Text {
-            visible: row.selected && !!row.request && text !== ""
+            visible: row.selected && text !== ""
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            color: Theme.warn
+            color: row.intake ? Theme.text3 : Theme.warn
             font: Theme.label
             text: {
+                if (row.intake)
+                    return row.intake.note;
                 const r = row.request;
                 if (!r)
                     return "";

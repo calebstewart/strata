@@ -1248,7 +1248,7 @@ The outputs come from the same `pw-dump --monitor` as the `capture` part. An unp
 | `id` | `<adapter>:<session id>`. |
 | `project` | The project's id as a string (the shared schema's type), or `null` outside every project. `projectId` is the same as a number, matching `projects[].id`. Linked by working directory or git worktree. |
 | `name` | The repository or worktree directory the agent works in. |
-| `state` | `idle`, `running`, `needs_permission`, `waiting_input`, `done` or `failed`. The status line pulses while any agent is `needs_permission` or `waiting_input`. |
+| `state` | `idle`, `running`, `needs_permission`, `waiting_input`, `done` or `failed`. The status line pulses while any agent is `needs_permission` or `waiting_input`. An intake conversation is `waiting_input` while its `message` ([`intake`](#project-intake)) waits for the user, with `detail` naming the session it is for. |
 | `detail` | One line: the tool call, the question, the last reply's first line, the error. May be `null`. |
 | `updatedAt` | When `state` or `detail` last changed, unix milliseconds. |
 | `since` | When the current `state` began, unix milliseconds. |

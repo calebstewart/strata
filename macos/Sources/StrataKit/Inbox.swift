@@ -6,11 +6,12 @@ import Observation
 @Observable
 public final class InboxModel {
     enum Group: String {
-        case need, running, done, failed, idle
+        case need, github, running, done, failed, idle
 
         var label: String {
             switch self {
             case .need: "Needs you"
+            case .github: "GitHub · approve"
             case .running: "Running"
             case .done: "Done · review"
             case .failed: "Failed"
@@ -24,6 +25,7 @@ public final class InboxModel {
             case header
             case request(RequestModel)
             case agent(Agent)
+            case intake(IntakeWait)
         }
 
         /// The same across updates.
@@ -34,10 +36,11 @@ public final class InboxModel {
         var isHeader: Bool { if case .header = what { true } else { false } }
         var request: RequestModel? { if case .request(let request) = what { request } else { nil } }
         var agent: Agent? { if case .agent(let agent) = what { agent } else { nil } }
-        var agentID: String? { request?.agent ?? agent?.id }
-        var project: Int? { request?.request.projectId ?? agent?.projectId }
+        var intake: IntakeWait? { if case .intake(let wait) = what { wait } else { nil } }
+        var agentID: String? { request?.agent ?? agent?.id ?? intake?.agent }
+        var project: Int? { request?.request.projectId ?? agent?.projectId ?? intake?.project }
         /// When it came to wait, or into its state.
-        var since: Double? { request?.request.askedAt ?? agent?.since }
+        var since: Double? { request?.request.askedAt ?? agent?.since ?? intake?.since }
 
         /// A message the agent holds that can be delivered.
         var held: Agent.Live.Held? {
@@ -94,6 +97,7 @@ public final class InboxModel {
     let review: InboxReview
     @ObservationIgnored public var onOpenProject: (Int) async throws -> Void = { _ in }
     @ObservationIgnored private var requests: [RequestModel] = []
+    @ObservationIgnored private var waits = IntakeWaits()
     @ObservationIgnored private let backend: any AgentBackend
     @ObservationIgnored let style: RowStyle
 
@@ -117,6 +121,7 @@ public final class InboxModel {
         if !connected {
             agents = []
             requests = []
+            waits = IntakeWaits()
             arrange()
         }
     }
@@ -134,7 +139,8 @@ public final class InboxModel {
                 return RequestModel(request, of: agent, backend: backend)
             }
         }
-        if parts.agents != nil || parts.agentRequests != nil { arrange() }
+        let isWaitNew = waits.update(parts)
+        if parts.agents != nil || parts.agentRequests != nil || isWaitNew { arrange() }
     }
 
     private func arrange() {
@@ -146,11 +152,12 @@ public final class InboxModel {
                 agent.id.map { Row(id: "a:" + $0, group: group, what: .agent(agent)) }
             }
         }
-        let waiting = requests.sorted { ($0.request.askedAt ?? 0) < ($1.request.askedAt ?? 0) }
-            .map { Row(id: "r:" + $0.request.id.text, group: .need, what: .request($0)) }
+        let asked = requests.map { Row(id: "r:" + $0.request.id.text, group: .need, what: .request($0)) }
+        let waiting = (asked + waits.rows(.need)).sorted { ($0.since ?? 0) < ($1.since ?? 0) }
         var all: [Row] = []
         for (group, rows) in [
             (Group.need, waiting + entries(.need, \.needsYou)),
+            (.github, waits.rows(.github)),
             (.running, entries(.running) { !$0.needsYou && $0.state == "running" }),
             (.done, entries(.done) { !$0.needsYou && $0.state == "done" && $0.isFinished }),
             (.failed, entries(.failed) { !$0.needsYou && $0.hasFailed }),

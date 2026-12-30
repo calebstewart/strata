@@ -125,6 +125,7 @@ private struct InboxRow: View {
                 title
                 detail
                 if isSelected {
+                    if let wait = row.intake { line(wait.note, theme.text3) }
                     if let note { Text(verbatim: note).font(label).foregroundStyle(Color(hex: theme.warn)) }
                     if row.isPickable { options }
                 }
@@ -145,7 +146,7 @@ private struct InboxRow: View {
 
     private var title: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(verbatim: row.request?.request.agentName ?? row.agent?.title ?? "")
+            Text(verbatim: row.request?.request.agentName ?? row.agent?.title ?? row.intake?.name ?? "")
                 .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(hex: theme.foreground))
                 .layoutPriority(1)
             Text(verbatim: place).font(hint).foregroundStyle(Color(hex: theme.text3))
@@ -174,7 +175,7 @@ private struct InboxRow: View {
         case .running: ("●", theme.accent)
         case .done: ("✓", theme.ok)
         case .failed: ("✕", theme.error)
-        case .need, .idle: nil
+        case .need, .github, .idle: nil
         }
     }
 
@@ -205,6 +206,8 @@ private struct InboxRow: View {
                 line(what + (request.request.summary ?? request.request.tool ?? ""), theme.text2)
                     .lineLimit(isSelected ? 12 : 1)
             }
+        } else if let wait = row.intake {
+            line(wait.text, theme.text2).lineLimit(isSelected ? 12 : 1)
         } else if let agent = row.agent {
             let status = AgentStatus(agent: agent, now: .now)
             let isFailed = row.group == .failed
