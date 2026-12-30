@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::space::Toggled;
 use super::*;
 use crate::wm::{Monitor, Window, Workspace};
 
@@ -8,6 +9,9 @@ use crate::wm::{Monitor, Window, Workspace};
 /// `workspace-to-monitor-force-assignment`.
 #[derive(Clone)]
 struct Fake(Arc<Mutex<Snapshot>>, Arc<AtomicBool>);
+
+/// A window that cannot be moved, as one that just closed.
+const STUCK: u32 = 99;
 
 impl WindowManager for Fake {
     fn settling(&self) -> bool {
@@ -58,6 +62,9 @@ impl WindowManager for Fake {
     fn send_window(&self, id: u32, workspace: &str) -> Result<(), RpcError> {
         let mut s = self.0.lock().unwrap();
         s.focused_window = None;
+        if id == STUCK {
+            return Err(RpcError::internal("stuck"));
+        }
         let window = s.windows.iter_mut().find(|w| w.id == id).unwrap();
         window.workspace = workspace.into();
         Ok(())
@@ -490,11 +497,11 @@ fn a_space_takes_a_projects_place_and_gives_it_back() {
     t.app_window(7, "slack", "special:comms");
     t.app_window(8, "signal", "special:comms");
     t.app_window(9, "chrome", "special:web");
-    assert!(t.s.toggle_space("comms").unwrap());
+    assert_eq!(t.s.toggle_space("comms").unwrap(), Toggled::Shown);
     assert_eq!(t.shown(), ["*special:comms", "6"]);
     // From one to the other, and back to the project, not to the first.
-    assert!(t.s.toggle_space("web").unwrap());
-    assert!(!t.s.toggle_space("web").unwrap());
+    assert_eq!(t.s.toggle_space("web").unwrap(), Toggled::Shown);
+    assert_eq!(t.s.toggle_space("web").unwrap(), Toggled::Left);
     assert_eq!(t.shown(), ["*a", "6"]);
     // Going back only leaves a space, and never opens one.
     t.s.toggle_space("comms").unwrap();
@@ -505,7 +512,7 @@ fn a_space_takes_a_projects_place_and_gives_it_back() {
     // On show on the other monitor: focused there.
     t.s.toggle_space("comms").unwrap();
     t.focus_monitor(2);
-    assert!(t.s.toggle_space("comms").unwrap());
+    assert_eq!(t.s.toggle_space("comms").unwrap(), Toggled::Shown);
     assert_eq!(t.shown(), ["*special:comms", "6"]);
     // The project under it was closed.
     t.s.open_key("a", false).unwrap();
@@ -522,7 +529,7 @@ fn a_space_nothing_is_known_under_gives_way_to_home() {
     // As after a restart of the daemon.
     t.s.lock().history.clear();
     t.wm.summon("special:comms").unwrap();
-    assert!(!t.s.toggle_space("comms").unwrap());
+    assert_eq!(t.s.toggle_space("comms").unwrap(), Toggled::Left);
     assert_eq!(t.shown(), ["*2", "6"]);
 }
 
@@ -537,7 +544,7 @@ fn a_space_opens_or_fetches_the_apps_it_lacks() {
             .collect()
     };
     t.s.toggle_space("comms").unwrap();
-    assert_eq!(opened(), ["-b slack", "-g -b signal"]);
+    assert_eq!(opened(), ["-g -b slack", "-g -b signal"]);
     t.s.toggle_space("comms").unwrap();
 
     t.app_window(7, "slack", "2");
@@ -555,4 +562,30 @@ fn a_space_opens_or_fetches_the_apps_it_lacks() {
             .map(|w| w.workspace)
             .collect();
     assert_eq!(on, ["special:comms", "special:web", "2"]);
+}
+
+#[test]
+fn a_window_that_cannot_be_moved_does_not_stop_a_space() {
+    let t = setup();
+    t.app_window(STUCK, "slack", "2");
+    t.app_window(7, "signal", "2");
+    assert_eq!(t.s.toggle_space("comms").unwrap(), Toggled::Shown);
+    assert_eq!(t.shown(), ["*special:comms", "6"]);
+    assert_eq!(t.s.windows().unwrap()[1].workspace, "special:comms");
+}
+
+#[test]
+fn an_opened_app_gets_the_focus_only_while_its_space_has_it() {
+    let t = setup();
+    let focus = || t.wm.0.lock().unwrap().focused_window;
+    assert_eq!(t.s.toggle_space("web").unwrap(), Toggled::Opening);
+    assert!(!t.s.focus_opened("web").unwrap());
+    // Back to the project before it is there.
+    t.s.toggle_space("web").unwrap();
+    t.app_window(7, "chrome", "special:web");
+    assert!(t.s.focus_opened("web").unwrap());
+    assert_eq!((focus(), t.shown()), (None, vec!["*2".into(), "6".into()]));
+    t.s.toggle_space("web").unwrap();
+    assert!(t.s.focus_opened("web").unwrap());
+    assert_eq!(focus(), Some(7));
 }

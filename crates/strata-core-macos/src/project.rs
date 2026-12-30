@@ -799,7 +799,7 @@ fn method<P, R>(
     registry: &mut Registry,
     service: &Arc<ProjectService>,
     name: &str,
-    run: fn(&ProjectService, P) -> Result<R, RpcError>,
+    run: fn(&Arc<ProjectService>, P) -> Result<R, RpcError>,
 ) where
     P: serde::de::DeserializeOwned + Send + 'static,
     R: Serialize + Send + 'static,
@@ -862,7 +862,7 @@ pub fn register(registry: &mut Registry, s: &Arc<ProjectService>) {
             .map(|moved| json!({ "moved": moved }))
     });
     method(registry, s, "space.toggle", |s, p: SpaceParams| {
-        s.toggle_space(&p.name)
+        s.press_space(&p.name)
             .map(|shown| json!({ "shown": shown }))
     });
     method(registry, s, "terminal.open", |s, _: NoParams| {

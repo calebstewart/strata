@@ -1728,7 +1728,7 @@ What differs:
 
 ### `space.toggle`
 
-Params: `{"name": "comms"}`. Shows the workspace `special:<name>` on the focused monitor, or focuses it where another monitor shows it, and opens those of its apps that have no window (the daemon config's `spaces`). An app with windows only on other workspaces gets them moved here. When the space has the focus already, goes back to the project shown before it, else to Home. Returns `{"shown": bool}`, whether the space shows now; `-32001` for a space not configured. The spaces' keys run it.
+Params: `{"name": "comms"}`. Shows the workspace `special:<name>` on the focused monitor, or focuses it where another monitor shows it, and opens those of its apps that have no window (the daemon config's `spaces`). An app with windows only on other workspaces gets them moved here. Apps open in the background; the first window in an empty space gets the focus, if the space still has it by then (within 20 s). When the space has the focus already, goes back to the project shown before it, else to Home. Returns `{"shown": bool}`, whether the space shows now; `-32001` for a space not configured. The spaces' keys run it.
 
 `project.previous` from a space goes back the same way.
 
