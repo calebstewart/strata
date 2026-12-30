@@ -455,9 +455,19 @@ When something an agent runs uses too much memory, the kernel kills the largest 
 
 ## On macOS
 
-[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting and prompting one, answering its requests, merging, a pull request, a hand-off. There is no agent window yet. Turn them on with `programs.strata.agents.host.enable`.
+[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting and prompting one, answering its requests, merging, a pull request, a hand-off. Strata.app has the [agent window](#agent-window) to start, follow and prompt them in. Turn them on with `programs.strata.agents.host.enable`.
 
-What differs from Linux:
+The agent window has Linux's layout, status strip and conversation, and is an ordinary window that AeroSpace tiles. Strata has a Dock icon while one is open. What it does differently:
+
+- `Mod+Shift+A` does nothing in Home or on a workspace of no project: there is no inbox yet. `strata agent show <id>` opens a session in its window.
+- The keys are the Mac's: `Cmd+N` starts an agent, `Cmd+.` stops one, `Cmd+W` closes its tab (stopping it; its worktree stays), `Cmd+1`…`9` and `Ctrl+Tab` switch tabs, and `Cmd`+click opens a web address. `Esc`, `F2` and `Ctrl+U` are as on Linux. The red button, or the key again, closes the window, which keeps what you typed until Strata restarts.
+- `Cmd+1` is the first session. The project's own tab, with its intake conversation, is not there.
+- It opens on a session that needs you, else on the one last active.
+- Scrolling up to the oldest message loads earlier ones, up to 2,000.
+- A request shows where the agent asked it, but is answered with `strata agent answer` for now. A held message shows too, and cannot be delivered from the window yet.
+- Not there yet: Changes, Delete…, the list of closed sessions, changing the model or mode, suggested replies, and in the reply box `/`, `@` and attachments. A prompt sent mid-turn is counted under the box, not listed.
+
+What else differs from Linux:
 
 - launchd runs the agent host, as `strata-sidecar`. A switch leaves it alone, as on Linux, and the daemon restarts it once no agent is busy. To restart it yourself, which stops running turns: `launchctl kickstart -k gui/$UID/strata-sidecar`.
 - There are no [memory limits](#memory-limits): macOS has nothing like a cgroup to put an agent's processes in.

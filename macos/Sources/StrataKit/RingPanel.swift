@@ -31,6 +31,8 @@ public final class RingPanel: NSPanel {
         hasShadow = false
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
+        // Hiding Strata puts its agent windows away, not this.
+        canHide = false
         appearance = NSAppearance(named: theme.dark ? .darkAqua : .aqua)
     }
 

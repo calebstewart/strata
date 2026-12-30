@@ -75,6 +75,7 @@ in
           programs.strata.binds = {
             palette.enable = false;
             clipboard.enable = false;
+            agent-window.enable = false;
             mine = {
               key = "d";
               app = "palette";
@@ -139,6 +140,7 @@ in
       };
       pkgs.runCommand "hm-darwin-app" { nativeBuildInputs = [ pkgs.jq ]; } ''
         jq -e '.binds == [
+          {"app": "agents", "key": "a", "mods": ["ALT", "SHIFT"]},
           {"app": "clipboard", "key": "v", "mods": ["ALT"]},
           {"app": "palette", "key": "space", "mods": ["ALT"]}
         ]' ${config { }}
@@ -146,7 +148,7 @@ in
         jq -e '.statusLine and .hideMenuBar and (.theme.attention | length == 6)' ${config { }}
         jq -e '(.statusLine or .hideMenuBar) | not' ${plain}
         jq -e '.binds == [{"app": "palette", "key": "d", "mods": ["ALT"]}]' ${rebound}
-        jq -e '.theme | .dark and (.surface | test("^[0-9a-f]{6}$")) and (.projects | length > 0)' ${config { }}
+        jq -e '.theme | .dark and ([.surface, .muted, .ok, .warn, .syntaxKeyword] | all(test("^[0-9a-f]{6}$"))) and (.projects | length > 0)' ${config { }}
         touch $out
       '';
 

@@ -2,11 +2,13 @@ import AppKit
 import StrataKit
 
 // Strata.app: strata's surfaces on macOS. It draws the daemon's state and
-// keeps none but the clipboard's history, so it can restart at any time. So
-// far, the palette, the timers' cards and the status line (#601).
+// keeps none but the clipboard's history and unsent replies, so it can restart
+// at any time. So far, the palette, the timers' cards, the status line and
+// the agent windows (#601).
 
 var config = Config()
 var showPalette = false
+var showAgents: Int?
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
     switch argument {
@@ -20,8 +22,13 @@ while let argument = arguments.popFirst() {
     // For trying a build without its key.
     case "--palette":
         showPalette = true
+    case "--agents":
+        guard let id = arguments.popFirst().flatMap({ Int($0) }) else {
+            fail("--agents needs a project's id")
+        }
+        showAgents = id
     default:
-        fail("usage: Strata [--config FILE] [--palette]")
+        fail("usage: Strata [--config FILE] [--palette] [--agents PROJECT]")
     }
 }
 
@@ -41,7 +48,11 @@ func focusedScreen(_ aerospace: AeroSpace?) -> NSScreen? {
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Never seen, but copy, paste and undo in a text field are its items' keys.
-app.mainMenu = editMenu()
+app.mainMenu = mainMenu()
+
+if let icon = Bundle.main.url(forResource: "strata", withExtension: "svg") {
+    app.applicationIconImage = NSImage(contentsOf: icon)
+}
 
 let daemon = Daemon(socket: Daemon.defaultSocket())
 let clipboard = Clipboard(board: SystemBoard(), rules: config.clipboard) {
@@ -74,6 +85,14 @@ let statusLine =
         }
     } : nil
 
+let agentWindows = AgentWindows(backend: daemon, theme: config.theme) { project in
+    do {
+        try await daemon.show(project: project)
+    } catch {
+        log("cannot open a project: \(error)")
+    }
+}
+
 palette.onOpenChange = { open in
     if open, let screen = focusedScreen(aerospace) {
         panel.show(on: screen)
@@ -85,6 +104,7 @@ palette.frontWindow = frontWindow
 daemon.onConnected = { connected in
     palette.update(connected: connected)
     statusLine?.update(connected: connected)
+    agentWindows.update(connected: connected)
     // A daemon that restarts forgets them, and could not be told an answer.
     if !connected { ringing.update([]) }
 }
@@ -95,6 +115,15 @@ daemon.onParts = { parts in
     if let awake = parts.awake { palette.update(awake: awake) }
     if let rung = parts.ringing { ringing.update(rung) }
     statusLine?.update(parts)
+    agentWindows.update(parts)
+    if let project = showAgents {
+        showAgents = nil
+        agentWindows.toggle(project: project)
+    }
+}
+daemon.onMessages = { agentWindows.receive($0) }
+daemon.onAgentWindow = { project, agent in
+    Task { await agentWindows.open(project: project, agent: agent) }
 }
 daemon.connect()
 clipboard.start()
@@ -104,6 +133,8 @@ for bind in config.binds {
         switch bind.app {
         case .palette: { palette.toggle() }
         case .clipboard: { palette.toggle(.clipboard) }
+        case .agents:
+            { agentWindows.toggle(project: aerospace?.monitors.first(where: \.focused)?.project) }
         }
     if Hotkey(bind, action: toggle) == nil {
         let keys = (bind.mods + [bind.key]).joined(separator: "+")
@@ -128,7 +159,12 @@ if showPalette {
 }
 app.run()
 
-func editMenu() -> NSMenu {
+func mainMenu() -> NSMenu {
+    // The first one is the app's, under its name.
+    let strata = NSMenu(title: "Strata")
+    strata.addItem(
+        withTitle: "Hide Strata", action: #selector(NSApplication.hide), keyEquivalent: "h")
+
     let edit = NSMenu(title: "Edit")
     edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
     edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
@@ -136,9 +172,12 @@ func editMenu() -> NSMenu {
     edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
     edit.addItem(withTitle: "Paste", action: #selector(NSText.paste), keyEquivalent: "v")
     edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")
-    let item = NSMenuItem()
-    item.submenu = edit
+
     let menu = NSMenu()
-    menu.addItem(item)
+    for submenu in [strata, edit, AgentWindows.menu()] {
+        let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        menu.addItem(item)
+    }
     return menu
 }

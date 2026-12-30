@@ -99,7 +99,8 @@ in
       Run Strata.app, which draws strata's surfaces on macOS: so far the
       palette of projects, windows, apps, power actions and keep awake, on
       {option}`binds.palette`, the clipboard's history, on
-      {option}`binds.clipboard`, the cards of timers that rang, and the
+      {option}`binds.clipboard`, a project's agent window, on
+      {option}`binds.agent-window`, the cards of timers that rang, and the
       status line.
     '';
   };
@@ -190,6 +191,15 @@ in
           key = "v";
           app = if app.enable && cfg.clipboard.history then "clipboard" else null;
         };
+        programs.strata.binds.agent-window = lib.mapAttrs (_: lib.mkDefault) {
+          enable = app.enable || cfg.binds.agent-window.aerospace != null;
+          key = "a";
+          mods = [
+            cfg.modifier
+            "SHIFT"
+          ];
+          app = if app.enable then "agents" else null;
+        };
       })
 
       (lib.mkIf (cfg.enable && cfg.macos.hideDock) {
@@ -230,10 +240,19 @@ in
                     foreground
                     text2
                     text3
+                    muted
                     accent
+                    ok
+                    warn
                     error
                     notify
                     attention
+                    syntaxKeyword
+                    syntaxType
+                    syntaxFunction
+                    syntaxString
+                    syntaxConstant
+                    syntaxMeta
                     ;
                 };
               }}"

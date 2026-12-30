@@ -36,6 +36,16 @@ extension Daemon: PaletteBackend {
         try await run("project.open", ["project": id])
     }
 
+    private nonisolated struct ShowParams: Encodable {
+        var project: Int
+        var terminal: Bool
+    }
+
+    /// Goes to it, without opening a terminal in an empty one.
+    public func show(project id: Int) async throws {
+        try await run("project.open", ShowParams(project: id, terminal: false))
+    }
+
     private nonisolated struct OpenParams: Encodable {
         var project: Int
         var monitor: String
