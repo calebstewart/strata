@@ -328,6 +328,8 @@ impl WindowManager for AeroSpace {
             (monitors.join(), workspaces.join(), windows, focused.join())
         });
         let panicked = |_| unavailable("reading AeroSpace failed".into());
+        // None is an empty workspace.
+        let focused = focused.ok().and_then(Result::ok).flatten();
         let snapshot = Snapshot {
             monitors: monitors
                 .map_err(panicked)??
@@ -358,12 +360,11 @@ impl WindowManager for AeroSpace {
                     workspace: w.workspace,
                 })
                 .collect(),
+            focused_window: focused.as_ref().map(|w| w.window_id),
         };
-        // None is an empty workspace.
-        let app = focused.ok().and_then(Result::ok).flatten();
         let mut moves = self.moves();
         moves.before = snapshot.clone();
-        moves.app = app.map(|w| w.app_bundle_id);
+        moves.app = focused.map(|w| w.app_bundle_id);
         Ok(snapshot)
     }
 
@@ -380,6 +381,15 @@ impl WindowManager for AeroSpace {
 
     fn focus_window(&self, id: u32) -> Result<(), RpcError> {
         self.go(&["focus", "--window-id", &id.to_string()], Goal::Window(id))
+    }
+
+    fn send_window(&self, id: u32, workspace: &str) -> Result<(), RpcError> {
+        let mut moves = self.moves();
+        // The focus may go elsewhere for this: put no earlier move right.
+        moves.count += 1;
+        let id = id.to_string();
+        self.run(&["move-node-to-workspace", "--window-id", &id, workspace])
+            .map(drop)
     }
 
     fn settling(&self) -> bool {
@@ -458,6 +468,7 @@ esac"#
             count: 0,
             watched: 0,
             before: Snapshot {
+                focused_window: None,
                 monitors: Vec::new(),
                 workspaces: vec![
                     workspace("x", 1, true),

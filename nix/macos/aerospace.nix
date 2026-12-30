@@ -1,6 +1,7 @@
-# strata's part of AeroSpace's config, written into home-manager's
-# `programs.aerospace.settings` beside your own: the callback that tells the
-# daemon a workspace changed, the space for the status line, and strata's keys.
+# AeroSpace, run and configured for strata through home-manager's
+# `programs.aerospace`: the callback that tells the daemon a workspace
+# changed, the space for the status line, how windows and monitors behave, and
+# the keys in `programs.strata.binds` (./keymap.nix has the defaults).
 #
 # All of it is at `mkDefault`, so a setting or key of your own wins.
 {
@@ -13,6 +14,16 @@ let
   cfg = config.programs.strata;
   aerospace = config.programs.aerospace;
   strata = lib.getExe' cfg.package "strata";
+  # Home has one workspace on each of two monitors. AeroSpace then keeps them,
+  # even empty, and moves neither to the other monitor. A third monitor gets
+  # the next number by itself.
+  assigned = {
+    "1" = "main";
+    "2" = [
+      "secondary"
+      "main"
+    ];
+  };
 
   # `mods`' names, and AeroSpace's. In one order, so that two spellings of the
   # same keys are the same.
@@ -64,15 +75,15 @@ in
   options.programs.strata.aerospace = {
     enable = lib.mkOption {
       type = lib.types.bool;
-      default = aerospace.enable;
-      defaultText = lib.literalExpression "config.programs.aerospace.enable";
+      default = true;
       description = ''
-        On macOS, add strata's callback and {option}`programs.strata.binds` to
-        {option}`programs.aerospace.settings`. Your own settings win over
-        strata's. AeroSpace's built-in keys are gone once its config has any,
-        so with this on, bind the ones you want.
+        On macOS, run AeroSpace at login ({option}`programs.aerospace`) with
+        strata's settings and {option}`programs.strata.binds`. Your own
+        {option}`programs.aerospace.settings` win over strata's.
 
-        Without it, strata sees changes made outside it within 5 seconds.
+        Turn it off to run and configure AeroSpace yourself. strata's keys are
+        then not bound, and strata sees changes made outside it within 5
+        seconds.
       '';
     };
 
@@ -92,7 +103,7 @@ in
     assertions = [
       {
         assertion = cfg.aerospace.enable -> aerospace.enable;
-        message = "programs.strata.aerospace.enable writes to programs.aerospace.settings: set programs.aerospace.enable too.";
+        message = "strata runs AeroSpace, but programs.aerospace.enable is off: turn off programs.strata.aerospace.enable too, or neither.";
       }
       {
         assertion = cfg.aerospace.enable -> missing == [ ];
@@ -116,13 +127,16 @@ in
       }
     ];
 
-    programs.strata.binds = lib.mkIf cfg.keymap.enable {
-      previous-project = lib.mapAttrs (_: lib.mkDefault) {
-        key = "tab";
-        aerospace = "exec-and-forget ${strata} project previous";
-      };
+    # Each monitor has its own spaces: AeroSpace works best so, and the status
+    # line leaves only the monitor that is in full screen. A click on the
+    # desktop does not push tiled windows away.
+    targets.darwin.defaults = lib.mkIf cfg.aerospace.enable {
+      "com.apple.spaces".spans-displays = lib.mkDefault false;
+      "com.apple.WindowManager".EnableStandardClickToShowDesktop = lib.mkDefault false;
     };
 
+    programs.aerospace.enable = lib.mkIf cfg.aerospace.enable (lib.mkDefault true);
+    programs.aerospace.launchd.enable = lib.mkIf cfg.aerospace.enable (lib.mkDefault true);
     programs.aerospace.settings = lib.mkIf cfg.aerospace.enable {
       exec-on-workspace-change = lib.mkDefault [
         strata
@@ -133,6 +147,15 @@ in
       gaps = lib.mkIf (cfg.macos.app.enable && cfg.macos.statusLine.enable) {
         outer.top = lib.mkDefault 3;
       };
+      enable-normalization-flatten-containers = lib.mkDefault true;
+      enable-normalization-opposite-orientation-for-nested-containers = lib.mkDefault true;
+      default-root-container-layout = lib.mkDefault "tiles";
+      # Side by side on a wide monitor, stacked on a tall one.
+      default-root-container-orientation = lib.mkDefault "auto";
+      # Hiding is per app, and would leave holes: Cmd+H is easily hit.
+      automatically-unhide-macos-hidden-apps = lib.mkDefault true;
+      on-focused-monitor-changed = lib.mkDefault [ "move-mouse monitor-lazy-center" ];
+      workspace-to-monitor-force-assignment = lib.mapAttrs (_: lib.mkDefault) assigned;
       mode.main.binding = lib.listToAttrs (
         map (bind: lib.nameValuePair (combo bind) (lib.mkDefault bind.aerospace)) written
       );

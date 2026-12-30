@@ -51,7 +51,16 @@ impl WindowManager for Fake {
             let window = s.windows.iter().find(|w| w.id == id).unwrap();
             window.workspace.clone()
         };
-        self.focus(&workspace)
+        self.focus(&workspace)?;
+        self.0.lock().unwrap().focused_window = Some(id);
+        Ok(())
+    }
+    fn send_window(&self, id: u32, workspace: &str) -> Result<(), RpcError> {
+        let mut s = self.0.lock().unwrap();
+        s.focused_window = None;
+        let window = s.windows.iter_mut().find(|w| w.id == id).unwrap();
+        window.workspace = workspace.into();
+        Ok(())
     }
 }
 
@@ -93,6 +102,7 @@ fn setup() -> Setup {
                 workspace("6", 2, true, false),
             ],
             windows: vec![],
+            focused_window: None,
         })),
         Arc::default(),
     );
@@ -310,6 +320,43 @@ fn previous_goes_back_and_forth_on_the_focused_monitor() {
 }
 
 #[test]
+fn a_window_goes_to_the_previous_project_and_is_followed() {
+    let t = setup();
+    let on = |id: &str| {
+        let windows = t.s.windows().unwrap();
+        let window = windows.into_iter().find(|w| w.address == id);
+        window.unwrap().workspace
+    };
+    assert!(t.s.window_to_previous(None).is_err());
+    t.window(7, "2");
+    t.s.focus_window("7").unwrap();
+    // Nothing showed here before.
+    assert!(!t.s.window_to_previous(None).unwrap());
+    t.open(&t.repo("a"));
+    t.open(&t.repo("b"));
+    t.window(8, "b");
+    t.s.focus_window("8").unwrap();
+
+    assert!(t.s.window_to_previous(None).unwrap());
+    assert_eq!(
+        (on("8"), t.shown()),
+        ("a".into(), vec!["*a".into(), "6".into()])
+    );
+    assert_eq!(t.wm.0.lock().unwrap().focused_window, Some(8));
+    assert!(t.s.window_to_previous(None).unwrap());
+    assert_eq!(on("8"), "b");
+
+    // To Home, on this monitor's workspace.
+    t.s.close(Some("a")).unwrap();
+    assert!(t.s.window_to_previous(Some("8")).unwrap());
+    assert_eq!(
+        (on("8"), t.shown()),
+        ("2".into(), vec!["*2".into(), "6".into()])
+    );
+    assert!(t.s.window_to_previous(Some("9")).is_err());
+}
+
+#[test]
 fn what_shows_while_the_focus_settles_is_not_remembered() {
     let t = setup();
     let (a, b, c) = (t.repo("a"), t.repo("b"), t.repo("c"));
@@ -411,4 +458,18 @@ fn opens_on_the_monitor_asked_for() {
     t.s.open_on("M1", "a", false).unwrap();
     assert_eq!(t.shown(), ["2", "*a"]);
     assert!(t.s.open_on("M3", "a", false).is_err());
+}
+
+#[test]
+fn a_terminal_opens_where_the_focus_is() {
+    let t = setup();
+    let a = t.repo("a");
+    t.s.open_terminal_here().unwrap();
+    t.s.open_path(&a, false).unwrap();
+    t.s.open_terminal_here().unwrap();
+    std::fs::remove_dir_all(&a).unwrap();
+    t.s.open_terminal_here().unwrap();
+    let started = t.terminals.0.lock().unwrap();
+    let dirs: Vec<_> = started.iter().map(|(_, dir)| dir.as_path()).collect();
+    assert_eq!(dirs, [t.dir.path(), a.as_path(), t.dir.path()]);
 }

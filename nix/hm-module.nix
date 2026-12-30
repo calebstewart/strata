@@ -119,6 +119,7 @@ in
     )
     ./macos/hm-module.nix
     ./macos/aerospace.nix
+    ./macos/keymap.nix
   ]
   ++ map onLinux [
     ./hm/services.nix

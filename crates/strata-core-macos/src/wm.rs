@@ -8,6 +8,8 @@ pub struct Snapshot {
     pub monitors: Vec<Monitor>,
     pub workspaces: Vec<Workspace>,
     pub windows: Vec<Window>,
+    /// The window that has the focus.
+    pub focused_window: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +74,8 @@ pub trait WindowManager: Send + Sync {
     /// Shows a workspace on the focused monitor, creating it if needed.
     fn summon(&self, workspace: &str) -> Result<(), RpcError>;
     fn focus_window(&self, id: u32) -> Result<(), RpcError>;
+    /// Moves a window to a workspace, without following it.
+    fn send_window(&self, id: u32, workspace: &str) -> Result<(), RpcError>;
     /// Whether the last move may still be put right, so that what shows now
     /// may be nobody's choice.
     fn settling(&self) -> bool {

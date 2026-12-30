@@ -1712,7 +1712,7 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 
 - `core.ping`, `state.get`, `state.subscribe`
 - `project.open`, `project.close`, `project.previous`, `project.list`, `project.rename`, `project.forget`, `project.defaultMode`, `project.defaultModel`
-- `window.list`, `window.focus`
+- `window.list`, `window.focus`, `window.toPrevious`
 - `palette.rank`, `palette.record`, `palette.frecency`
 - `timer.start`, `timer.cancel`, `timer.answer`
 - `awake.set`, `awake.get`
@@ -1724,6 +1724,10 @@ What differs:
 - `project.close` leaves the project's windows on its workspace, which nothing then shows. `terminals` is always 0, since terminals are not restored.
 - A window's `address` is AeroSpace's window id, and its `class` is the app's bundle identifier.
 - Home's `open` is true while it has windows.
+
+### `terminal.open`
+
+No params. Opens a terminal in the directory of the project on the focused workspace, else in Home's. Returns `null`. `Mod+Enter` runs it, as `strata call terminal.open`.
 
 ### `wm.changed`
 

@@ -68,14 +68,7 @@ in
     # AeroSpace would hold too is refused.
     hm-darwin-app =
       let
-        made =
-          module:
-          home {
-            imports = [
-              { programs.aerospace.enable = true; }
-              module
-            ];
-          };
+        made = module: home module;
         config = module: lib.last (made module).config.launchd.agents.strata-app.config.ProgramArguments;
         default = made { };
         rebound = config {
@@ -157,71 +150,85 @@ in
         touch $out
       '';
 
-    # What strata adds to AeroSpace's config, beside a user's own.
+    # AeroSpace as strata sets it up, and a user's own settings beside that.
     hm-darwin-aerospace =
       let
         settings = module: (home module).config.programs.aerospace.settings;
-        added = settings { programs.aerospace.enable = true; };
+        made = home { };
+        default = made.config.programs.aerospace.settings;
+        keys = default.mode.main.binding;
         kept = settings {
-          programs.aerospace = {
-            enable = true;
-            settings = {
-              gaps.inner.horizontal = 5;
-              exec-on-workspace-change = [ "mine" ];
-              mode.main.binding = {
-                alt-tab = "workspace-back-and-forth";
-                alt-h = "focus-monitor left";
-              };
+          programs.aerospace.settings = {
+            gaps.inner.horizontal = 5;
+            gaps.outer.top = 8;
+            exec-on-workspace-change = [ "mine" ];
+            workspace-to-monitor-force-assignment."2" = "main";
+            mode.main.binding.alt-h = "focus-monitor left";
+          };
+          programs.strata.binds = {
+            previous-project.mods = [
+              "SHIFT"
+              "ALT"
+            ];
+            move-to-previous-project.enable = false;
+            mine = {
+              key = "tab";
+              aerospace = "close";
             };
-          };
-          programs.strata.binds.previous-project.mods = [
-            "SHIFT"
-            "ALT"
-          ];
-          programs.strata.binds.mine = {
-            key = "tab";
-            aerospace = "close";
+            close-window.enable = false;
           };
         };
-        unlined = settings {
-          programs.aerospace.enable = true;
-          programs.strata.macos.statusLine.enable = false;
-        };
-        off = settings {
-          programs.aerospace.enable = true;
-          programs.strata.aerospace.enable = false;
-        };
+        unlined = settings { programs.strata.macos.statusLine.enable = false; };
+        keyless = settings { programs.strata.keymap.enable = false; };
+        off = home { programs.strata.aerospace.enable = false; };
+        refused = home { programs.aerospace.enable = false; };
         previous = "exec-and-forget ${strata}/bin/strata project previous";
+        spaces = module: (home module).config.targets.darwin.defaults."com.apple.spaces".spans-displays;
       in
+      assert made.config.launchd.agents.aerospace.enable;
       assert
-        added == {
-          exec-on-workspace-change = [
-            "${strata}/bin/strata"
-            "call"
-            "wm.changed"
+        default.exec-on-workspace-change == [
+          "${strata}/bin/strata"
+          "call"
+          "wm.changed"
+        ];
+      assert default.gaps.outer.top == 3;
+      assert
+        default.workspace-to-monitor-force-assignment == {
+          "1" = "main";
+          "2" = [
+            "secondary"
+            "main"
           ];
-          gaps.outer.top = 3;
-          mode.main.binding.alt-tab = previous;
         };
-      assert unlined == removeAttrs added [ "gaps" ];
+      assert !(keys ? alt-1) && !(keys ? alt-shift-1);
+      assert keys.alt-shift-tab == "exec-and-forget ${strata}/bin/strata window to-previous";
+      assert keys.alt-tab == previous;
+      assert keys.alt-shift-l == "move --boundaries all-monitors-outer-frame right";
       assert
-        (settings {
-          programs.aerospace.enable = true;
-          programs.aerospace.settings.gaps.outer.top = 8;
-        }).gaps.outer.top == 8;
-      assert
-        kept == {
-          gaps.inner.horizontal = 5;
-          gaps.outer.top = 3;
-          exec-on-workspace-change = [ "mine" ];
-          mode.main.binding = {
-            alt-h = "focus-monitor left";
-            alt-tab = "workspace-back-and-forth";
-            alt-shift-tab = previous;
-          };
-        };
-      assert off == { };
-      (home { programs.aerospace.enable = true; }).activationPackage;
+        default.mode.service.binding.r == [
+          "flatten-workspace-tree"
+          "mode main"
+        ];
+      assert !(unlined ? gaps);
+      assert kept.gaps.inner.horizontal == 5 && kept.gaps.outer.top == 8;
+      assert kept.exec-on-workspace-change == [ "mine" ];
+      assert kept.workspace-to-monitor-force-assignment."2" == "main";
+      assert kept.workspace-to-monitor-force-assignment."1" == "main";
+      assert kept.mode.main.binding.alt-h == "focus-monitor left";
+      assert kept.mode.main.binding.alt-tab == "close";
+      assert kept.mode.main.binding.alt-shift-tab == previous;
+      assert !(kept.mode.main.binding ? alt-q);
+      assert keyless.mode == { main.binding = { }; };
+      assert !off.config.programs.aerospace.enable;
+      assert (builtins.tryEval off.activationPackage.drvPath).success;
+      assert !(builtins.tryEval refused.activationPackage.drvPath).success;
+      assert !spaces { };
+      assert spaces { targets.darwin.defaults."com.apple.spaces".spans-displays = true; };
+      pkgs.runCommand "hm-darwin-aerospace" { } ''
+        test -e ${made.activationPackage}
+        touch $out
+      '';
   };
 
   devShells.default = pkgs.mkShell {
