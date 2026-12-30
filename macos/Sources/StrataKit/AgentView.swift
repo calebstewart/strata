@@ -17,7 +17,7 @@ struct AgentView: View {
         VStack(spacing: 0) {
             TabBar(model: model, theme: theme, buttons: buttons)
             SessionHeader(model: model, theme: theme)
-            if let agent = model.agent {
+            if let agent = model.agent, !model.isBlankIntake {
                 StatusStrip(
                     agent: agent, theme: theme, controls: ModelMode(model: model, theme: theme),
                     onStop: model.interrupt, onResume: model.resumeAtReset)
@@ -28,6 +28,7 @@ struct AgentView: View {
                         CompletionList(completion: model.completion, theme: theme, onPick: model.onFocus)
                     }
                 }
+            CardDock(model: model, theme: theme).layoutPriority(1)
             Composer(
                 model: model, theme: theme, isFocused: $isReplying, isDropping: $isDropping,
                 onReply: onReply)
@@ -45,7 +46,9 @@ struct AgentView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let id = model.agent?.id {
+        if model.isBlankIntake {
+            ProjectTab(model: model, theme: theme)
+        } else if let id = model.agent?.id {
             ConversationHost(list: model.conversation(of: id).list)
         } else if model.selected == .new {
             VStack(alignment: .leading, spacing: 12) {
@@ -107,7 +110,7 @@ private let hint = Font.system(size: 12, design: .monospaced)
 private let label = Font.system(size: 13, weight: .medium)
 
 /// A dot, or a turning ring while something runs.
-private struct Mark: View {
+struct Mark: View {
     let color: Color
     var isTurning = false
     var isHollow = false
@@ -151,12 +154,7 @@ private struct TabBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Mark(color: theme.project(model.color))
-                Text(model.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    .foregroundStyle(theme.project(model.color))
-            }
-            .padding(.trailing, 4)
+            ProjectTabButton(model: model, theme: theme)
             Color(hex: theme.muted).frame(width: 1, height: 16)
             ScrollViewReader { reader in
                 ScrollView(.horizontal) {
@@ -315,7 +313,7 @@ private struct SessionHeader: View {
                     }
                     .onChange(of: isTitleFocused) { if !isTitleFocused { model.isRenaming = false } }
             } else {
-                Text(model.agent?.title ?? (model.selected == .new ? "New agent in \(model.name)" : ""))
+                Text(title(of: model.agent))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color(hex: theme.foreground))
                     .lineLimit(1)
@@ -324,13 +322,23 @@ private struct SessionHeader: View {
             Text(place).font(hint).foregroundStyle(Color(hex: theme.text3))
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
+            if model.selected == .intake { IntakeHeader(model: model, theme: theme) }
         }
         .padding(.horizontal, ConversationList.margin)
         .frame(height: 52)
         .overlay(alignment: .bottom) { Line(theme: theme) }
     }
 
+    private func title(of agent: Agent?) -> String {
+        switch model.selected {
+        case .intake: model.name
+        case .new: "New agent in \(model.name)"
+        case .agent: agent?.title ?? ""
+        }
+    }
+
     private var place: String {
+        if model.selected == .intake { return "project intake · main checkout · read-only" }
         guard let agent = model.agent else { return "" }
         let path = (agent.worktree ?? agent.cwd ?? "").split(separator: "/").suffix(2)
         return (agent.worktree == nil ? "" : "worktree ") + path.joined(separator: "/")
@@ -554,8 +562,9 @@ private struct Composer: View {
         ReplyBox(
             text: $model.draft, height: $height, tab: model.selected, isReadOnly: model.isReadOnly,
             style: RowStyle(theme), onSubmit: { Task { await model.send() } },
-            onApprove: { if let plan = model.plan { Task { await model.answer(plan, approve: true) } } },
-            onEscape: model.interrupt, onCycleMode: model.cycleMode, onKey: model.press,
+            onApprove: { model.approve(inBackground: false) },
+            onBackground: { model.approve(inBackground: true) },
+            onEscape: model.escape, onCycleMode: model.cycleMode, onKey: model.press,
             onType: model.completion.type, onFiles: model.attach,
             onImage: { model.attach(image: $0, type: $1) }, onFilesOver: { isDropping = $0 },
             onScale: model.scaleAll, isAway: model.queue.hasKeys, onClick: model.queue.leave,
@@ -610,7 +619,13 @@ private struct Composer: View {
             return model.selected == .new ? "What should the new agent do?" : ""
         }
         guard agent.isHosted else { return "Continues in a terminal." }
-        guard let asked = model.asked else { return "Reply…" }
+        guard let asked = model.asked else {
+            if model.card != nil { return "Edit the proposal above, or keep talking…" }
+            guard model.selected == .intake else { return "Reply…" }
+            return model.isBlankIntake
+                ? "Describe something you want to work on, or ask about the project…"
+                : "Reply to the orchestrator…"
+        }
         return asked.kind == .question
             ? "Answer the question…"
             : asked.isOwnDesign ? "What should change in the design?" : "What should change in the plan?"
@@ -657,6 +672,8 @@ private struct Composer: View {
         var keys = [("Enter", sends)]
         if let plan = model.plan {
             keys.append(("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan"))
+        } else if model.card != nil {
+            keys.append(("Cmd+Enter", "start the proposal"))
         }
         if model.isBusy { keys.append(("Esc", "stop turn")) }
         if model.chips.contains(where: { $0.staged.isTooBig && !$0.isFitting }) {
@@ -665,6 +682,7 @@ private struct Composer: View {
         if !model.queue.prompts.isEmpty, model.queue.edit == nil, model.draft.isEmpty {
             keys.insert(("↑", "edit queued"), at: 0)
         }
+        if model.selected == .intake { keys.append(("Cmd+N", "+ new (skip intake)")) }
         return keys + [
             ("Shift+Enter", "new line"), ("/", "commands"),
             ("@", model.completion.sessions.isEmpty ? "files" : "files, sessions"), ("Shift+Tab", "mode"),

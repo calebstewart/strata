@@ -171,15 +171,24 @@ struct PaletteRow: View {
         case .awake(let which): symbol(which == .off ? "moon.zzz" : "cup.and.saucer")
         case .session(let session): dot(theme.color(session.tone))
         case .newAgent: symbol("plus")
+        case .intake: idea
         case .reopen: symbol("arrow.counterclockwise")
         case .conversations: symbol("text.magnifyingglass")
         case .hit(let hit, let tone):
-            dot(
-                tone.map(theme.color)
-                    ?? Color(hex: theme.text3).opacity(hit.state == "closed" ? 1 : 0.4))
+            if hit.idea != nil {
+                idea
+            } else {
+                dot(
+                    tone.map(theme.color)
+                        ?? Color(hex: theme.text3).opacity(hit.state == "closed" ? 1 : 0.4))
+            }
         case .path:
             Image(systemName: "plus").foregroundStyle(Color(hex: theme.text2))
         }
+    }
+
+    private var idea: some View {
+        Text(verbatim: "◆").font(.system(size: 12)).foregroundStyle(Color(hex: theme.text2))
     }
 
     private func dot(_ color: Color) -> some View {

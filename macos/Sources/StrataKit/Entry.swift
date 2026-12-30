@@ -18,6 +18,8 @@ public struct Entry: Equatable, Identifiable {
         case session(Session)
         /// Asks for its prompt.
         case newAgent(Project)
+        /// Shows the project's own tab.
+        case intake(Project)
         case reopen(ClosedSession)
         /// Searches what was said.
         case conversations
@@ -48,9 +50,10 @@ public struct Entry: Equatable, Identifiable {
         case .awake(let which): "action \(which.rawValue)"
         case .session(let session): "agent \(session.id)"
         case .newAgent(let project): "new-agent \(project.id)"
+        case .intake(let project): "intake \(project.id)"
         case .reopen(let closed): "reopen \(closed.agent)"
         case .conversations: "action history-search"
-        case .hit(let hit, _): "hit \(hit.agent ?? "")"
+        case .hit(let hit, _): hit.idea.map { "idea \($0)" } ?? "hit \(hit.agent ?? "")"
         case .path: "path"
         }
     }
@@ -67,6 +70,7 @@ public struct Entry: Equatable, Identifiable {
         case .awake(let which): ("action", which.rawValue)
         case .session(let session): ("agent", "go:" + session.id)
         case .reopen(let closed): ("action", "reopen:" + closed.agent)
+        case .intake(let project): ("action", "intake:" + project.path)
         // Linux counts neither what only leads on.
         case .newAgent, .conversations: nil
         case .clip, .timer, .cancelTimer, .hit, .path: nil
@@ -144,7 +148,7 @@ public struct Entry: Equatable, Identifiable {
     /// It does something, rather than going somewhere.
     var isAction: Bool {
         switch target {
-        case .action, .clipboard, .clearClipboard, .cancelTimer, .awake, .newAgent, .reopen,
+        case .action, .clipboard, .clearClipboard, .cancelTimer, .awake, .newAgent, .intake, .reopen,
             .conversations:
             true
         case .project, .window, .app, .path, .clip, .timer, .session, .hit: false

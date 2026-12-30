@@ -1,0 +1,255 @@
+import Foundation
+import Observation
+
+/// A proposal's card, and what the user makes of it before starting it
+/// (shell/agents/ProposalCard.qml).
+@Observable
+final class ProposalModel {
+    /// Who proposed it: a project's intake, or a session.
+    enum Source: Equatable {
+        case intake(project: Int)
+        case session
+    }
+
+    let agent: String
+    let source: Source
+    /// What the fields were filled from.
+    private(set) var proposal: Proposal
+    /// One that came while the user was at work on this one. Nothing starts
+    /// until they choose.
+    private(set) var newer: Proposal?
+    var title = ""
+    var branch = ""
+    var brief = ""
+    /// `nil`: the project's default.
+    var model: String?
+    var isPlan = false
+    private(set) var isStarting = false
+    private(set) var isClosing = false
+    /// Started or closed, which the daemon has yet to tell.
+    private(set) var isSpent = false
+    private(set) var error: String?
+    /// One of its fields has the keyboard.
+    @ObservationIgnored var hasKeyboard = false
+    @ObservationIgnored var arrived = ContinuousClock.now
+    /// How long after it came up it does not start: the key, or the click,
+    /// was meant for what was there before.
+    static let grace = Duration.milliseconds(500)
+
+    init(_ proposal: Proposal, of agent: String, from source: Source) {
+        self.agent = agent
+        self.source = source
+        self.proposal = proposal
+        load(proposal)
+    }
+
+    private func load(_ proposal: Proposal) {
+        self.proposal = proposal
+        newer = nil
+        title = proposal.title
+        branch = proposal.branch
+        brief = proposal.brief
+        model = proposal.model
+        isPlan = proposal.mode == "plan"
+        error = nil
+        isClosing = false
+        isSpent = false
+        arrived = .now
+    }
+
+    var isEdited: Bool {
+        title != proposal.title || branch != proposal.branch || brief != proposal.brief
+            || model != proposal.model || isPlan != (proposal.mode == "plan")
+    }
+
+    /// The card as edited.
+    var edited: Proposal {
+        func trim(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return Proposal(
+            title: trim(title), branch: trim(branch), brief: trim(brief), model: model,
+            mode: isPlan ? "plan" : nil, proposedAt: proposal.proposedAt)
+    }
+
+    var isIdle: Bool { !isStarting && !isClosing && !isSpent }
+
+    var isReady: Bool {
+        let card = edited
+        return isIdle && newer == nil && !card.title.isEmpty && !card.branch.isEmpty && !card.brief.isEmpty
+    }
+
+    /// The daemon's card, which comes again with every change of its agent.
+    func update(_ proposal: Proposal) {
+        guard proposal != self.proposal else {
+            newer = nil
+            return
+        }
+        guard proposal != newer else { return }
+        if isStarting || isEdited && !isClosing && !isSpent {
+            newer = proposal
+        } else {
+            load(proposal)
+        }
+    }
+
+    /// Shows the newer one in place of what was edited.
+    func takeNewer() {
+        if isIdle, let newer { load(newer) }
+    }
+
+    /// Goes on with what was edited.
+    func keepEdits() {
+        guard isIdle, let newer else { return }
+        proposal = newer
+        self.newer = nil
+    }
+
+    /// The card to start, unless it may not be now.
+    func begin() -> Proposal? {
+        guard isReady, .now - arrived >= Self.grace else { return nil }
+        isStarting = true
+        error = nil
+        return edited
+    }
+
+    func started() {
+        isStarting = false
+        if let newer { load(newer) } else { isSpent = true }
+    }
+
+    func failed(_ why: String) {
+        isStarting = false
+        error = why
+    }
+
+    /// The proposal to close, unless it may not be now.
+    func beginClosing() -> Proposal? {
+        guard isIdle else { return nil }
+        isClosing = true
+        return proposal
+    }
+
+    /// `false` if it could not be. Another may have come meanwhile, which
+    /// stays.
+    func closed(_ proposal: Proposal, _ isClosed: Bool) {
+        guard proposal == self.proposal else { return }
+        isClosing = false
+        isSpent = isClosed
+    }
+}
+
+// MARK: The window's part
+
+extension AgentModel {
+    /// The proposal shown above the reply box.
+    var card: ProposalModel? {
+        let agent = selected == .intake ? intake.part?.agent : agent?.isHosted == true ? agent?.id : nil
+        return agent.flatMap { proposals[$0] }.flatMap { $0.isSpent ? nil : $0 }
+    }
+
+    func updateProposals(of agents: [Agent]) {
+        for agent in agents {
+            if let id = agent.id { propose(agent.proposal, of: id, from: .session) }
+        }
+    }
+
+    func updateIntakeProposal() {
+        guard let part = intake.part else { return }
+        for (agent, card) in proposals where card.source != .session && agent != part.agent {
+            propose(nil, of: agent, from: card.source)
+        }
+        propose(part.proposal, of: part.agent, from: .intake(project: project))
+    }
+
+    private func propose(_ proposal: Proposal?, of agent: String, from source: ProposalModel.Source) {
+        if let proposal, let card = proposals[agent] {
+            card.update(proposal)
+        } else if let proposal {
+            proposals[agent] = ProposalModel(proposal, of: agent, from: source)
+        } else {
+            removeProposal(of: agent)
+        }
+    }
+
+    func removeProposal(of agent: String) {
+        // The keyboard would go with it.
+        if proposals.removeValue(forKey: agent)?.hasKeyboard == true { onFocus() }
+    }
+
+    func start(_ card: ProposalModel, inBackground: Bool) async {
+        guard let edited = card.begin() else { return }
+        let tab = tab(of: card.agent)
+        starts += 1
+        let number = starts
+        let wasConnected = isConnected
+        say(nil, on: tab)
+        do {
+            let id =
+                switch card.source {
+                case .intake(let project): try await backend.start(proposalOf: project, edited)
+                case .session: try await backend.start(proposalOf: card.agent, edited)
+                }
+            let hadKeyboard = card.hasKeyboard
+            card.started()
+            if hadKeyboard { onFocus() }
+            // Not when the user has gone elsewhere, or started another.
+            if inBackground || number != starts || selected != tab {
+                note("Started “\(edited.title)” in the background.", on: tab)
+            } else {
+                show(id)
+            }
+        } catch {
+            var why = StrataKit.text(of: error)
+            if wasConnected, error as? CallError == .disconnected {
+                why = "The connection to strata was lost. The session may have started: look before trying again."
+            }
+            card.failed(why)
+            // Nothing shows the card's own.
+            if proposals[card.agent] !== card { say(why, on: tab) }
+        }
+    }
+
+    /// Closes it without starting it. The one who proposed it is told with
+    /// the next prompt.
+    func close(_ card: ProposalModel) {
+        // It is not this one they closed.
+        if card.newer != nil { return card.takeNewer() }
+        guard let proposal = card.beginClosing() else { return }
+        attempt(on: tab(of: card.agent)) { backend in
+            do {
+                switch card.source {
+                case .intake(let project):
+                    try await backend.dismiss(proposalOf: project, at: proposal.proposedAt)
+                case .session:
+                    try await backend.dismiss(proposalOf: card.agent, at: proposal.proposedAt)
+                }
+                card.closed(proposal, true)
+            } catch {
+                let isThere = card.proposal == proposal
+                card.closed(proposal, false)
+                if isThere { throw error }
+            }
+        }
+        onFocus()
+    }
+
+    /// Esc: the turn if one runs, else the card. A prompt on its way is
+    /// about the card, which then stays.
+    func escape() {
+        guard let card, !isBusy else { return interrupt() }
+        if !sending.contains(selected) { close(card) }
+    }
+
+    /// Esc in one of the card's fields: what was edited stays.
+    func escape(from card: ProposalModel) {
+        if card.isEdited, !isBusy { onFocus() } else { escape() }
+    }
+
+    /// Cmd+Enter, or with Shift: the plan that waits, else the card.
+    func approve(inBackground: Bool) {
+        if let plan {
+            if !inBackground { Task { await answer(plan, approve: true) } }
+        } else if let card {
+            Task { await start(card, inBackground: inBackground) }
+        }
+    }
+}

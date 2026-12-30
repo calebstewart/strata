@@ -3,7 +3,9 @@ import Observation
 import SwiftUI
 
 /// What an agent window asks of the daemon.
-public protocol AgentBackend: ModeBackend, MentionBackend, AttachmentBackend, QueueBackend {
+public protocol AgentBackend: ModeBackend, MentionBackend, AttachmentBackend, QueueBackend,
+    IntakeBackend
+{
     func follow(agent: String) async throws
     func unfollow(agent: String) async throws
     func history(of agent: String, limit: Int) async throws -> History
@@ -149,6 +151,9 @@ final class ConversationModel {
     private let theme: Theme
     private var isLoading = false
     private var hasAll = false
+    let tally = Tally()
+    /// Whether its first prompt is a brief from intake, once that is known.
+    private var isFromIntake: Bool?
 
     init(agent: String, backend: any AgentBackend, theme: Theme) {
         self.agent = agent
@@ -172,12 +177,20 @@ final class ConversationModel {
                 list.show(state, .all)
             }
         }
+        guard isFromIntake == nil else { return }
+        Task {
+            isFromIntake = try? await backend.isFromIntake(agent)
+            guard isFromIntake == true else { return }
+            state.startsWithBrief = true
+            if let brief = state.brief { list.show(state, .row(brief)) }
+        }
     }
 
     func receive(_ event: MessageEvent) {
         if case .history = event { hasAll = false }
         let change = state.add(event)
         followRequests()
+        tally.count(state.rows)
         list.show(state, change)
     }
 
@@ -274,6 +287,7 @@ final class ConversationModel {
                 let history = try await backend.history(of: agent, limit: Self.most)
                 hasAll = true
                 let change = state.prepend(history)
+                tally.count(state.rows)
                 list.show(state, change)
             } catch {
                 log("cannot read an agent's earlier messages: \(error)")
@@ -290,8 +304,10 @@ func text(of error: any Error) -> String {
 /// is typed to each.
 @Observable
 public final class AgentModel {
-    /// A tab: a session, or starting a new one.
+    /// A tab: the project's own, with its intake conversation, a session, or
+    /// starting a new one.
     enum Tab: Hashable {
+        case intake
         case new
         case agent(String)
     }
@@ -301,7 +317,7 @@ public final class AgentModel {
     private(set) var color: Int?
     private var path: String
     private(set) var sessions: [Agent] = []
-    private(set) var selected = Tab.new
+    private(set) var selected = Tab.intake
     /// What the reply box holds, by tab.
     private(set) var drafts: [Tab: String] = [:]
     /// Tabs whose prompt is on its way.
@@ -336,6 +352,11 @@ public final class AgentModel {
     @ObservationIgnored var pasted: [String: URL] = [:]
     let completion: CompletionModel
     let queue: QueueModel
+    let intake: IntakeModel
+    /// The cards of what is proposed, by the agent that did.
+    var proposals: [String: ProposalModel] = [:]
+    /// Counts the proposals started.
+    @ObservationIgnored var starts = 0
 
     /// The reply box should take the keyboard.
     @ObservationIgnored var onFocus: () -> Void = {}
@@ -360,18 +381,17 @@ public final class AgentModel {
         self.theme = theme
         completion = CompletionModel(backend: backend, project: project.id)
         queue = QueueModel(backend: backend)
-        queue.onError = { [weak self] in self?.say($0, on: .agent($1)) }
+        intake = IntakeModel(project: project.id, backend: backend)
+        queue.onError = { [weak self] error, agent in
+            if let self { say(error, on: tab(of: agent)) }
+        }
         queue.onFocus = { [weak self] in self?.onFocus() }
         completion.titleOf = { [weak self] id in self?.sessions.first { $0.id == id }?.title }
-        completion.show(.project(project.id))
     }
 
-    var agent: Agent? {
-        guard case .agent(let id) = selected else { return nil }
-        return sessions.first { $0.id == id }
-    }
+    var agent: Agent? { agent(on: selected) }
 
-    var tabs: [Tab] { sessions.compactMap { $0.id.map(Tab.agent) } + [.new] }
+    var tabs: [Tab] { [.intake] + sessions.compactMap { $0.id.map(Tab.agent) } + [.new] }
 
     var draft: String {
         get { drafts[selected] ?? "" }
@@ -440,32 +460,49 @@ public final class AgentModel {
             sessions = mine
             completion.update(mine)
         }
+        intake.update(agents)
+        updateProposals(of: mine)
         for id in Set(conversations.keys).union(before.compactMap(\.id))
-        where !mine.contains(where: { $0.id == id }) {
+        where !(mine + intake.agents).contains(where: { $0.id == id }) {
             conversations[id] = nil
             asking[id] = nil
             drafts[.agent(id)] = nil
             dropCopies(of: (attached[.agent(id)] ?? []).map(\.id))
             attached[.agent(id)] = nil
             say(nil, on: .agent(id))
+            removeProposal(of: id)
         }
-        if let wanted, mine.contains(where: { $0.id == wanted }) {
-            select(.agent(wanted))
+        if let wanted, (mine + intake.agents).contains(where: { $0.id == wanted }) {
+            select(tab(of: wanted))
         } else if case .agent(let id) = selected, agent == nil {
             // Its tab went: show the one that took its place.
             let index = before.firstIndex { $0.id == id } ?? 0
             let next = mine.indices.contains(index) ? mine[index] : mine.last
-            select(next?.id.map(Tab.agent) ?? .new)
+            select(next?.id.map(Tab.agent) ?? .intake)
         } else if !hasChosen {
-            let first = mine.first(where: \.needsYou)
-                ?? mine.max { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) }
-            if let id = first?.id { select(.agent(id)) }
+            // Before the daemon has told of them there is nothing to go by.
+            if let id = mine.first(where: { $0.isHosted && $0.needsYou })?.id {
+                select(.agent(id))
+            } else if isConnected {
+                select(.intake)
+            }
         }
-        // The session shown was handed off, say.
+        follow()
+        queue.dropLostEdits(mine + intake.agents, but: restoring)
+    }
+
+    func update(intakes: [Intake]) {
+        intake.update(intakes)
+        updateIntakeProposal()
+        if let wanted, intake.agent?.id == wanted { select(.intake) }
+        follow()
+    }
+
+    /// The agent shown may be another, or have been handed off.
+    private func follow() {
         showCompletion()
         showQueue()
         restoreUnsent()
-        queue.dropLostEdits(mine, but: restoring)
     }
 
     func update(connected: Bool) {
@@ -473,6 +510,8 @@ public final class AgentModel {
         if connected {
             completion.loadEnded()
             for conversation in conversations.values { conversation.follow() }
+        } else {
+            intake.leave()
         }
     }
 
@@ -502,15 +541,16 @@ public final class AgentModel {
         asking = [:]
         isRenaming = false
         hasChosen = false
+        intake.leave()
         // It was agreed to for an agent that was not started.
         if newMode == Choices.bypass { newMode = nil }
     }
 
     /// A session that ended before it took a prompt gives it back.
     private func restoreUnsent() {
-        for agent in sessions {
+        for agent in sessions + (intake.agent.map { [$0] } ?? []) {
             guard let id = agent.id, !(agent.live?.unsent ?? []).isEmpty,
-                !sending.contains(.agent(id)),
+                !sending.contains(tab(of: id)),
                 restoring.insert(id).inserted
             else { continue }
             Task {
@@ -522,7 +562,7 @@ public final class AgentModel {
                     log("cannot take back what \(id) did not take: \(error)")
                     return say(
                         "The session ended before taking your reply, which could not be put back: "
-                            + StrataKit.text(of: error), on: .agent(id))
+                            + StrataKit.text(of: error), on: tab(of: id))
                 }
                 guard !prompts.isEmpty else { return }
                 // The one being edited comes back as it was typed.
@@ -533,7 +573,7 @@ public final class AgentModel {
                         var prompt = $0
                         (prompt.text, prompt.truncated) = (edit.text, false)
                         return prompt
-                    }, to: .agent(id))
+                    }, to: tab(of: id))
             }
         }
     }
@@ -575,7 +615,8 @@ public final class AgentModel {
     private func showCompletion() {
         switch selected {
         case .new: completion.show(.project(project))
-        case .agent(let id): completion.show(agent?.isHosted == true ? .agent(id) : nil)
+        case .intake, .agent:
+            completion.show(agent.flatMap { $0.isHosted ? $0.id : nil }.map(Place.agent))
         }
     }
 
@@ -596,8 +637,8 @@ public final class AgentModel {
 
     /// Shows a session, once the daemon lists it.
     func show(_ id: String) {
-        if sessions.contains(where: { $0.id == id }) {
-            select(.agent(id))
+        if (sessions + intake.agents).contains(where: { $0.id == id }) {
+            select(tab(of: id))
         } else {
             wanted = id
             hasChosen = true
@@ -611,7 +652,7 @@ public final class AgentModel {
     }
 
     func select(at index: Int) {
-        if sessions.indices.contains(index), let id = sessions[index].id { select(.agent(id)) }
+        if tabs.indices.contains(index) { select(tabs[index]) }
     }
 
     func send() async {
@@ -644,7 +685,11 @@ public final class AgentModel {
                 if mode == Choices.bypass, self.newMode == mode { self.newMode = nil }
                 // Not when the user has gone to another tab meanwhile.
                 if self.selected == .new { self.show(id) }
-            case .agent(let id):
+            case .intake, .agent:
+                guard let id = self.agent(on: tab)?.id else {
+                    throw CallError(
+                        message: self.intake.error ?? "The project's intake is not open yet. Try again in a moment.")
+                }
                 try await self.backend.prompt(agent: id, text, attachments: files)
             }
             return nil
@@ -653,7 +698,7 @@ public final class AgentModel {
 
     /// Approves the plan or keeps planning, with what the reply box holds.
     func answer(_ plan: RequestModel, approve: Bool) async {
-        let tab = Tab.agent(plan.agent)
+        let tab = tab(of: plan.agent)
         guard !sending.contains(tab), !plan.isAnswering else { return }
         guard !approve || plan.isWhole else {
             say("See the plan in full before approving.", on: tab)
@@ -713,12 +758,12 @@ public final class AgentModel {
 
     func stop(_ agent: Agent) {
         guard agent.isHosted, let id = agent.id else { return }
-        attempt(on: .agent(id)) { try await $0.stop(agent: id) }
+        attempt(on: tab(of: id)) { try await $0.stop(agent: id) }
     }
 
     /// Stops it and takes its tab away. Its worktree and branch stay.
     func close(_ agent: Agent) {
-        guard let id = agent.id else { return }
+        guard agent.isSession, let id = agent.id else { return }
         attempt(on: .agent(id)) { try await $0.forget(agent: id) }
     }
 

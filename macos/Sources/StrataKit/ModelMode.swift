@@ -160,12 +160,13 @@ extension AgentModel {
     }
 
     func choose(model: String, on tab: Tab) {
-        guard case .agent(let id) = tab else {
+        guard tab != .new else {
             // The default is not a pick of its own: anything else is sent,
             // and wins over it.
             newModel = model == projectModel ?? "default" ? nil : model
             return
         }
+        guard let id = agent(on: tab)?.id else { return }
         attempt(on: tab) {
             let result = try await $0.set(model: model, of: id)
             if result.waits { self.note("\(AgentStatus.model(result.model)) from its next prompt", on: tab) }
@@ -177,7 +178,7 @@ extension AgentModel {
         guard mode == Choices.bypass else { return set(mode: mode, on: tab, confirmed: false) }
         guard !isConfirming else { return }
         isConfirming = true
-        let title = sessions.first { tab == $0.id.map(Tab.agent) }?.title
+        let title = agent(on: tab)?.title
         Task {
             let agreed = await onBypass(tab == .new ? nil : title ?? "this agent")
             isConfirming = false
@@ -187,11 +188,11 @@ extension AgentModel {
     }
 
     private func set(mode: String, on tab: Tab, confirmed: Bool) {
-        guard case .agent(let id) = tab else {
+        guard tab != .new else {
             newMode = mode == projectMode ?? "default" ? nil : mode
             return
         }
-        guard sessions.contains(where: { $0.id == id && $0.isHosted }) else { return }
+        guard let agent = agent(on: tab), agent.isHosted, let id = agent.id else { return }
         let isRunning = askedModes[id] != nil
         askedModes[id] = mode
         // Pressed again before the first was done: the last one counts.
@@ -285,15 +286,17 @@ struct ChoiceMenus {
         }
         let modes = NSMenuItem(title: "Permission mode", action: nil, keyEquivalent: "")
         modes.subtitle = model.projectMode.map { Choices.mode($0).label } ?? "Claude Code's settings"
-        modes.submenu = self.menu(Choices.projectModes, current: model.projectMode ?? "none") {
-            model.choose(defaultMode: $0)
-        }
+        modes.submenu = defaultModes()
         menu.addItem(models)
         menu.addItem(modes)
         return menu
     }
 
-    private func models(
+    func defaultModes() -> NSMenu {
+        menu(Choices.projectModes, current: model.projectMode ?? "none") { model.choose(defaultMode: $0) }
+    }
+
+    func models(
         _ choices: [Choice], current: String, _ pick: @escaping (String) -> Void
     ) -> NSMenu {
         let menu = menu(choices, current: current, pick)
@@ -310,7 +313,7 @@ struct ChoiceMenus {
         return menu
     }
 
-    private func menu(
+    func menu(
         _ choices: [Choice], current: String, _ pick: @escaping (String) -> Void
     ) -> NSMenu {
         let menu = NSMenu()

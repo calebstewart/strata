@@ -28,12 +28,19 @@ public struct Conversation {
     /// The rows, and parts of rows (`<id>:code:2`), that are open.
     private(set) var expanded: Set<String> = []
     private var known: Set<String> = []
+    /// It was started from project intake: its first prompt is the brief.
+    var startsWithBrief = false
+    /// The brief's row, while it is there.
+    var brief: String? {
+        startsWithBrief && omitted == 0 ? rows.first { $0.kind == .prompt }?.id : nil
+    }
 
     mutating func add(_ event: MessageEvent) -> Change {
         switch event {
         case .history(let history):
-            let open = expanded
+            let (open, startsWithBrief) = (expanded, startsWithBrief)
             self = Conversation()
+            self.startsWithBrief = startsWithBrief
             // It is sent again when the app fell behind: what was open is.
             expanded = open
             omitted = history.omitted

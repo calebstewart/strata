@@ -145,6 +145,8 @@ nonisolated struct RowWriter: Sendable {
         var full: FullCall?
         var failure: String?
         var expanded: Set<String> = []
+        /// The prompt is the brief of a session started from intake.
+        var isBrief = false
         /// Of the row's text, at most.
         var width: CGFloat = 800
     }
@@ -157,9 +159,19 @@ nonisolated struct RowWriter: Sendable {
             for attachment in item.attachments ?? [] {
                 page.line("⌕ \(attachment.name ?? "attachment")", style.hint, style.text2)
             }
-            markdown(item, on: page, context)
+            if context.isBrief {
+                brief(item, on: page, context, open: open)
+            } else if item.text?.isEmpty == false || (item.receipts ?? []).isEmpty {
+                markdown(item, on: page, context)
+            }
             let notes = [item.via == "phone" ? "from phone" : nil, strataLine(item.strata)]
             for note in notes.compactMap(\.self) { page.line(note, style.hint, style.text3) }
+            for receipt in item.receipts ?? [] {
+                let isQuiet = ["declined", "proposal_closed"].contains(receipt.status)
+                page.line(
+                    (isQuiet ? "" : receipt.ok ? "✓ " : "✕ ") + receipt.text, style.hint,
+                    isQuiet ? style.text3 : receipt.ok ? style.ok : style.error)
+            }
             return RowContent(text: page.text, shape: .bubble, share: 0.8, copy: item.text)
         case .reply:
             markdown(item, on: page, context)
@@ -277,6 +289,23 @@ nonisolated struct RowWriter: Sendable {
         case "parked": "Parked: asked for a title and brief"
         case "idle": "Parked after 4 hours idle"
         default: "strata added context"
+        }
+    }
+
+    /// Folded to its first line (shell/agents/BriefBubble.qml).
+    private func brief(_ item: Item, on page: Page, _ context: Context, open: Bool) {
+        page.line("brief · from project intake", style.hint, style.accent)
+        let lines = (item.text ?? "").split(separator: "\n", omittingEmptySubsequences: false)
+        let more = lines.dropFirst().count { !$0.allSatisfy(\.isWhitespace) }
+        if open || more == 0 {
+            markdown(item, on: page, context)
+        } else {
+            page.line(String(lines[0]), style.body, style.foreground)
+        }
+        if more > 0 {
+            page.line(
+                open ? "show less" : "… \(more) more \(more == 1 ? "line" : "lines")", style.label,
+                style.text3, action: .toggle(item.id))
         }
     }
 

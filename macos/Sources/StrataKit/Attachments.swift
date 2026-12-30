@@ -224,7 +224,7 @@ extension AgentModel {
     }
 
     private func isThere(_ tab: Tab) -> Bool {
-        tab == .new || sessions.contains { $0.id.map(Tab.agent) == tab }
+        tab == .new || tab == .intake || sessions.contains { $0.id.map(Tab.agent) == tab }
     }
 
     static func tooBig(_ staged: Staged) -> String {
