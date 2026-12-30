@@ -59,6 +59,8 @@ nonisolated struct ProposalStart: Encodable, Equatable, Sendable {
     var project: Int?
     /// Of a session's.
     var agent: String?
+    /// The GitHub issue it is built from.
+    var issue: Int?
     var title: String
     var branch: String
     var brief: String
@@ -67,7 +69,7 @@ nonisolated struct ProposalStart: Encodable, Equatable, Sendable {
 }
 
 /// What the project's own tab, and the proposal cards, ask of the daemon.
-public protocol IntakeBackend: AnyObject {
+public protocol IntakeBackend: IssueBackend {
     /// The project's conversation, a blank one if it has none.
     func openIntake(of project: Int) async throws -> Intake
     func closeIntake(of project: Int) async throws
@@ -146,10 +148,10 @@ extension Daemon: IntakeBackend {
 }
 
 extension ProposalStart {
-    init(_ card: Proposal, project: Int? = nil, agent: String? = nil) {
+    init(_ card: Proposal, project: Int? = nil, agent: String? = nil, issue: Int? = nil) {
         self.init(
-            project: project, agent: agent, title: card.title, branch: card.branch, brief: card.brief,
-            model: card.model, mode: card.mode)
+            project: project, agent: agent, issue: issue, title: card.title, branch: card.branch,
+            brief: card.brief, model: card.model, mode: card.mode)
     }
 }
 
@@ -165,6 +167,7 @@ final class IntakeModel {
     var isChanging = false
     /// Ideas on their way out.
     var dropping: Set<Int> = []
+    let issues: IssuesModel
     @ObservationIgnored private var isOpening = false
     @ObservationIgnored private var hasLooked = false
     /// Every intake agent there was. What comes late for one that ended is
@@ -176,6 +179,7 @@ final class IntakeModel {
     init(project: Int, backend: any IntakeBackend) {
         self.project = project
         self.backend = backend
+        issues = IssuesModel(project: project, backend: backend)
     }
 
     var agent: Agent? { part.flatMap { part in agents.first { $0.id == part.agent } } }

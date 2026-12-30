@@ -18,19 +18,43 @@ struct ProjectTab: View {
                 .padding(.top, 24)
         } else {
             GeometryReader { space in
-                ScrollView {
-                    VStack(spacing: 16) {
-                        Columns(model: model, theme: theme, width: space.size.width)
-                        Spacer(minLength: 0)
-                        line
-                        footer.padding(.horizontal, ConversationList.margin)
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            Columns(model: model, theme: theme, width: space.size.width)
+                            if model.issues.isVisible {
+                                line
+                                IssueListView(model: model, theme: theme)
+                            }
+                            Spacer(minLength: 0)
+                            line
+                            footer.padding(.horizontal, ConversationList.margin)
+                        }
+                        .padding(.vertical, 16)
+                        .frame(minHeight: space.size.height)
                     }
-                    .padding(.vertical, 16)
-                    .frame(minHeight: space.size.height)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .onChange(of: model.issues.selected) { _, number in
+                        guard let number else { return }
+                        Task {
+                            // Once its card has taken its room.
+                            try? await Task.sleep(for: .milliseconds(50))
+                            reader.scrollTo(IssueID(number: number))
+                        }
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
+            .onAppear { model.issues.appear() }
+            // What has taken an issue changes with the sessions. The daemon
+            // reads GitHub only every five minutes.
+            .task(id: asks) { if asks != nil { model.issues.fetch() } }
         }
+    }
+
+    /// The sessions the list was asked for with, or `nil` before there is
+    /// anyone to ask.
+    private var asks: [String]? {
+        model.isConnected && model.intake.part != nil ? model.sessions.compactMap(\.id) : nil
     }
 
     private var line: some View { Color(hex: theme.surfaceHigh).frame(height: 1) }
@@ -38,7 +62,10 @@ struct ProjectTab: View {
     private var footer: some View {
         VStack(spacing: 8) {
             Text(
-                "Describe something you want to work on, or ask about the project. Nothing carries over from "
+                "Describe something you want to work on, "
+                    + (model.issues.isVisible
+                        ? "ask about the project, or pick an issue above. " : "or ask about the project. ")
+                    + "Nothing carries over from "
                     + "earlier conversations except what is listed above."
             )
             .font(label)
@@ -127,7 +154,7 @@ private struct SessionRow: View {
             model.select(.agent(session.agent))
         } label: {
             HStack(alignment: .top, spacing: 12) {
-                Mark(color: color(agent), isTurning: (agent?.state ?? session.state) == "running")
+                Mark(color: SessionState.color(agent, else: session.state, theme), isTurning: (agent?.state ?? session.state) == "running")
                     .padding(.top, 4)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 12) {
@@ -158,7 +185,7 @@ private struct SessionRow: View {
 
     private func state(_ agent: Agent?) -> some View {
         HStack(spacing: 4) {
-            Text(verbatim: word(agent) + (session.diff == nil ? "" : " ·"))
+            Text(verbatim: SessionState.word(agent, else: session.state) + (session.diff == nil ? "" : " ·"))
                 .foregroundStyle(Color(hex: theme.text3))
             if let diff = session.diff {
                 Text(verbatim: "+\(diff.insertions ?? 0)").foregroundStyle(Color(hex: theme.ok))
@@ -166,9 +193,12 @@ private struct SessionRow: View {
             }
         }
     }
+}
 
-    private func word(_ agent: Agent?) -> String {
-        switch agent?.state ?? session.state {
+/// The state of a session as it is now, or as it was told when it is gone.
+enum SessionState {
+    static func word(_ agent: Agent?, else state: String) -> String {
+        switch agent?.state ?? state {
         case "running": agent?.needsYou == true ? "needs you" : "working"
         case "needs_permission", "waiting_input": "needs you"
         case "done": agent?.isFinished == true ? "done · review" : "done"
@@ -176,13 +206,13 @@ private struct SessionRow: View {
         }
     }
 
-    private func color(_ agent: Agent?) -> Color {
+    static func color(_ agent: Agent?, else state: String, _ theme: Theme) -> Color {
         if let agent { return theme.color(AgentStatus(agent: agent, now: .now).tone) }
         return Color(
             hex: [
                 "running": theme.accent, "needs_permission": theme.attention,
                 "waiting_input": theme.attention, "done": theme.ok, "failed": theme.error,
-            ][session.state] ?? theme.text3)
+            ][state] ?? theme.text3)
     }
 }
 
@@ -201,7 +231,7 @@ private struct IdeaRow: View {
                         .foregroundStyle(Color(hex: theme.foreground)).help(idea.title)
                     Spacer(minLength: 0)
                     if let at = idea.touchedAt ?? idea.createdAt {
-                        Text(Self.age(at, now: now)).font(hint).foregroundStyle(Color(hex: theme.text3))
+                        Text(age(at, now: now)).font(hint).foregroundStyle(Color(hex: theme.text3))
                             .fixedSize()
                     }
                 }
@@ -221,15 +251,15 @@ private struct IdeaRow: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(idea.title)
     }
+}
 
-    /// `3m`, `5h`, `9d`
-    static func age(_ at: Double, now: Date) -> String {
-        let seconds = max(0, now.timeIntervalSince1970 - at / 1000)
-        return switch seconds {
-        case ..<3600: "\(max(1, Int((seconds / 60).rounded())))m"
-        case ..<86400: "\(Int((seconds / 3600).rounded()))h"
-        default: "\(Int((seconds / 86400).rounded()))d"
-        }
+/// `3m`, `5h`, `9d`
+func age(_ at: Double, now: Date) -> String {
+    let seconds = max(0, now.timeIntervalSince1970 - at / 1000)
+    return switch seconds {
+    case ..<3600: "\(max(1, Int((seconds / 60).rounded())))m"
+    case ..<86400: "\(Int((seconds / 3600).rounded()))h"
+    default: "\(Int((seconds / 86400).rounded()))d"
     }
 }
 

@@ -5,12 +5,15 @@ import Observation
 /// (shell/agents/ProposalCard.qml).
 @Observable
 final class ProposalModel {
-    /// Who proposed it: a project's intake, or a session.
+    /// Who proposed it: a project's intake, or a session. Or it was built from
+    /// a GitHub issue.
     enum Source: Equatable {
         case intake(project: Int)
         case session
+        case issue(IssueSource)
     }
 
+    /// Empty for an issue's.
     let agent: String
     let source: Source
     /// What the fields were filled from.
@@ -56,6 +59,8 @@ final class ProposalModel {
         isSpent = false
         arrived = .now
     }
+
+    var issue: IssueSource? { if case .issue(let issue) = source { issue } else { nil } }
 
     var isEdited: Bool {
         title != proposal.title || branch != proposal.branch || brief != proposal.brief
@@ -150,6 +155,7 @@ extension AgentModel {
     var card: ProposalModel? {
         let agent = selected == .intake ? intake.part?.agent : agent?.isHosted == true ? agent?.id : nil
         return agent.flatMap { proposals[$0] }.flatMap { $0.isSpent ? nil : $0 }
+            ?? (isBlankIntake ? issues.card : nil)
     }
 
     func updateProposals(of agents: [Agent]) {
@@ -164,6 +170,7 @@ extension AgentModel {
             propose(nil, of: agent, from: card.source)
         }
         propose(part.proposal, of: part.agent, from: .intake(project: project))
+        if issues.hide(intake.isStarted), selected == .intake { onFocus() }
     }
 
     private func propose(_ proposal: Proposal?, of agent: String, from source: ProposalModel.Source) {
@@ -177,32 +184,51 @@ extension AgentModel {
     }
 
     func removeProposal(of agent: String) {
+        guard let card = proposals.removeValue(forKey: agent), card.hasKeyboard else { return }
+        card.hasKeyboard = false
         // The keyboard would go with it.
-        if proposals.removeValue(forKey: agent)?.hasKeyboard == true { onFocus() }
+        if selected == tab(of: agent) { onFocus() }
     }
 
+    private func tab(of card: ProposalModel) -> Tab { card.issue == nil ? tab(of: card.agent) : .intake }
+
     func start(_ card: ProposalModel, inBackground: Bool) async {
+        let issue = card.issue?.number
+        if let issue, issues.starting.contains(issue) { return }
         guard let edited = card.begin() else { return }
-        let tab = tab(of: card.agent)
+        let tab = tab(of: card)
+        if let issue { issues.begin(issue) }
+        defer { if let issue { issues.end(issue) } }
+        let shown = self.card
         starts += 1
         let number = starts
         let wasConnected = isConnected
         say(nil, on: tab)
         do {
             // Its conversation ends with it.
-            if card.source != .session, try await !takeBackQueued() {
+            if case .intake = card.source, try await !takeBackQueued() {
                 throw CallError(message: "This conversation has ended: nothing was started.")
             }
             let id =
                 switch card.source {
                 case .intake(let project): try await backend.start(proposalOf: project, edited)
                 case .session: try await backend.start(proposalOf: card.agent, edited)
+                case .issue(let issue):
+                    try await backend.start(issue: issue.number, of: issue.project, edited)
                 }
-            let hadKeyboard = card.hasKeyboard
+            // What the user has gone on to keeps the keyboard.
+            let now = self.card
+            let hadKeyboard = card.hasKeyboard && now === card
+            let hasMovedOn =
+                now !== card && (now?.hasKeyboard == true || issue != nil && now != nil && now !== shown)
             card.started()
+            if let issue {
+                issues.started(issue, as: id, titled: edited.title)
+                foldBrief(of: id)
+            }
             if hadKeyboard { onFocus() }
             // Not when the user has gone elsewhere, or started another.
-            if inBackground || number != starts || selected != tab {
+            if inBackground || number != starts || selected != tab || hasMovedOn {
                 note("Started “\(edited.title)” in the background.", on: tab)
             } else {
                 show(id)
@@ -214,7 +240,7 @@ extension AgentModel {
             }
             card.failed(why)
             // Nothing shows the card's own.
-            if proposals[card.agent] !== card { say(why, on: tab) }
+            if issue == nil ? proposals[card.agent] !== card : issues.card !== card || intake.isStarted { say(why, on: tab) }
         }
     }
 
@@ -224,13 +250,18 @@ extension AgentModel {
         // The newer one is not what they closed: it is shown.
         if card.newer != nil { return card.takeNewer() }
         guard let proposal = card.beginClosing() else { return }
-        attempt(on: tab(of: card.agent)) { backend in
+        if let issue = card.issue {
+            issues.drop(issue.number)
+            return onFocus()
+        }
+        attempt(on: tab(of: card)) { backend in
             do {
                 switch card.source {
                 case .intake(let project):
                     try await backend.dismiss(proposalOf: project, at: proposal.proposedAt)
                 case .session:
                     try await backend.dismiss(proposalOf: card.agent, at: proposal.proposedAt)
+                case .issue: break
                 }
                 card.closed(proposal, true)
             } catch {
