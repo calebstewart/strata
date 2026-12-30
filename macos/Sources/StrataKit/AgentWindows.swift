@@ -4,6 +4,12 @@ import SwiftUI
 /// The agent windows: one per project, an ordinary window that AeroSpace
 /// tiles. Closing one never stops an agent.
 public final class AgentWindows {
+    /// The key was pressed in Home, which has no agents of its own, or
+    /// outside every project.
+    public var onNoProject: () -> Void = {}
+    /// The session the user looks at changed.
+    public var onLook: () -> Void = {}
+
     private let backend: any AgentBackend
     private let theme: Theme
     /// Shows a project that is not on screen, without a terminal of its own.
@@ -22,6 +28,12 @@ public final class AgentWindows {
         self.backend = backend
         self.theme = theme
         self.onOpenProject = onOpenProject
+    }
+
+    /// The session of the window that has the keyboard.
+    public var looking: String? {
+        guard NSApp.isActive, let window = windows.values.first(where: \.isKeyWindow) else { return nil }
+        return window.model.agent?.id
     }
 
     /// Its keys work while an agent window has the keyboard.
@@ -51,8 +63,7 @@ public final class AgentWindows {
     /// has the keyboard.
     public func toggle(project id: Int?) {
         guard let id, let project = projects.first(where: { $0.id == id }), !project.home else {
-            // Home has no agents of its own.
-            return NSSound.beep()
+            return onNoProject()
         }
         if let window = windows[id], window.isKeyWindow, NSApp.isActive {
             window.close()
@@ -84,6 +95,7 @@ public final class AgentWindows {
         model.update(agents)
         let window = AgentWindow(model: model, theme: theme)
         window.onClose = { [weak self] in self?.closed(project.id) }
+        window.onLook = { [weak self] in self?.onLook() }
         windows[project.id] = window
         // AeroSpace tiles only the windows of an app with a Dock icon.
         NSApp.setActivationPolicy(.regular)
@@ -99,6 +111,7 @@ public final class AgentWindows {
 final class AgentWindow: NSWindow, NSWindowDelegate {
     let model: AgentModel
     var onClose: () -> Void = {}
+    var onLook: () -> Void = {}
     private weak var reply: ReplyTextView?
     private let buttons = WindowButtons()
 
@@ -128,7 +141,10 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
         // Or the window would be as big as its text.
         view.sizingOptions = []
         contentView = view
-        model.onFocus = { [weak self] in self?.focusReply() }
+        model.onFocus = { [weak self] in
+            self?.focusReply()
+            self?.onLook()
+        }
         center()
     }
 
@@ -152,6 +168,8 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
         reply.keyDown(with: event)
     }
 
+    func windowDidBecomeKey(_ notification: Notification) { onLook() }
+    func windowDidResignKey(_ notification: Notification) { onLook() }
     func windowWillClose(_ notification: Notification) { onClose() }
     func windowWillEnterFullScreen(_ notification: Notification) { buttons.width = 16 }
     func windowWillExitFullScreen(_ notification: Notification) { buttons.width = 84 }

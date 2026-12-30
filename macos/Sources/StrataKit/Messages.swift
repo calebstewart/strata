@@ -17,7 +17,7 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
         var spans: [Span]?
     }
 
-    nonisolated struct Request: Decodable, Equatable, Sendable {
+    public nonisolated struct Request: Decodable, Equatable, Sendable {
         nonisolated struct Question: Decodable, Equatable, Sendable {
             nonisolated struct Option: Decodable, Equatable, Sendable {
                 var label: String
@@ -52,6 +52,11 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
         var canAlwaysAllow: Bool?
         /// The plan is the design the agent has open.
         var ownDesign: Bool?
+        var agent: String?
+        var agentName: String?
+        var projectId: Int?
+        var projectName: String?
+        var askedAt: Double?
     }
 
     nonisolated struct Held: Decodable, Equatable, Sendable {

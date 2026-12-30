@@ -94,7 +94,7 @@ private struct CardButton: View {
 }
 
 /// Puts its views in rows, as many as they need.
-private struct Flow: Layout {
+struct Flow: Layout {
     var spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -207,7 +207,7 @@ struct RequestCard: View {
     @ViewBuilder private var input: some View {
         let shown = model.shown
         InputText(
-            main: shown.main, rest: shown.rest, style: RowStyle(theme),
+            text: InputText.text(shown.main, shown.rest, RowStyle(theme)), style: RowStyle(theme),
             // A plan is read here, not in a viewer.
             most: model.kind == .plan ? 480 : 320, onKey: onKey)
         if request.truncated == true {
@@ -357,9 +357,8 @@ struct RequestCard: View {
 
 /// What a tool runs with, as plain text that can be selected. It scrolls once
 /// it is long.
-private struct InputText: NSViewRepresentable {
-    let main: String
-    let rest: [RequestModel.Field]
+struct InputText: NSViewRepresentable {
+    let text: NSAttributedString
     let style: RowStyle
     let most: CGFloat
     let onKey: (NSEvent) -> Void
@@ -391,7 +390,6 @@ private struct InputText: NSViewRepresentable {
     func updateNSView(_ scroll: InputScroll, context: Context) {
         guard let view = scroll.documentView as? RowTextView else { return }
         view.onKey = onKey
-        let text = text
         guard text != context.coordinator.text else { return }
         context.coordinator.text = text
         context.coordinator.measured = nil
@@ -407,7 +405,9 @@ private struct InputText: NSViewRepresentable {
         return CGSize(width: width, height: min(most, context.coordinator.measured?.height ?? 0))
     }
 
-    private var text: NSAttributedString {
+    static func text(
+        _ main: String, _ rest: [RequestModel.Field], _ style: RowStyle
+    ) -> NSAttributedString {
         let layout = NSMutableParagraphStyle()
         layout.lineBreakMode = .byCharWrapping
         let text = NSMutableAttributedString()
@@ -428,7 +428,7 @@ private struct InputText: NSViewRepresentable {
 }
 
 /// Scrolls the conversation when it has nothing to scroll itself.
-private final class InputScroll: NSScrollView {
+final class InputScroll: NSScrollView {
     private var passes = false
 
     override func layout() {

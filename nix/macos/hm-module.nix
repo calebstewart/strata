@@ -100,8 +100,9 @@ in
       palette of projects, windows, apps, power actions and keep awake, on
       {option}`binds.palette`, the clipboard's history, on
       {option}`binds.clipboard`, a project's agent window, on
-      {option}`binds.agent-window`, the cards of timers that rang, and the
-      status line.
+      {option}`binds.agent-window`, the inbox of every project's agents, on
+      {option}`binds.inbox`, the cards of timers that rang, and the status
+      line.
     '';
   };
 
@@ -199,6 +200,11 @@ in
             "SHIFT"
           ];
           app = if app.enable then "agents" else null;
+        };
+        programs.strata.binds.inbox = lib.mapAttrs (_: lib.mkDefault) {
+          enable = app.enable || cfg.binds.inbox.aerospace != null;
+          key = "a";
+          app = if app.enable then "inbox" else null;
         };
       })
 

@@ -3,7 +3,7 @@ import Testing
 
 @testable import StrataKit
 
-private func decode<Value: Decodable>(_ json: String) throws -> Value {
+func decode<Value: Decodable>(_ json: String) throws -> Value {
     try JSONDecoder().decode(Value.self, from: Data(json.utf8))
 }
 
@@ -298,11 +298,12 @@ private func prompt(_ id: String, _ text: String = "hi") throws -> Item {
 }
 
 /// Records what it is asked, and answers at once.
-private final class FakeAgents: AgentBackend {
+final class FakeAgents: AgentBackend {
     var calls: [String] = []
     var refusal: CallError?
     var given: [String] = []
     var whole: FullCall?
+    var past: History?
     var answers: [RequestAnswer] = []
     /// Someone else answered first.
     var isLate = false
@@ -319,7 +320,10 @@ private final class FakeAgents: AgentBackend {
 
     func follow(agent: String) async throws { try call("follow \(agent)") }
     func unfollow(agent: String) async throws { try call("unfollow \(agent)") }
-    func history(of agent: String, limit: Int) async throws -> History { throw CallError(message: "") }
+    func history(of agent: String, limit: Int) async throws -> History {
+        guard let past else { throw CallError(message: "") }
+        return past
+    }
     func whole(call: String, of agent: String) async throws -> FullCall {
         try self.call("whole \(call)")
         return whole ?? FullCall()
@@ -338,7 +342,7 @@ private final class FakeAgents: AgentBackend {
     func stop(agent: String) async throws { try call("stop \(agent)") }
     func forget(agent: String) async throws { try call("forget \(agent)") }
     func rename(agent: String, to title: String) async throws { try call("rename \(agent) \(title)") }
-    func resumeAtReset(agent: String, _ on: Bool) async throws {}
+    func resumeAtReset(agent: String, _ on: Bool) async throws { try call("resume \(agent) \(on)") }
     func answer(_ answer: RequestAnswer) async throws -> Bool {
         answers.append(answer)
         if let refusal { throw refusal }

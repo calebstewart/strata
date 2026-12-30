@@ -246,6 +246,7 @@ let
             "palette"
             "clipboard"
             "agents"
+            "inbox"
           ]
         );
         default = null;

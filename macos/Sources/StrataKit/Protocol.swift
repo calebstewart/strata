@@ -68,7 +68,9 @@ public nonisolated struct AeroSpace: Codable, Equatable, Sendable {
 public nonisolated struct Agent: Decodable, Equatable, Sendable {
     nonisolated struct Live: Decodable, Equatable, Sendable {
         nonisolated struct Held: Decodable, Equatable, Sendable {
+            var key: String?
             var from: String?
+            var canDeliver: Bool?
         }
         nonisolated struct Queued: Decodable, Equatable, Sendable {
             var uuid: String?
@@ -130,6 +132,8 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
     var state: String
     var detail: String?
     var updatedAt: Double?
+    /// When it came into its state.
+    var since: Double?
     /// strata runs it, so it can be talked to here.
     var hosted: Bool?
     var handedOffAt: Double?
@@ -160,13 +164,15 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
 
 /// The parts of the daemon's state the app follows.
 public nonisolated struct Parts: Decodable, Sendable {
-    public static let names = ["projects", "aerospace", "timers", "ringing", "agents", "awake"]
+    public static let names = ["projects", "aerospace", "timers", "ringing", "agents", "agentRequests", "awake"]
 
     public var projects: [Project]?
     public var aerospace: AeroSpace?
     public var timers: [RunningTimer]?
     public var ringing: [RungTimer]?
     public var agents: [Agent]?
+    /// What hosted agents wait on the user for, oldest first.
+    public var agentRequests: [Item.Request]?
     public var awake: Awake?
 }
 

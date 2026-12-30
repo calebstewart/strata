@@ -87,7 +87,7 @@ final class RequestModel {
     var isOneQuestion: Bool { kind == .question && questions.count == 1 }
 
     /// A click on one option answers it all.
-    private var isOneChoice: Bool { isOneQuestion && questions[0].multiSelect != true }
+    var isOneChoice: Bool { isOneQuestion && questions[0].multiSelect != true }
 
     var takesChoices: Bool { kind == .question && !isOneChoice }
     var hasChosen: Bool { !choices.isEmpty && !choices.contains(where: \.isEmpty) }

@@ -3,8 +3,8 @@ import StrataKit
 
 // Strata.app: strata's surfaces on macOS. It draws the daemon's state and
 // keeps none but the clipboard's history and unsent replies, so it can restart
-// at any time. So far, the palette, the timers' cards, the status line and
-// the agent windows (#601).
+// at any time. So far, the palette, the timers' cards, the status line,
+// the agent windows and the inbox (#601).
 
 var config = Config()
 var showPalette = false
@@ -93,6 +93,28 @@ let agentWindows = AgentWindows(backend: daemon, theme: config.theme) { project 
     }
 }
 
+let notices = SystemNotices.start(backend: daemon)
+notices?.looking = { agentWindows.looking }
+notices?.onOpen = { project, agent in
+    Task { await agentWindows.open(project: project, agent: agent) }
+}
+agentWindows.onLook = { notices?.look() }
+
+let inbox = InboxModel(backend: daemon, theme: config.theme)
+let inboxPanel = InboxPanel(model: inbox, theme: config.theme)
+inbox.onOpenChange = { open in
+    if open, let screen = focusedScreen(aerospace) {
+        inboxPanel.show(on: screen)
+    } else {
+        inboxPanel.orderOut(nil)
+    }
+}
+agentWindows.onNoProject = { inbox.toggle() }
+inbox.onOpenProject = { try await daemon.show(project: $0) }
+inbox.onOpenSession = { project, agent in
+    Task { await agentWindows.open(project: project, agent: agent) }
+}
+
 palette.onOpenChange = { open in
     if open, let screen = focusedScreen(aerospace) {
         panel.show(on: screen)
@@ -105,6 +127,7 @@ daemon.onConnected = { connected in
     palette.update(connected: connected)
     statusLine?.update(connected: connected)
     agentWindows.update(connected: connected)
+    inbox.update(connected: connected)
     // A daemon that restarts forgets them, and could not be told an answer.
     if !connected { ringing.update([]) }
 }
@@ -116,6 +139,8 @@ daemon.onParts = { parts in
     if let rung = parts.ringing { ringing.update(rung) }
     statusLine?.update(parts)
     agentWindows.update(parts)
+    inbox.update(parts)
+    notices?.update(parts)
     if let project = showAgents {
         showAgents = nil
         agentWindows.toggle(project: project)
@@ -133,6 +158,7 @@ for bind in config.binds {
         switch bind.app {
         case .palette: { palette.toggle() }
         case .clipboard: { palette.toggle(.clipboard) }
+        case .inbox: { inbox.toggle() }
         case .agents:
             { agentWindows.toggle(project: aerospace?.monitors.first(where: \.focused)?.project) }
         }
