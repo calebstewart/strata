@@ -14,6 +14,7 @@ final class FakeReviews {
     var unreadable: CallError?
     var transcriptOnly = false
     let notes = FakeReviewNotes()
+    let pulls = FakePulls()
     /// Holds a read back until it is over.
     var onRead: () async -> Void = {}
     var onAct: () async -> Void = {}

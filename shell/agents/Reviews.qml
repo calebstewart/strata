@@ -15,9 +15,10 @@ pragma Singleton
 // A pull request (#246) is two steps, so it is confirmed: `draft` writes
 // its title and body (strata-core asks a model) and changes nothing; the
 // surface shows them, and `act("pullRequest", ...)` then pushes and opens
-// exactly that.
+// exactly that, `draft.draft` being its number.
 //
 //   Reviews.draft(agent, (err, draft) => ...)
+//   Reviews.act("pullRequest", agent, done, { draft: draft.draft })
 import Quickshell
 import QtQuick
 import ".."
@@ -40,14 +41,14 @@ Singleton {
         return !!running[id];
     }
 
-    // Starts `action` on `agent` (an `agents` part entry); false if one is
-    // on its way for it already.
-    function act(action, agent, done) {
+    // Starts `action` on `agent` (an `agents` part entry), with `params` of
+    // its own, if any; false if one is on its way for it already.
+    function act(action, agent, done, params) {
         const id = agent.id;
         if (running[id] || !methods[action])
             return false;
         running = Object.assign({}, running, { [id]: action });
-        StrataState.call(methods[action], { id: id }, (err, result) => {
+        StrataState.call(methods[action], Object.assign({ id: id }, params ?? {}), (err, result) => {
             const left = Object.assign({}, running);
             delete left[id];
             running = left;
@@ -81,7 +82,19 @@ Singleton {
         const commits = d.commits === 1 ? "1 commit" : d.commits + " commits";
         if (d.existing)
             return "Push " + commits + " to " + d.branch + "'s pull request #" + d.existing.number + "?";
-        return "Push " + d.branch + " to origin and open a pull request into " + d.base + "?";
+        return "Push " + d.branch + " to origin and open a pull request of " + commits + " into " + d.base + "?";
+    }
+
+    // What goes with it that the diff does not show, or "": commits of the
+    // checkout's branch that origin does not have.
+    function unseenText(d) {
+        const n = d?.unseen?.commits ?? 0;
+        if (n === 0)
+            return "";
+        const named = (d.unseen.subjects ?? []).map(s => "“" + s + "”");
+        if (n > named.length)
+            named.push((n - named.length) + " more");
+        return "Includes " + (n === 1 ? "1 commit" : n + " commits") + " that Changes does not show, which origin's " + d.base + " does not have: " + named.join(", ");
     }
 
     function describe(action, agent, r) {

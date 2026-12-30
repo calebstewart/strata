@@ -252,6 +252,15 @@ public final class InboxModel {
     /// Whether the key is one of the inbox's.
     @discardableResult
     public func press(_ key: Key, isRepeat: Bool = false) -> Bool {
+        if review.pullRequest.isOpen, key != .letter("o") {
+            // Reading on does not close the card.
+            if key == .space {
+                _ = review.pullRequest.page(1)
+                return true
+            }
+            review.pullRequest.cancel()
+            if key == .escape { return true }
+        }
         if key != .letter("x"), !review.isAskingAgain(key) { review.forgetAsk() }
         switch key {
         case .escape: close()
@@ -280,7 +289,9 @@ public final class InboxModel {
         case .letter("r") where row.isResumable: resume(row)
         case .letter("d") where row.isReviewable: openChanges(row)
         case .letter(let letter) where row.isReviewable && ReviewAction(key: letter) != nil:
-            guard let agent = row.agent, let action = ReviewAction(key: letter) else { return false }
+            guard let agent = row.agent, let action = ReviewAction(key: letter),
+                action != .pullRequest || review.canPullRequest(agent.id)
+            else { return false }
             status = nil
             review.act(action, on: agent) { [weak self] in self?.isOpen == true && self?.selected == row.id }
         case .space where row.group == .failed: toggleTail(row)
@@ -305,7 +316,7 @@ public final class InboxModel {
 
     private func openChanges(_ row: Row) {
         guard let project = row.project, let agent = row.agentID else {
-            status = "This agent is in no project, so it has no agent window; m, r, x and z work here."
+            status = "This agent is in no project, so it has no agent window; m, r, o, x and z work here."
             return
         }
         close()

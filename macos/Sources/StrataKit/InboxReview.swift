@@ -1,7 +1,7 @@
 import Foundation
 
 /// The inbox's review of done agents: how much each changed, and merge,
-/// rebase, dismiss and discard (shell/inbox/Inbox.qml). As in the window, it
+/// rebase, pull request, dismiss and discard (shell/inbox/Inbox.qml). As in the window, it
 /// acts only on what the row shows.
 @Observable
 final class InboxReview {
@@ -27,6 +27,9 @@ final class InboxReview {
     /// What it is asking the daemon about first, by agent.
     private var checking: [String: ReviewAction] = [:]
     private(set) var notice: ReviewNotice?
+    /// The pull request that a second `o` sends, and of what agent.
+    let pullRequest: PullRequestAsk
+    @ObservationIgnored private var asked: Agent?
     @ObservationIgnored private let backend: any ReviewBackend
     private let reviews: Reviews
     @ObservationIgnored private let settling: Duration
@@ -35,10 +38,18 @@ final class InboxReview {
         self.backend = backend
         self.reviews = reviews
         self.settling = settling
+        pullRequest = PullRequestAsk(backend: backend, reviews: reviews, settling: settling)
     }
 
     func stat(of agent: String?) -> Diff.Stat? { agent.flatMap { known[$0]?.stat } }
-    func isBusy(_ agent: String?) -> Bool { agent.map { checking[$0] != nil || reviews.isBusy($0) } ?? false }
+    func isBusy(_ agent: String?) -> Bool {
+        guard let agent else { return false }
+        return checking[agent] != nil || reviews.isBusy(agent)
+            || pullRequest.agent == agent && pullRequest.isChecking
+    }
+    /// The notes on the branch of the pull request that is shown.
+    var unsent: UnsentNotes { pullRequest.agent.map(reviews.notes.unsent) ?? UnsentNotes() }
+    func canPullRequest(_ agent: String?) -> Bool { stat(of: agent)?.canPullRequest == true }
     /// What it would lose is shown, and a second `x` discards it.
     func isAsking(_ agent: String?) -> Bool { ask?.losses != nil && ask?.agent.id == agent }
 
@@ -50,7 +61,8 @@ final class InboxReview {
             let again = notice.map { $0.text + " " } ?? ""
             return ReviewNotice(text: again + losses.question(branch) + (ask.unsent.loss.map { " " + $0 } ?? ""), isError: true)
         }
-        return notice
+        // The card says it, but for what failed since it came up.
+        return pullRequest.isOpen && notice?.isError != true ? nil : notice
     }
 
     // MARK: From the daemon
@@ -64,6 +76,7 @@ final class InboxReview {
         if let old = notesAsk?.agent, isMoved || !done.contains(where: { $0.id == old.id && $0.updatedAt == old.updatedAt }) {
             forgetAsk()
         }
+        followPullRequest(done, isMoved: isMoved)
         for agent in done {
             guard let id = agent.id, known[id] == nil || known[id]?.at != agent.updatedAt else { continue }
             known[id, default: Known()].at = agent.updatedAt
@@ -76,9 +89,23 @@ final class InboxReview {
     }
 
     private func take(_ stat: Diff.Stat?, of id: String) {
-        guard known[id]?.stat != stat else { return }
+        let old = known[id]?.stat
+        guard old != stat else { return }
         known[id, default: Known()].stat = stat
+        if let old, let stat, old.isSame(as: stat) { return }
         known[id]?.shownAt = .now
+    }
+
+    private func followPullRequest(_ done: [Agent], isMoved: Bool) {
+        guard let asked, pullRequest.isOpen else { return }
+        if !done.contains(where: { $0.id == asked.id && $0.updatedAt == asked.updatedAt }) {
+            pullRequest.cancel()
+            notice = ReviewNotice(
+                text: "“\(asked.title ?? "The agent")” did something meanwhile, so its pull request was not sent.",
+                isError: true)
+        } else if isMoved {
+            pullRequest.moved()
+        }
     }
 
     // MARK: From the user
@@ -94,6 +121,7 @@ final class InboxReview {
 
     /// Another row is selected.
     func leave() {
+        pullRequest.cancel()
         forgetAsk()
         notice = nil
     }
@@ -101,14 +129,16 @@ final class InboxReview {
     /// `isLooking`: the row is still the selected one, once it is over.
     func act(_ action: ReviewAction, on agent: Agent, isLooking: @escaping () -> Bool) {
         guard let id = agent.id, !isBusy(id) else { return }
-        let asked = notesAsk?.agent.id == id ? notesAsk?.asked : nil
+        if action == .pullRequest { return pullRequest(of: agent, id, isLooking) }
+        pullRequest.cancel()
+        let agreed = notesAsk?.agent.id == id ? notesAsk?.asked : nil
         if action == .discard {
             if notesAsk != nil { forgetAsk() }
             return discard(agent, id, isLooking)
         }
         forgetAsk()
         notice = nil
-        guard agrees(to: action, on: agent, id, asked) else { return }
+        guard agrees(to: action, on: agent, id, agreed) else { return }
         let unsent = reviews.notes.unsent(of: id)
         let seen = known[id]
         guard let stat = seen?.stat, let seen else {
@@ -133,7 +163,7 @@ final class InboxReview {
             let fresh = await read(id)
             checking[id] = nil
             // Nor may the row have shown another figure meanwhile.
-            if case .success(stat) = fresh, known[id]?.shownAt == seen.shownAt,
+            if case .success(let now) = fresh, now.isSame(as: stat), known[id]?.shownAt == seen.shownAt,
                 unsent == reviews.notes.unsent(of: id)
             {
                 return start(action, on: agent, id, isLooking)
@@ -158,11 +188,12 @@ final class InboxReview {
         case .failure(let error): say(ReviewNotice(text: error.message, isError: true), of: agent, isLooking())
         case .success(let stat):
             if let id = agent.id { take(stat, of: id) }
-            let now = "\(agent.branch ?? "The branch") has \(stat.text) now. "
+            let now = Self.now(agent, stat)
             let unsent = agent.id.map(reviews.notes.unsent) ?? UnsentNotes()
-            if isLooking(), !unsent.isEmpty { return ask(action, on: agent, unsent, now) }
+            // A pull request's card says it itself.
+            if isLooking(), !unsent.isEmpty, action != .pullRequest { return ask(action, on: agent, unsent, now + " ") }
             say(
-                ReviewNotice(text: now + "Press \(action.key) again to \(action.verb).", isError: true), of: agent,
+                ReviewNotice(text: "\(now) Press \(action.key) again to \(action.verb).", isError: true), of: agent,
                 isLooking())
         }
     }
@@ -187,6 +218,34 @@ final class InboxReview {
         if asked.at.duration(to: .now) >= settling { return true }
         ask(action, on: agent, unsent, at: asked.at)
         return false
+    }
+
+    private static func now(_ agent: Agent, _ stat: Diff.Stat) -> String {
+        "\(agent.branch ?? "The branch") has \(stat.text) now."
+    }
+
+    private func pullRequest(of agent: Agent, _ id: String, _ isLooking: @escaping () -> Bool) {
+        guard let seen = known[id], let stat = seen.stat, stat.canPullRequest == true else { return }
+        forgetAsk()
+        guard pullRequest.agent == id || seen.shownAt.duration(to: .now) >= settling else {
+            return finish(.pullRequest, on: agent, .success(stat), isLooking)
+        }
+        asked = agent
+        pullRequest.press(
+            id,
+            on: .init(
+                check: { [self] in
+                    let fresh = try await backend.diffStat(of: id)
+                    if fresh.isSame(as: stat), known[id]?.shownAt == seen.shownAt { return nil }
+                    return { [self] in
+                        take(fresh, of: id)
+                        return Self.now(agent, fresh)
+                    }
+                },
+                say: { [self] in if let notice = $0 { say(notice, of: agent, isLooking()) } else { notice = nil } },
+                onSent: { [self] in
+                    Task { if let stat = try? await backend.diffStat(of: id) { take(stat, of: id) } }
+                }))
     }
 
     private func discard(_ agent: Agent, _ id: String, _ isLooking: @escaping () -> Bool) {

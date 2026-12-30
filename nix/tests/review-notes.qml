@@ -358,9 +358,19 @@ Rectangle {
             compare(Reviews.acted, []);
             compare(review.prDraft.title, "Fix it");
             compare(page.all(review, "pullRequestCard", []).length, 1);
+            compare(page.all(review, "pullRequestUnseen", []).length, 0);
+            // Commits the diff does not show are named.
+            keyClick(Qt.Key_Escape);
+            Reviews.unseen = { commits: 1, subjects: ["Mine"] };
+            keyClick(Qt.Key_O);
+            compare(page.all(review, "pullRequestUnseen", [])[0].text, "Includes Mine");
+            keyClick(Qt.Key_Escape);
+            Reviews.unseen = { commits: 0, subjects: [] };
+            keyClick(Qt.Key_O);
             // The second sends it.
             keyClick(Qt.Key_O);
             compare(Reviews.acted, ["pullRequest"]);
+            compare(Reviews.params, { draft: 3 });
             compare(review.prDraft, null);
             // Esc only closes the card; another key closes it too.
             const leaves = page.leaves;

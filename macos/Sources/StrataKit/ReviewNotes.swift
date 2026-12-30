@@ -116,6 +116,9 @@ struct UnsentNotes: Equatable {
             + (canSend && !notes.isEmpty ? ", or s to send them." : ".")
     }
 
+    /// Beside what is asked, which does not wait for them.
+    var hints: [String] { notes.isEmpty && isWriting ? ["the note you are writing is not saved"] : parts }
+
     /// What goes with the agent, if anything.
     var loss: String? {
         let what = [

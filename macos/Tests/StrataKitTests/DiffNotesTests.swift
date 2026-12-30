@@ -774,6 +774,132 @@ private struct Seeded: RandomNumberGenerator {
         #expect(backend.reviews.calls.isEmpty)
     }
 
+    private func offered(_ files: [Diff.File]) -> Diff {
+        var diff = diff(files)
+        diff.canPullRequest = true
+        return diff
+    }
+
+    @Test func aPullRequestsCardAndTheNotesQuestionAreTwoThings() async throws {
+        backend.reviews.diff = offered([a, b])
+        let pulls = backend.reviews.pulls
+        let review = try await open()
+        await pause(520)
+        _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "Why c?")
+        // The question, then `o`: it is not agreed to, and gone.
+        type("m")
+        #expect(review.message?.text.hasPrefix("1 review note not sent. Press m") == true)
+        await pause(520)
+        type("o")
+        await until { review.ask.shown != nil }
+        #expect(review.message == nil && backend.reviews.calls.isEmpty)
+        #expect(review.ask.shown?.draft.hint(unsent: review.notes.unsent.hints)
+            == "o/r · 1 review note not sent · press o again to open it on GitHub, Esc to cancel")
+        // The card, then `m`: it closes, and the question starts over.
+        await pause(520)
+        type("m")
+        #expect(!review.ask.isOpen && review.message?.text.hasPrefix("1 review note not sent. Press m") == true)
+        await pause(520)
+        type("o")
+        await until { review.ask.shown != nil }
+        type("m")
+        await pause()
+        #expect(pulls.sent.isEmpty && backend.reviews.calls.isEmpty && !review.ask.isOpen)
+        type("k")
+        // What clears one clears the other. Send now can't, here.
+        var sending: Set<Int> = []
+        review.notes.canSend = { sending.isEmpty }
+        let clearing: [(String, () throws -> Void)] = [
+            ("a key", { type("j") }), ("a file", { review.select(review.files.first { $0 != review.selected }!) }),
+            ("a line", { review.list.onClick(.line(0, extends: false)) }),
+            ("a note's key", { key("\t") }), ("a bracket", { type("]") }),
+            ("the daemon", { model.update(connected: false); model.update(connected: true) }),
+            ("the conversation", { model.showChanges(false); model.showChanges(true) }),
+            ("work", { try update(1, state: "running"); try update(1) }),
+            ("Send now", { sending.insert(1); review.notes.send() }),
+        ]
+        for (what, clear) in clearing {
+            await until { !review.isLoading && window.firstResponder === review.list }
+            await pause(520)
+            type("m")
+            #expect(review.message?.text.contains("not sent") == true, "\(what)")
+            try clear()
+            #expect(review.message?.text.contains("not sent") != true, "\(what)")
+            await until { !review.isLoading && window.firstResponder === review.list }
+            await pause(520)
+            type("o")
+            await until { review.ask.shown != nil }
+            try clear()
+            #expect(!review.ask.isOpen, "\(what)")
+        }
+        #expect(pulls.sent.isEmpty && backend.reviews.calls.isEmpty)
+        // It goes with notes unsent, which stay. The card counts along.
+        await until { !review.isLoading && window.firstResponder === review.list }
+        await pause(520)
+        type("o")
+        await until { review.ask.shown != nil }
+        _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "another")
+        #expect(review.ask.isOpen && review.notes.unsent.hints == ["2 review notes not sent"])
+        await pause(520)
+        type("o")
+        await until { pulls.sent.count == 1 }
+        #expect(fake.all.count == 2)
+    }
+
+    @Test func aPullRequestAskedForAtOnceIsNoQuestionOfTheNotes() async throws {
+        backend.reviews.diff = offered([a])
+        _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "Why c?")
+        let review = try await open()
+        type("o")
+        #expect(review.message?.text == "The changes have only just come up. Press o again to write the pull request.")
+        // One being written in Changes is counted too.
+        await pause(520)
+        key("\t")
+        type("c")
+        type("half")
+        #expect(review.notes.unsent.hints == ["1 review note not sent", "1 being written"])
+        // `o` in the note is a letter.
+        type("o")
+        #expect(!review.ask.isOpen && review.notes.text == "halfo")
+        review.list.takeKeyboard()
+        type("o")
+        await until { review.ask.shown != nil }
+        // Going on with the note closes the card.
+        type("c")
+        #expect(!review.ask.isOpen && field != nil)
+    }
+
+    @Test func theInboxKeepsThemApartToo() async throws {
+        let inbox = InboxModel(backend: backend, theme: Theme(), reviews: reviews, settling: .milliseconds(100))
+        backend.reviews.stat = .init(files: 1, insertions: 1, deletions: 0, canPullRequest: true)
+        inbox.update(connected: true)
+        var parts = Parts()
+        parts.agents = [
+            try decode(
+                #"{"id":"a","title":"T","projectId":2,"hosted":true,"state":"done","awaitingReview":true,"updatedAt":0,"worktree":"/w","branch":"b"}"#)
+        ]
+        inbox.update(parts)
+        inbox.open()
+        await until { inbox.review.stat(of: "a") != nil }
+        _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "Why c?")
+        let card = inbox.review.pullRequest
+        inbox.press(.letter("o"))
+        #expect(inbox.review.message?.text.contains("not sent") != true)
+        for _ in 0..<2 {
+            await pause(120)
+            inbox.press(.letter("m"))
+            #expect(!card.isOpen && inbox.review.message?.text.hasPrefix("1 review note not sent. Press m") == true)
+            await pause(120)
+            inbox.press(.letter("o"))
+            await until { card.shown != nil }
+            #expect(inbox.review.message == nil && inbox.review.unsent.hints == ["1 review note not sent"])
+        }
+        #expect(backend.reviews.calls.isEmpty && backend.reviews.pulls.sent.isEmpty)
+        await pause(120)
+        inbox.press(.letter("o"))
+        await until { backend.reviews.pulls.sent.count == 1 }
+    }
+
     @Test func deletingSaysThatNotesGo() async throws {
         _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "Why c?")
         model.select(.agent("a"))

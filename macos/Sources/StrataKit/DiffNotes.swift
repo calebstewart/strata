@@ -507,6 +507,7 @@ final class DiffNotes {
     /// Goes to the note that is being written.
     func showDraft() {
         guard let draft, let review else { return }
+        review.forgetAsk()
         if !isWritingHere, let file = draftPlace?.file ?? review.files.first(where: { $0.path == draft.path }) {
             review.select(file)
         }
@@ -585,6 +586,8 @@ final class DiffNotes {
 
     func send() {
         guard !notes.isEmpty else { return }
+        // What it says would be behind the card.
+        review?.forgetAsk()
         guard canSend() else {
             review?.say(ReviewNotice(text: "The notes can't go now: the agent waits for an answer, or something else is being sent.", isError: true))
             return

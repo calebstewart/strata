@@ -35,6 +35,8 @@ final class ReviewModel {
     private var notesAsk: NotesAsk?
     /// Asked for, while the daemon is asked whether it is still what is shown.
     private(set) var checking: ReviewAction?
+    /// The pull request that a second `o` sends.
+    let ask: PullRequestAsk
 
     /// Draws the selected file. It keeps its place while something else shows.
     @ObservationIgnored let list: DiffList
@@ -42,6 +44,8 @@ final class ReviewModel {
     let notes: DiffNotes
     /// Goes back to the conversation.
     @ObservationIgnored var onLeave: () -> Void = {}
+    /// Opens a page in the browser.
+    @ObservationIgnored var onBrowse: (URL) -> Void = { _ in }
     /// Something failed while the changes were not shown.
     @ObservationIgnored var onLateError: (String) -> Void = { _ in }
     /// The notes that go with `losses`.
@@ -70,6 +74,7 @@ final class ReviewModel {
         self.backend = backend
         self.reviews = reviews
         self.settling = settling
+        ask = PullRequestAsk(backend: backend, reviews: reviews, settling: settling)
         list = DiffList(style: RowStyle(theme))
         notes = DiffNotes(agent: id, store: reviews.notes, backend: backend, list: list, theme: theme)
         list.onKey = { [weak self] in self?.press($0, isRepeat: $1) ?? false }
@@ -79,7 +84,10 @@ final class ReviewModel {
     var branch: String { info.branch ?? info.name ?? "the branch" }
     var target: String { diff?.target ?? "its checkout's branch" }
     var isWorking: Bool { AgentStatus(agent: info, now: .now).isBusy }
-    var isActing: Bool { checking != nil || reviews.isBusy(agent) }
+    var isActing: Bool { checking != nil || ask.isChecking || reviews.isBusy(agent) }
+    var canPullRequest: Bool { diff?.canPullRequest == true }
+    /// The one last opened from the branch.
+    var pullRequest: PullRequest? { diff?.pullRequest ?? info.pullRequest }
     var index: Int? { files.firstIndex { $0 == selected } }
     var file: Diff.File? { index.flatMap { diff?.files[$0] } }
 
@@ -137,7 +145,12 @@ final class ReviewModel {
         let isSame = diff?.isSameWork(as: new) ?? false
         if !isSame {
             shownAt = .now
+            let wasAsking = ask.isOpen
             forgetAsk()
+            if wasAsking {
+                notice = ReviewNotice(
+                    text: "\(Self.changed) Press o again to \(ReviewAction.pullRequest.verb).", isError: true)
+            }
         }
         guard diff != new else { return }
         // One kept from before is shown with the first changes.
@@ -165,7 +178,7 @@ final class ReviewModel {
     }
 
     /// What was asked was about the notes there were.
-    func notesChanged() { if let notesAsk, notesAsk.unsent != notes.unsent { forgetAsk() } }
+    func notesChanged() { if let notesAsk, notesAsk.unsent != notes.unsent { forgetLosses() } }
 
     // MARK: From the user
 
@@ -185,7 +198,16 @@ final class ReviewModel {
 
     /// Whether the key is one of the review's.
     func press(_ key: Key, isRepeat: Bool = false) -> Bool {
-        if key != .letter("x"), notesAsk == nil || key != notesAsk?.key { forgetAsk() }
+        if ask.isOpen, key != .letter("o") {
+            // Reading on does not close the card.
+            if key == .pageDown || key == .pageUp {
+                if !ask.page(key == .pageDown ? 1 : -1) { list.page(key == .pageDown ? 1 : -1) }
+                return true
+            }
+            ask.cancel()
+            if key == .escape { return true }
+        }
+        if key != .letter("x"), notesAsk == nil || key != notesAsk?.key { forgetLosses() }
         if let isTaken = notes.press(key, isRepeat: isRepeat) { return isTaken }
         switch key {
         case .next, .extendNext, .letter("j"): move(1)
@@ -196,7 +218,9 @@ final class ReviewModel {
         case _ where isRepeat: break
         case .escape: onLeave()
         case .letter(let letter):
-            guard let action = ReviewAction(key: letter) else { return false }
+            guard let action = ReviewAction(key: letter), action != .pullRequest || canPullRequest else {
+                return false
+            }
             act(action)
         case .left, .right, .tab, .enter: return false
         }
@@ -205,12 +229,14 @@ final class ReviewModel {
 
     func act(_ action: ReviewAction) {
         guard !isActing else { return }
+        if action == .pullRequest { return pullRequest(from: diff) }
+        ask.cancel()
         let asked = notesAsk
         if action == .discard {
-            if asked != nil { forgetAsk() }
+            if asked != nil { forgetLosses() }
             return discard()
         }
-        forgetAsk()
+        forgetLosses()
         // With nothing to look at there is nothing to merge. A review can
         // be closed all the same.
         guard let seen = diff else {
@@ -238,20 +264,48 @@ final class ReviewModel {
             checking = nil
             guard fresh.isSameWork(as: seen), shown == shownAt else {
                 take(fresh, from: read)
-                return askAgain(action, "The changes are not what they were. They are shown now.")
+                return askAgain(action, Self.changed)
             }
-            guard unsent == notes.unsent else { return ask(action) }
+            guard unsent == notes.unsent else { return askOfNotes(action) }
             start(action)
         }
     }
 
+    private static let changed = "The changes are not what they were. They are shown now."
+
+    private func pullRequest(from seen: Diff?) {
+        guard let seen, canPullRequest, !isWorking else { return }
+        forgetLosses()
+        guard ask.isOpen || shownAt.duration(to: .now) >= settling else {
+            return askAgain(.pullRequest, "The changes have only just come up.")
+        }
+        ask.press(
+            agent,
+            on: .init(
+                check: { [self] in
+                    let read = begin()
+                    let fresh = try await backend.diff(of: agent)
+                    if fresh.isSameWork(as: seen) { return nil }
+                    return { [self] in
+                        take(fresh, from: read)
+                        return Self.changed
+                    }
+                },
+                say: { [self] in if let notice = $0 { say(notice) } else { notice = nil } },
+                onSent: { [self] in if isShown { load() } }))
+    }
+
+    func openPullRequest() {
+        if let page = pullRequest?.page { onBrowse(page) }
+    }
+
     private func askAgain(_ action: ReviewAction, _ why: String) {
-        if !notes.unsent.isEmpty { return ask(action, why + " ") }
+        if !notes.unsent.isEmpty, action != .pullRequest { return askOfNotes(action, why + " ") }
         say(ReviewNotice(text: "\(why) Press \(action.key) again to \(action.verb).", isError: true))
     }
 
     /// Asks once while there are notes that did not go to the agent.
-    private func ask(_ action: ReviewAction, _ why: String = "", at: ContinuousClock.Instant = .now) {
+    private func askOfNotes(_ action: ReviewAction, _ why: String = "", at: ContinuousClock.Instant = .now) {
         let unsent = notes.unsent
         guard !unsent.isEmpty else { return askAgain(action, "The notes are not what they were.") }
         say(ReviewNotice(text: why + unsent.question(action, canSend: true), isError: true))
@@ -261,11 +315,11 @@ final class ReviewModel {
     private func agrees(to action: ReviewAction, _ asked: NotesAsk?) -> Bool {
         guard !notes.unsent.isEmpty else { return true }
         guard let asked, asked.action == action, asked.unsent == notes.unsent else {
-            ask(action)
+            askOfNotes(action)
             return false
         }
         if asked.at.duration(to: .now) >= settling { return true }
-        ask(action, at: asked.at)
+        askOfNotes(action, at: asked.at)
         return false
     }
 
@@ -294,7 +348,13 @@ final class ReviewModel {
         }
     }
 
+    /// What a key would agree to is not on screen any more, or not alone.
     func forgetAsk() {
+        ask.cancel()
+        forgetLosses()
+    }
+
+    private func forgetLosses() {
         asks += 1
         if losses != nil || notesAsk != nil {
             losses = nil
@@ -327,6 +387,8 @@ final class ReviewModel {
             let notes = lostNotes.loss.map { " " + $0 } ?? ""
             return ReviewNotice(text: again + losses.question(branch) + notes, isError: true)
         }
+        // The card says it.
+        if ask.isOpen, !ask.isChecking { return nil }
         if checking == .discard { return ReviewNotice(text: "Looking at what would be lost…") }
         if isActing { return ReviewNotice(text: "Working…") }
         if let notice { return notice }
@@ -345,6 +407,7 @@ final class ReviewModel {
         if let at = diff.checkedOut { parts.insert(at.branch.map { "on the branch \($0)" } ?? "on no branch", at: 0) }
         if diff.behind > 0 { parts.append("\(target) is \(count(diff.behind, "commit")) ahead") }
         if diff.uncommitted { parts.append("not all committed") }
+        if let pullRequest { parts.append("PR #\(pullRequest.number)") }
         return parts.joined(separator: " · ")
     }
 }
