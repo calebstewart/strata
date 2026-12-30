@@ -131,8 +131,13 @@ import Testing
             + [.finished, .failed, .needsYou].prefix(signals)
     }
 
+    private final class Pointer { var at = NSPoint(x: 200, y: 1218) }
+    private let pointer = Pointer()
+
     private func panel(open: @escaping (Int, String) -> Void = { _, _ in }) -> StatusPanel {
-        let panel = StatusPanel(theme: Theme(), hover: .init(dwell: 0, leave: 0), open: open)
+        let panel = StatusPanel(
+            theme: Theme(), hover: .init(dwell: 0, leave: 0), pointer: { [pointer] in pointer.at },
+            open: open)
         panel.alphaValue = 0
         panel.peek.alphaValue = 0
         return panel
@@ -252,6 +257,7 @@ import Testing
         let panel = panel()
         defer { panel.close() }
         panel.place(in: area, notch: notch, monitor: "A", takesPointer: true)
+        panel.show(tabs(segments(2, 0)))
         panel.hover.entered(.line)
         try await wait { panel.strip.isOpen }
         #expect(panel.strip.isOpen && !panel.peek.isVisible)
@@ -286,6 +292,50 @@ import Testing
         panel.hover.exited(.line)
         try await wait { !panel.peek.isVisible }
         #expect(!panel.peek.isVisible && panel.peek.ignoresMouseEvents)
+    }
+
+    @Test func withoutNamesNothingShows() async throws {
+        let panel = panel()
+        defer { panel.close() }
+        panel.place(in: area, notch: nil, monitor: "A", takesPointer: true)
+        panel.hover.entered(.line)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(!panel.hover.isOpen && !panel.peek.isVisible)
+        // The daemon is back, with the pointer still there, and goes again.
+        panel.show(tabs(segments(2, 0)))
+        try await wait { panel.hover.isOpen }
+        #expect(panel.hover.isOpen)
+        panel.show([])
+        #expect(!panel.hover.isOpen && panel.peek.ignoresMouseEvents)
+    }
+
+    @Test func aPointerThatLeftUnseenClosesIt() async throws {
+        let panel = panel()
+        defer { panel.close() }
+        panel.place(in: area, notch: nil, monitor: "A", takesPointer: true)
+        panel.show(tabs(segments(2, 0)))
+        try await wait { panel.hover.isOpen }
+        #expect(panel.hover.isOpen)
+        // On the names, below the line.
+        pointer.at.y = 1200
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(panel.hover.isOpen)
+        pointer.at.y = 600
+        try await wait { !panel.hover.isOpen }
+        #expect(!panel.hover.isOpen)
+        // Gone before the names showed, as when the overlay closes.
+        pointer.at.y = 1218
+        panel.isOverlayUp = true
+        panel.isOverlayUp = false
+        pointer.at.y = 600
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(!panel.hover.isOpen)
+    }
+
+    @Test func theFirstProjectIsOnTheLeftWhateverItsRoom() {
+        let places = StatusSegment.layout(
+            segments(1, 0), width: 1512, notch: Notch(left: 663, right: 848, height: 32))
+        #expect(places == [.init(x: 0, width: 1512, labelX: 0, labelWidth: 663)])
     }
 
     @Test func atRestItNamesTheProjectOnShow() {

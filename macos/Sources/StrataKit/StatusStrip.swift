@@ -20,6 +20,9 @@ final class StatusHover {
         didSet { if isOpen != oldValue { onChange(isOpen) } }
     }
     var onChange: (Bool) -> Void = { _ in }
+    /// Asked before the names show and while they do: macOS does not tell of
+    /// a pointer that left before it knew that it was there.
+    var isPointerHere: () -> Bool = { true }
     var isAllowed = true {
         didSet { if !isAllowed { close() } }
     }
@@ -51,9 +54,32 @@ final class StatusHover {
         timer?.invalidate()
         timer = nil
         let opens = !pointer.isEmpty
-        guard opens != isOpen else { return }
-        let timer = Timer(timeInterval: opens ? dwell : leave, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.isOpen = opens }
+        guard opens != isOpen else {
+            if isOpen { watch() }
+            return
+        }
+        wait(opens ? dwell : leave) { [weak self] in
+            guard let self else { return }
+            guard opens else { return isOpen = false }
+            guard isPointerHere() else { return pointer = [] }
+            isOpen = true
+            watch()
+        }
+    }
+
+    /// Only while the names show.
+    private func watch() {
+        wait(0.2) { [weak self] in
+            guard let self else { return }
+            if !isPointerHere() { pointer = [] }
+            settle()
+        }
+    }
+
+    private func wait(_ seconds: Double, then act: @escaping @MainActor @Sendable () -> Void) {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: seconds, repeats: false) { _ in
+            MainActor.assumeIsolated { act() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer

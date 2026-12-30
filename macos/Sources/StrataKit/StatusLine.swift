@@ -90,10 +90,11 @@ nonisolated enum StatusSegment: Equatable, Sendable {
         func share(of room: Double, _ count: Int) -> Double {
             count == 0 ? .infinity : max(0, (room - Double(count - 1) * gap) / Double(count))
         }
-        // As many on the left as make the narrowest the widest.
+        // As many on the left as make the narrowest the widest, and the first
+        // one always: the line starts there.
         var left = projects
         var most = -1.0
-        for count in (0...projects).reversed() {
+        for count in (min(1, projects)...projects).reversed() {
             let narrowest = min(share(of: notch.left, count), share(of: free, projects - count))
             if narrowest > most { (left, most) = (count, narrowest) }
         }
@@ -262,19 +263,35 @@ final class StatusPanel: StripPanel {
     private let host: NSView
     private let surface: NSColor
 
+    private let pointer: () -> NSPoint
+
     var isOverlayUp = false {
-        didSet {
-            // Nothing tells of a pointer that was there all along.
-            hover.isAllowed = !isOverlayUp
-            // At the top edge the pointer is on the frame's own.
-            if !isOverlayUp, !ignoresMouseEvents, NSMouseInRect(NSEvent.mouseLocation, frame, false) {
-                hover.entered(.line)
-            }
+        didSet { allow() }
+    }
+
+    /// The overlay has the names itself, and without the daemon there are none.
+    private func allow() {
+        let isAllowed = !isOverlayUp && !strip.tabs.isEmpty
+        guard isAllowed != hover.isAllowed else { return }
+        hover.isAllowed = isAllowed
+        // Nothing tells of a pointer that was there all along.
+        if isAllowed, !ignoresMouseEvents, isPointerHere { hover.entered(.line) }
+    }
+
+    private var isPointerHere: Bool {
+        // At the top edge the pointer is on the frame's own.
+        ([self] + (peek.ignoresMouseEvents ? [] : [peek])).contains {
+            NSMouseInRect(pointer(), $0.frame, false)
         }
     }
 
-    init(theme: Theme, hover: StatusHover = .init(), open: @escaping (Int, String) -> Void) {
+    init(
+        theme: Theme, hover: StatusHover = .init(),
+        pointer: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        open: @escaping (Int, String) -> Void
+    ) {
         self.hover = hover
+        self.pointer = pointer
         surface = NSColor(Color(hex: theme.surface))
         line = StatusLineView(theme: theme, open: open)
         peek = PeekPanel(theme: theme, open: open)
@@ -285,6 +302,8 @@ final class StatusPanel: StripPanel {
         line.onPointer = { [weak hover] in $0 ? hover?.entered(.line) : hover?.exited(.line) }
         peek.target.onPointer = { [weak hover] in $0 ? hover?.entered(.peek) : hover?.exited(.peek) }
         hover.onChange = { [weak self] in self?.showNames($0) }
+        hover.isPointerHere = { [weak self] in self?.isPointerHere ?? false }
+        allow()
     }
 
     /// With `isStrip`, all of the strip that a camera housing is in.
@@ -325,6 +344,7 @@ final class StatusPanel: StripPanel {
         peek.target.segments = line.segments
         if strip.tabs != tabs { strip.tabs = tabs }
         if peek.model.tabs != tabs { peek.model.tabs = tabs }
+        allow()
     }
 
     private func showNames(_ shown: Bool) {
