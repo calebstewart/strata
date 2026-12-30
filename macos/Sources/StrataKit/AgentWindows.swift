@@ -178,7 +178,11 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) { onLook() }
     func windowDidResignKey(_ notification: Notification) { onLook() }
-    func windowWillClose(_ notification: Notification) { onClose() }
+    func windowWillClose(_ notification: Notification) {
+        // Or what it asks would wait for good.
+        if let attachedSheet { endSheet(attachedSheet) }
+        onClose()
+    }
     func windowWillEnterFullScreen(_ notification: Notification) { buttons.width = 16 }
     func windowWillExitFullScreen(_ notification: Notification) { buttons.width = 84 }
 

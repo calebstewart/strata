@@ -425,6 +425,17 @@ enum ModeQuestions {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Turn on Bypass").hasDestructiveAction = true
         alert.buttons[1].keyEquivalent = ""
+        // A button has one key, and AppKit gives this one Esc for its title.
+        // Return, pressed without reading, must not leave it waiting either.
+        let cancel = alert.buttons[0]
+        cancel.keyEquivalent = "\r"
+        let sheet = alert.window
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.window === sheet, event.charactersIgnoringModifiers == "\u{1B}" else { return event }
+            cancel.performClick(nil)
+            return nil
+        }
+        defer { monitor.map(NSEvent.removeMonitor) }
         return await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
     }
 
