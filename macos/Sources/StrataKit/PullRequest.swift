@@ -57,12 +57,14 @@ public nonisolated struct PullRequestDraft: Decodable, Equatable, Sendable {
             + "have: \(named.joined(separator: ", "))"
     }
 
-    var hint: String {
+    var hint: String { hint(unsent: []) }
+
+    /// `unsent`: what of the user's stays behind.
+    func hint(unsent: [String]) -> String {
         let fallback =
             title != nil && !written ? "No text could be written: this is the session's title and brief" : nil
-        return [
-            fallback, repo, "press o again to \(existing == nil ? "open it on GitHub" : "push"), Esc to cancel",
-        ].compactMap(\.self).joined(separator: " · ")
+        let last = "press o again to \(existing == nil ? "open it on GitHub" : "push"), Esc to cancel"
+        return ([fallback, repo].compactMap(\.self) + unsent + [last]).joined(separator: " · ")
     }
 }
 

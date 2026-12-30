@@ -139,7 +139,7 @@ public nonisolated struct Reopened: Decodable, Equatable, Sendable {
     var transcriptOnly: Bool?
 }
 
-public protocol ReviewBackend: PullRequestBackend {
+public protocol ReviewBackend: PullRequestBackend, ReviewNoteBackend {
     func diff(of agent: String) async throws -> Diff
     func diffStat(of agent: String) async throws -> Diff.Stat
     func merge(agent: String) async throws -> Merged
@@ -213,8 +213,12 @@ struct ReviewNotice: Equatable {
 @Observable
 public final class Reviews {
     private(set) var running: [String: ReviewAction] = [:]
+    /// On the lines of the agents' diffs.
+    let notes = ReviewNotes()
 
     public init() {}
+
+    public func update(_ parts: Parts) { notes.update(parts) }
 
     func isBusy(_ agent: String) -> Bool { running[agent] != nil }
 

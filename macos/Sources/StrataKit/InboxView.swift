@@ -41,7 +41,7 @@ struct InboxView: View {
                         .padding(.horizontal, 20).padding(.bottom, 8)
                 }
                 if model.review.pullRequest.isOpen {
-                    PullRequestCard(ask: model.review.pullRequest, theme: theme)
+                    PullRequestCard(ask: model.review.pullRequest, unsent: model.review.unsent, theme: theme)
                         .padding(.horizontal, 16).padding(.bottom, 8)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                 }

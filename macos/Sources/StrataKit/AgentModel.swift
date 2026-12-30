@@ -140,6 +140,8 @@ final class ConversationModel {
     let agent: String
     let list: ConversationList
     private(set) var state = Conversation()
+    /// The daemon has told of it, and so of what waits.
+    private(set) var isKnown = false
     /// What waits for the user, by its row.
     private(set) var requests: [String: RequestModel] = [:]
     private var held: [String: HeldModel] = [:]
@@ -198,7 +200,7 @@ final class ConversationModel {
     }
 
     func receive(_ event: MessageEvent) {
-        if case .history = event { hasAll = false }
+        if case .history = event { (hasAll, isKnown) = (false, true) }
         let change = state.add(event)
         followRequests()
         tally.count(state.rows)
@@ -462,6 +464,8 @@ public final class AgentModel {
         guard let agent, agent.isHosted, let id = agent.id else { return nil }
         return asking[id]
     }
+
+    func knowsRequests(of id: String) -> Bool { conversations[id]?.isKnown ?? false }
 
     var plan: RequestModel? { asked.flatMap { $0.kind == .plan ? $0 : nil } }
 
@@ -743,6 +747,9 @@ public final class AgentModel {
             return
         }
         if asked == nil, let why = waitsForFiles { return say(why, on: tab) }
+        if asked == nil, case .agent(let id) = tab, reviews.notes.writing[id] == .saving {
+            return say("A note is still being saved. Try again in a moment.", on: tab)
+        }
         if let asked {
             if asked.kind == .plan { return await answer(asked, approve: false) }
             return await send(typed, from: tab) {
@@ -771,6 +778,21 @@ public final class AgentModel {
                 try await self.backend.prompt(agent: id, text, attachments: files)
             }
             return nil
+        }
+    }
+
+    /// Sends the unsent notes as a prompt of their own. What is typed stays.
+    func sendNotes(of id: String) {
+        guard canSendNotes(of: id) else { return }
+        let tab = selected
+        // From now: another press must not send again.
+        sending.insert(tab)
+        showChanges(false)
+        Task {
+            await send("", from: tab) {
+                try await self.backend.prompt(agent: id, "", attachments: [])
+                return nil
+            }
         }
     }
 
@@ -827,7 +849,7 @@ public final class AgentModel {
     /// Takes what was sent out of the box. A prompt the session gave back
     /// meanwhile is before it, and stays.
     private func sent(_ text: String, from tab: Tab) {
-        guard let draft = drafts[tab], draft.hasSuffix(text) else { return }
+        guard !text.isEmpty, let draft = drafts[tab], draft.hasSuffix(text) else { return }
         let rest = draft.dropLast(text.count).trimmingCharacters(in: .whitespacesAndNewlines)
         drafts[tab] = rest.isEmpty ? nil : rest
     }

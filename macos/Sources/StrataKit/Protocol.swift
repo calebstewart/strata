@@ -184,7 +184,7 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
 public nonisolated struct Parts: Decodable, Sendable {
     public static let names = [
         "projects", "aerospace", "timers", "ringing", "agents", "agentRequests", "awake", "intake",
-        "designs", "spend", "limits",
+        "designs", "reviewNotes", "spend", "limits",
     ]
 
     public var projects: [Project]?
@@ -197,6 +197,8 @@ public nonisolated struct Parts: Decodable, Sendable {
     public var awake: Awake?
     /// The design each agent shows, by its id.
     public var designs: [String: Design]?
+    /// The notes on each agent's diff that were not sent, oldest first.
+    public var reviewNotes: [String: [ReviewNote]]?
     /// Each project's intake conversation.
     public var intake: [Intake]?
     /// What agents spent this week.
