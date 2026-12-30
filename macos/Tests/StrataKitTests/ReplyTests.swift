@@ -413,3 +413,182 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
         #expect(view.string == "")
     }
 }
+
+@Suite struct QueueTests {
+    private let backend = FakeAgents()
+    private let model: AgentModel
+    private var queue: QueueModel { model.queue }
+
+    init() throws {
+        model = AgentModel(
+            project: Project(id: 2, name: "p", path: "/p"), backend: backend, theme: Theme())
+        try show(["1", "2", "3", "4"])
+        model.select(.agent("a"))
+    }
+
+    /// `extra` are the session's, and not shown.
+    private func show(_ prompts: [String], extra: [String] = [], more: String = "") throws {
+        let queued =
+            extra.map { #"{"uuid":"\#($0)","text":"","taken":false,"midTurn":false}"# }
+            + prompts.map { #"{"uuid":"\#($0)","text":"text \#($0)","taken":false,"midTurn":true}"# }
+        model.update([
+            try hosted("a", "running", #","live":{"queued":[\#(queued.joined(separator: ","))]\#(more)}"#),
+            try hosted("b"),
+        ])
+    }
+
+    private func calls(_ count: Int) async { await until { backend.calls.count >= count } }
+
+    @Test func theNewestShow() throws {
+        #expect(queue.shown.map(\.uuid) == ["2", "3", "4"])
+        #expect(queue.hidden == 1)
+        queue.toggle()
+        #expect(queue.shown.count == 4)
+        try show(["1"])
+        #expect(!queue.isOpen)
+        // The conversation has it already.
+        _ = model.conversation(of: "a")
+        model.receive(.message(agent: "a", try decode(#"{"id":"x","at":1,"kind":"prompt","text":"","uuid":"1"}"#)))
+        #expect(queue.prompts.isEmpty)
+    }
+
+    @Test func upEditsTheNewest() async throws {
+        #expect(model.press(.up, isRepeat: false))
+        await until { queue.edit != nil }
+        #expect(queue.edit?.text == "text 4")
+        #expect(queue.takeFocus())
+        #expect(!queue.takeFocus())
+        queue.type("better")
+        queue.save()
+        await until { queue.edit == nil }
+        #expect(backend.calls == ["hold a 4", "release a 4 better"])
+        // Not changed: as it was.
+        queue.edit("4")
+        await until { queue.edit != nil }
+        queue.save()
+        await until { queue.edit == nil }
+        #expect(backend.calls.last == "release a 4")
+        model.draft = "typing"
+        #expect(!model.press(.up, isRepeat: false))
+    }
+
+    @Test func aRefusedSaveKeepsWhatWasTyped() async throws {
+        queue.edit("4")
+        await until { queue.edit != nil }
+        queue.type("better")
+        backend.refusal = .disconnected
+        queue.save()
+        await until { !queue.isBusy }
+        #expect(queue.edit?.text == "better")
+        #expect(model.error == "strata is not running")
+    }
+
+    @Test func oneTakenMeanwhileSaysSo() async throws {
+        backend.isTaken = true
+        queue.edit("4")
+        await until { model.error != nil }
+        #expect(queue.edit == nil)
+        #expect(model.error == "Too late to edit: the agent already took that reply.")
+        queue.cancel("4")
+        await until { model.error?.contains("cancel") == true }
+        queue.place("4", at: 0, isDropped: true)
+        await until { model.error?.contains("move") == true }
+        #expect(queue.prompts.map(\.uuid) == ["1", "2", "3", "4"])
+    }
+
+    @Test func anEditStaysWithItsSession() async throws {
+        var focused = 0
+        queue.edit("4")
+        model.select(.agent("b"))
+        await until { !queue.edits.isEmpty }
+        #expect(queue.edit == nil)
+        #expect(!queue.takeFocus())
+        model.select(.agent("a"))
+        #expect(queue.edit?.uuid == "4")
+        // It left the queue some other way.
+        queue.isEditorFocused = true
+        model.onFocus = { focused += 1 }
+        try show(["1"])
+        #expect(queue.edit == nil)
+        #expect(focused == 1)
+    }
+
+    @Test func anotherTabsEditorTakesNoFocus() async throws {
+        queue.toggle()
+        queue.edit("4")
+        await until { queue.edit != nil }
+        #expect(queue.takeFocus())
+        queue.isEditorFocused = true
+        model.select(.agent("b"))
+        model.select(.agent("a"))
+        #expect(queue.edit?.uuid == "4")
+        #expect(!queue.takeFocus())
+    }
+
+    @Test func theEditorTakesTheKeyboardOnceInAWindow() async {
+        let view = ReplyTextView.make(style: RowStyle(Theme()))
+        view.takesFocus = true
+        await settle()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [], backing: .buffered,
+            defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(view)
+        await until { window.firstResponder === view }
+        #expect(window.firstResponder === view)
+        #expect(!view.takesFocus)
+    }
+
+    @Test func anEditComesBackAsTyped() async throws {
+        queue.edit("4")
+        await until { queue.edit != nil }
+        queue.type("better")
+        backend.back = [UnsentPrompt(uuid: "3", text: "three"), UnsentPrompt(uuid: "4", text: "text 4")]
+        try show([], more: #","unsent":[{"uuid":"3"},{"uuid":"4"}]"#)
+        await until { !model.draft.isEmpty }
+        #expect(model.draft == "three\n\nbetter")
+        #expect(queue.edit == nil)
+    }
+
+    @Test func keysMoveAPromptOnce() async throws {
+        #expect(model.press(.leave, isRepeat: false))
+        #expect(queue.current == 3)
+        _ = model.press(.raise, isRepeat: false)
+        _ = model.press(.raise, isRepeat: true)
+        #expect(queue.prompts.map(\.uuid) == ["1", "4", "2", "3"])
+        #expect(queue.current == 1)
+        await calls(1)
+        #expect(backend.calls == ["move a 4 1"])
+        // Typing is not for the reply box meanwhile.
+        #expect(model.press(.letter("x"), isRepeat: false))
+        #expect(model.press(.escape, isRepeat: false))
+        #expect(!model.press(.letter("x"), isRepeat: false))
+    }
+
+    @Test func aMoveGoesBeforeTheTabChanges() async throws {
+        _ = model.press(.leave, isRepeat: false)
+        _ = model.press(.raise, isRepeat: false)
+        model.select(.agent("b"))
+        await calls(1)
+        #expect(backend.calls == ["move a 4 2"])
+    }
+
+    @Test func aHeldKeyWithdrawsOne() async throws {
+        _ = model.press(.leave, isRepeat: false)
+        _ = model.press(.delete, isRepeat: false)
+        _ = model.press(.delete, isRepeat: true)
+        await calls(1)
+        await settle()
+        #expect(backend.calls == ["cancel a 4"])
+    }
+
+    @Test func aPlaceIsAmongAllThatWait() {
+        func place(_ uuid: String, _ to: Int) -> Int? {
+            QueueModel.place(of: .init(uuid: uuid, to: to), among: ["1", "2", "3"], in: ["0", "1", "x", "2", "3"])
+        }
+        #expect(place("3", 0) == 1)
+        #expect(place("3", 1) == 2)
+        #expect(place("1", 2) == 4)
+        #expect(QueueModel.place(of: .init(uuid: "1", to: 0), among: ["1"], in: ["1"]) == nil)
+    }
+}

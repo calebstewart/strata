@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 
 /// What an agent window asks of the daemon.
-public protocol AgentBackend: ModeBackend, MentionBackend, AttachmentBackend {
+public protocol AgentBackend: ModeBackend, MentionBackend, AttachmentBackend, QueueBackend {
     func follow(agent: String) async throws
     func unfollow(agent: String) async throws
     func history(of agent: String, limit: Int) async throws -> History
@@ -333,6 +333,7 @@ public final class AgentModel {
     var attached: [Tab: [Chip]] = [:]
     var staging: [Tab: Int] = [:]
     let completion: CompletionModel
+    let queue: QueueModel
 
     /// The reply box should take the keyboard.
     @ObservationIgnored var onFocus: () -> Void = {}
@@ -356,6 +357,9 @@ public final class AgentModel {
         self.backend = backend
         self.theme = theme
         completion = CompletionModel(backend: backend, project: project.id)
+        queue = QueueModel(backend: backend)
+        queue.onError = { [weak self] in self?.say($0, on: .agent($1)) }
+        queue.onFocus = { [weak self] in self?.onFocus() }
         completion.titleOf = { [weak self] id in self?.sessions.first { $0.id == id }?.title }
         completion.show(.project(project.id))
     }
@@ -370,6 +374,7 @@ public final class AgentModel {
     var draft: String {
         get { drafts[selected] ?? "" }
         set {
+            queue.leave()
             drafts[selected] = newValue.isEmpty ? nil : newValue
             say(nil, on: selected)
         }
@@ -455,7 +460,9 @@ public final class AgentModel {
         }
         // The session shown was handed off, say.
         showCompletion()
+        showQueue()
         restoreUnsent()
+        queue.dropLostEdits(mine, but: restoring)
     }
 
     func update(connected: Bool) {
@@ -468,6 +475,19 @@ public final class AgentModel {
 
     func receive(_ event: MessageEvent) {
         conversations[event.agent]?.receive(event)
+        // A queued prompt may be there before the queue says that it went.
+        if case .message(let agent, let item) = event, let uuid = item.uuid, agent == self.agent?.id,
+            queue.prompts.contains(where: { $0.uuid == uuid })
+        {
+            showQueue()
+        }
+    }
+
+    private func showQueue() {
+        let rows = agent?.id.flatMap { conversations[$0]?.state.rows } ?? []
+        let queued = Set((agent?.live?.queued ?? []).compactMap(\.uuid))
+        queue.show(
+            agent, delivered: queued.isEmpty ? [] : Set(rows.compactMap(\.uuid)).intersection(queued))
     }
 
     /// Its window closed. It is used again for the next one.
@@ -491,7 +511,15 @@ public final class AgentModel {
             Task {
                 defer { restoring.remove(id) }
                 guard let prompts = try? await backend.unsent(of: id), !prompts.isEmpty else { return }
-                giveBack(prompts, to: .agent(id))
+                // The one being edited comes back as it was typed.
+                let edit = queue.takeEdit(of: id)
+                giveBack(
+                    prompts.map {
+                        guard let edit, $0.uuid == edit.uuid else { return $0 }
+                        var prompt = $0
+                        (prompt.text, prompt.truncated) = (edit.text, false)
+                        return prompt
+                    }, to: .agent(id))
             }
         }
     }
@@ -526,6 +554,7 @@ public final class AgentModel {
             selected = tab
         }
         showCompletion()
+        showQueue()
         onFocus()
     }
 
@@ -539,7 +568,16 @@ public final class AgentModel {
     /// A key the reply box asks about. Whether it is not to type it.
     func press(_ key: ReplyKey, isRepeat: Bool) -> Bool {
         guard !isReadOnly else { return false }
-        return completion.press(key, isRepeat: isRepeat)
+        if queue.press(key, isRepeat: isRepeat) || completion.press(key, isRepeat: isRepeat) { return true }
+        guard let newest = queue.prompts.last?.uuid else { return false }
+        switch key {
+        // As in Claude Code: the newest one.
+        case .up where draft.isEmpty:
+            if !isRepeat { queue.edit(newest) }
+        case .leave: queue.enter()
+        default: return false
+        }
+        return true
     }
 
     /// Shows a session, once the daemon lists it.

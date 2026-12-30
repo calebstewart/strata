@@ -27,6 +27,9 @@ struct ReplyBox: NSViewRepresentable {
     var onFilesOver: (Bool) -> Void = { _ in }
     /// Cmd+Shift+S, or Ctrl+Shift+S as on Linux.
     var onScale: () -> Void = {}
+    /// Its keys are the list's above it.
+    var isAway = false
+    var onClick: () -> Void = {}
     /// Sessions that a reference can name.
     var branches: Set<String> = []
     var onFocusChange: (Bool) -> Void
@@ -112,6 +115,8 @@ struct ReplyBox: NSViewRepresentable {
         view.onImage = onImage
         view.onFilesOver = onFilesOver
         view.onScale = onScale
+        view.onClick = onClick
+        view.insertionPointColor = isAway ? .clear : style.foreground
         view.onFocusChange = onFocusChange
         view.isEditable = !isReadOnly
         let isRenamed = view.branches != branches
@@ -147,11 +152,13 @@ final class ReplyTextView: NSTextView {
     var onImage: (Data, String) -> Void = { _, _ in }
     var onFilesOver: (Bool) -> Void = { _ in }
     var onScale: () -> Void = {}
+    var onClick: () -> Void = {}
     /// Another than the clipboard, for the tests.
     var board = NSPasteboard.general
     var branches: Set<String> = []
     var onFocusChange: (Bool) -> Void = { _ in }
     var onResize: () -> Void = {}
+    var takesFocus = false
     private var style: RowStyle?
 
     static func make(style: RowStyle) -> ReplyTextView {
@@ -186,6 +193,19 @@ final class ReplyTextView: NSTextView {
         return view
     }
 
+    /// Takes the keyboard once it is in a window, which is some time after
+    /// it was made.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard takesFocus, window != nil else { return }
+        // Not while SwiftUI is drawing, which the change of focus changes.
+        Task { [weak self] in
+            guard let self, takesFocus, let window else { return }
+            takesFocus = false
+            window.makeFirstResponder(self)
+        }
+    }
+
     override func setFrameSize(_ size: NSSize) {
         let changed = size.width != frame.width
         super.setFrameSize(size)
@@ -196,7 +216,11 @@ final class ReplyTextView: NSTextView {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         // An input method's keys are its own.
         guard !hasMarkedText() else { return super.keyDown(with: event) }
-        if let key = ReplyKey(event), onKey(key, event.isARepeat) { return }
+        if let key = ReplyKey(event) {
+            // It first goes to the start of a longer text.
+            let isAtStart = selectedRange() == NSRange(location: 0, length: 0)
+            if key != .leave || isAtStart, onKey(key, event.isARepeat) { return }
+        }
         switch (event.specialKey, event.charactersIgnoringModifiers) {
         case (.carriageReturn, _) where flags.isEmpty, (.enter, _) where flags.isEmpty:
             // Holding it down would send the next prompt too.
@@ -218,6 +242,11 @@ final class ReplyTextView: NSTextView {
         default:
             super.keyDown(with: event)
         }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick()
+        super.mouseDown(with: event)
     }
 
     override func becomeFirstResponder() -> Bool {

@@ -527,6 +527,9 @@ private struct Composer: View {
 
     var body: some View {
         VStack(spacing: 4) {
+            if !model.queue.prompts.isEmpty {
+                QueuedPrompts(queue: model.queue, theme: theme).padding(.bottom, 4)
+            }
             if !model.chips.isEmpty, model.agent?.isHosted != false {
                 AttachmentChips(
                     chips: model.chips, theme: theme, isLocked: model.isReadOnly,
@@ -551,7 +554,8 @@ private struct Composer: View {
             onEscape: model.interrupt, onCycleMode: model.cycleMode, onKey: model.press,
             onType: model.completion.type, onFiles: model.attach,
             onImage: { model.attach(image: $0, type: $1) }, onFilesOver: { isDropping = $0 },
-            onScale: model.scaleAll, branches: model.completion.branches,
+            onScale: model.scaleAll, isAway: model.queue.current != nil, onClick: model.queue.leave,
+            branches: model.completion.branches,
             onFocusChange: { isFocused = $0 },
             onReady: { view in
                 model.completion.onEdit = { [weak view] in view?.apply($0) }
@@ -571,7 +575,7 @@ private struct Composer: View {
         .overlay(alignment: .bottomTrailing) { button.padding(8) }
         .overlay {
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color(hex: isFocused ? tone : theme.surfaceHigh))
+                .strokeBorder(Color(hex: isFocused && model.queue.current == nil ? tone : theme.surfaceHigh))
         }
     }
 
@@ -640,6 +644,12 @@ private struct Composer: View {
     /// The ones to keep first come first.
     private var keys: [(String, String)] {
         guard !model.isReadOnly else { return [] }
+        if model.queue.current != nil {
+            return [
+                ("E", "edit"), ("Del", "withdraw"), ("Option+↑↓", "move"), ("Space", "more"),
+                ("Esc", "back"),
+            ]
+        }
         var keys = [("Enter", sends)]
         if let plan = model.plan {
             keys.append(("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan"))
@@ -647,6 +657,9 @@ private struct Composer: View {
         if model.isBusy { keys.append(("Esc", "stop turn")) }
         if model.chips.contains(where: { $0.staged.isTooBig && !$0.isFitting }) {
             keys.append(("Cmd+Shift+S", "scale down"))
+        }
+        if !model.queue.prompts.isEmpty, model.queue.edit == nil, model.draft.isEmpty {
+            keys.insert(("↑", "edit queued"), at: 0)
         }
         return keys + [
             ("Shift+Enter", "new line"), ("/", "commands"),
@@ -667,8 +680,7 @@ private struct Composer: View {
         if model.sending.contains(model.selected) {
             return model.selected == .new ? "Starting…" : "Sending…"
         }
-        guard let waiting = model.agent?.waitingPrompts, waiting > 0 else { return "markdown" }
-        return waiting == 1 ? "1 prompt waits for its turn" : "\(waiting) prompts wait for their turn"
+        return "markdown"
     }
 
     private func key(_ key: String, _ action: String) -> some View {

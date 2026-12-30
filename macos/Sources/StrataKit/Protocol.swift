@@ -77,8 +77,15 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
         }
         nonisolated struct Queued: Decodable, Equatable, Sendable {
             var uuid: String?
+            var text: String?
+            var truncated: Bool?
             /// The session has it: it is in the conversation.
             var taken: Bool?
+            /// Sent while a turn ran, so it waits.
+            var midTurn: Bool?
+            /// Kept from the session, to be edited.
+            var held: Bool?
+            var attachments: [Staged]?
         }
         nonisolated struct Context: Decodable, Equatable, Sendable {
             var tokens: Double
@@ -162,8 +169,6 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
     var isHosted: Bool { hosted ?? false }
     /// It has a tab in its project's window.
     var isSession: Bool { !(intake ?? false) && (isHosted || handedOffAt != nil) }
-    /// Prompts it has not taken yet.
-    var waitingPrompts: Int { (live?.queued ?? []).count { !($0.taken ?? false) } }
 }
 
 /// The parts of the daemon's state the app follows.

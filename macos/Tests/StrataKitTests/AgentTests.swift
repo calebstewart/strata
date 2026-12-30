@@ -323,6 +323,8 @@ final class FakeAgents: AgentBackend {
     var sentFiles: [[String]] = []
     var staged: [Staged] = []
     var files: [String] = []
+    /// The session took the queued prompt first.
+    var isTaken = false
 
     private func call(_ name: String) throws {
         calls.append(name)
@@ -396,6 +398,21 @@ final class FakeAgents: AgentBackend {
         return Staged(id: attachment, name: "n", kind: fit == .path ? "file" : "image")
     }
     func unstage(_ attachment: String) async throws { try call("unstage \(attachment)") }
+    func cancel(prompt: String, of agent: String) async throws -> Bool {
+        try call("cancel \(agent) \(prompt)")
+        return !isTaken
+    }
+    func hold(prompt: String, of agent: String) async throws -> HeldPrompt {
+        try call("hold \(agent) \(prompt)")
+        return HeldPrompt(held: !isTaken, text: isTaken ? nil : "text \(prompt)")
+    }
+    func release(prompt: String, of agent: String, text: String?) async throws {
+        try call("release \(agent) \(prompt)" + (text.map { " " + $0 } ?? ""))
+    }
+    func move(prompt: String, of agent: String, to place: Int) async throws -> Bool {
+        try call("move \(agent) \(prompt) \(place)")
+        return !isTaken
+    }
     func setDefault(model: String, of project: Int) async throws { try call("default \(project) \(model)") }
     func setDefault(mode: String, of project: Int) async throws { try call("default \(project) \(mode)") }
     func deliver(held key: String, to agent: String) async throws -> String {
