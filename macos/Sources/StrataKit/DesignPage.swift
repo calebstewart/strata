@@ -19,7 +19,8 @@ import WebKit
 /// - It stays on its page: no other address in the window, no windows, no
 ///   downloads, no permissions, no file picker.
 ///
-/// Scripts of ours run in `world`, where the page's cannot reach them.
+/// Scripts of ours run in `world`, where the page's cannot reach them. So
+/// does the annotator, the only one that can call the app.
 final class DesignPage: NSObject {
     enum Outcome: Equatable {
         case shown
@@ -36,6 +37,7 @@ final class DesignPage: NSObject {
 
     let view: WKWebView
     let isRemote: Bool
+    let background: NSColor
     private let address: URL
     private let source: Source
     private var navigation: WKNavigation?
@@ -44,6 +46,14 @@ final class DesignPage: NSObject {
     private var place: CGPoint?
     /// Its process ended by itself.
     var onCrash: () -> Void = {}
+    /// The user marked it up. Not before a page is there.
+    var onMark: (Marked) -> Void = { _ in }
+    /// What is drawn on it.
+    var marks = Marks() {
+        didSet { if marks != oldValue { mark() } }
+    }
+    /// Notes can be made on it.
+    let isAnnotated: Bool
 
     /// `rules` are `Self.rules()`, or `nil` to allow remote loads.
     init(rules: WKContentRuleList?, theme: Theme, name: String) {
@@ -76,13 +86,25 @@ final class DesignPage: NSObject {
             WKUserScript(
                 source: Self.script(for: theme), injectionTime: .atDocumentStart, forMainFrameOnly: true,
                 in: Self.world))
+        let annotator = Annotator.script()
+        isAnnotated = annotator != nil
+        let handler = Annotator.Handler()
+        if let annotator {
+            configuration.userContentController.add(handler, contentWorld: Self.world, name: "strata")
+            configuration.userContentController.addUserScript(
+                WKUserScript(
+                    source: annotator, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Self.world))
+        }
+        background = NSColor(hex: theme.background)
         view = PageView(frame: .zero, configuration: configuration)
         super.init()
+        handler.page = self
+        (view as? PageView)?.page = self
         view.navigationDelegate = self
         view.uiDelegate = self
         // It would load the link's page, outside of all this.
         view.allowsLinkPreview = false
-        view.underPageBackgroundColor = NSColor(hex: theme.background)
+        view.underPageBackgroundColor = background
         // Or a page is white before it is drawn.
         if view.responds(to: Selector(("_setDrawsBackground:"))) {
             view.setValue(false, forKey: "drawsBackground")
@@ -228,30 +250,25 @@ final class DesignPage: NSObject {
         }
     }
 
-    // MARK: What changed
+    // MARK: Marks
 
-    /// How many blocks the page marks as changed in `revision`.
-    func changes(in revision: Int) async -> Int {
-        await run("document.querySelectorAll('[data-strata-revision=\"\(revision)\"]').length") ?? 0
-    }
-
-    /// Outlines the blocks changed in `revision`, or none.
-    func outline(_ revision: Int?, _ color: String) async {
-        let rule = revision.map {
-            "[data-strata-revision=\"\($0)\"] { outline: 2px solid #\(color) !important; "
-                + "outline-offset: 2px !important; }"
+    func receive(_ marked: Marked) {
+        switch marked {
+        case .ready: mark()
+        // The page that is about to go would say where its notes were.
+        case .placed where !hasBegun: break
+        default: onMark(marked)
         }
-        let _: Bool? = await run(
-            """
-            (() => {
-                const others = document.adoptedStyleSheets.filter(s => s !== globalThis.strataChanges);
-                globalThis.strataChanges = new CSSStyleSheet();
-                globalThis.strataChanges.replaceSync('\(rule ?? "")');
-                document.adoptedStyleSheets = [...others, globalThis.strataChanges];
-                return true;
-            })()
-            """)
     }
+
+    private func mark() {
+        guard isAnnotated, source.page != nil, let json = try? JSONEncoder().encode(marks) else { return }
+        view.evaluateJavaScript(
+            "globalThis.strataSet?.(\(String(decoding: json, as: UTF8.self)))", in: nil, in: Self.world)
+    }
+
+    /// Has it tell of an answer that is still being typed.
+    func flush() async { let _: Bool? = await run("globalThis.strataFlush?.(), true") }
 
     // MARK: The theme
 
@@ -298,6 +315,13 @@ final class DesignPage: NSObject {
     /// Its menu has only what stays in the page: WebKit's own downloads a
     /// link past the policy, the rules and the delegates.
     private final class PageView: WKWebView {
+        weak var page: DesignPage?
+
+        /// The click that comes from another window pins a note too.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+            page?.marks.exploring == false || super.acceptsFirstMouse(for: event)
+        }
+
         override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
             super.willOpenMenu(menu, with: event)
             DesignPage.trim(menu)

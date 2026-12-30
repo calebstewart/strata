@@ -17,6 +17,8 @@ struct ReplyBox: NSViewRepresentable {
     /// The same with Shift.
     var onBackground: () -> Void = {}
     var onEscape: () -> Void
+    /// Ctrl+Backspace in an empty box.
+    var onClearNotes: () -> Void = {}
     /// Shift+Tab.
     var onCycleMode: () -> Void = {}
     /// Asked first about the keys of what is beside the box.
@@ -104,8 +106,10 @@ struct ReplyBox: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? ReplyTextView else { return }
         let isOther = context.coordinator.box.tab != tab
+        // What an input method composes is not in `text` yet.
+        let isStale = view.string != text && (isOther || !view.hasMarkedText())
         // Undo would edit text that is no longer there.
-        if isOther || view.string != text {
+        if isOther || isStale {
             view.breakUndoCoalescing()
             context.coordinator.undo.removeAllActions()
         }
@@ -114,6 +118,7 @@ struct ReplyBox: NSViewRepresentable {
         view.onApprove = onApprove
         view.onBackground = onBackground
         view.onEscape = onEscape
+        view.onClearNotes = onClearNotes
         view.onCycleMode = onCycleMode
         view.onKey = onKey
         view.onFiles = onFiles
@@ -127,7 +132,7 @@ struct ReplyBox: NSViewRepresentable {
         view.isEditable = !isReadOnly
         let isRenamed = view.branches != branches
         view.branches = branches
-        if view.string != text {
+        if isStale {
             context.coordinator.isUpdating = true
             defer { context.coordinator.isUpdating = false }
             view.string = text
@@ -153,6 +158,7 @@ final class ReplyTextView: NSTextView {
     var onApprove: () -> Void = {}
     var onBackground: () -> Void = {}
     var onEscape: () -> Void = {}
+    var onClearNotes: () -> Void = {}
     var onCycleMode: () -> Void = {}
     var onKey: (ReplyKey, Bool) -> Bool = { _, _ in false }
     var onFiles: ([URL]) -> Void = { _ in }
@@ -241,6 +247,10 @@ final class ReplyTextView: NSTextView {
         case (.carriageReturn, _) where flags == [.command, .shift] || flags == [.control, .shift],
             (.enter, _) where flags == [.command, .shift] || flags == [.control, .shift]:
             if !event.isARepeat { onBackground() }
+        case (.delete, _) where flags == .control && string.isEmpty && isEditable,
+            (.backspace, _) where flags == .control && string.isEmpty && isEditable:
+            // Not by holding it down to clear the text.
+            if !event.isARepeat { onClearNotes() }
         case (.backTab, _) where flags == .shift, (.tab, _) where flags == .shift:
             if !event.isARepeat { onCycleMode() }
         case (_, "s") where flags == [.command, .shift] || flags == [.control, .shift],

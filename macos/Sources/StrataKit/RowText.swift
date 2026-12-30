@@ -161,9 +161,10 @@ nonisolated struct RowWriter: Sendable {
             }
             if context.isBrief {
                 brief(item, on: page, context, open: open)
-            } else if item.text?.isEmpty == false || (item.receipts ?? []).isEmpty {
+            } else if item.text?.isEmpty == false || (item.receipts ?? []).isEmpty && item.designNotes == nil {
                 markdown(item, on: page, context)
             }
+            if let sent = item.designNotes { notes(sent, on: page) }
             let notes = [item.via == "phone" ? "from phone" : nil, strataLine(item.strata)]
             for note in notes.compactMap(\.self) { page.line(note, style.hint, style.text3) }
             for receipt in item.receipts ?? [] {
@@ -181,7 +182,7 @@ nonisolated struct RowWriter: Sendable {
                             ]))
                 }
             }
-            return RowContent(text: page.text, shape: .bubble, share: 0.8, copy: item.text)
+            return RowContent(text: page.text, shape: .bubble, share: 0.8, copy: copied(item))
         case .reply:
             markdown(item, on: page, context)
             return RowContent(text: page.text, share: 0.92, copy: item.text, copyBelow: true)
@@ -316,6 +317,25 @@ nonisolated struct RowWriter: Sendable {
                 open ? "show less" : "… \(more) more \(more == 1 ? "line" : "lines")", style.label,
                 style.text3, action: .toggle(item.id))
         }
+    }
+
+    /// The notes a prompt carried, each in a box (shell/agents/PromptNotes.qml).
+    private func notes(_ sent: Item.SentNotes, on page: Page) {
+        page.line(sent.heading, style.hint, style.attention)
+        for (index, note) in sent.notes.enumerated() {
+            let box = detailBox(top: 4)
+            box.stroke = style.attention.withAlphaComponent(0.45)
+            page.boxed(box) {
+                page.line("\(index + 1)  \(note.place)", style.hint, style.text3)
+                page.lines(note.note, style.body, style.foreground)
+            }
+        }
+    }
+
+    private func copied(_ item: Item) -> String? {
+        guard let sent = item.designNotes else { return item.text }
+        let notes = sent.notes.map { "\($0.place)\n\($0.note)" }
+        return ([item.text ?? "", sent.heading].filter { !$0.isEmpty } + notes).joined(separator: "\n\n")
     }
 
     private func detailBox(top: CGFloat = 0) -> BoxBlock {

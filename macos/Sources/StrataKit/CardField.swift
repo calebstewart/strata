@@ -112,7 +112,8 @@ struct CardField: NSViewRepresentable {
         view.onKey = onKey
         view.onFocusChange = onFocusChange
         view.isEditable = !isReadOnly
-        guard view.string != text else { return }
+        // What an input method composes is not in `text` yet.
+        guard view.string != text, !view.hasMarkedText() else { return }
         // Undo would edit text that is no longer there.
         view.breakUndoCoalescing()
         context.coordinator.undo.removeAllActions()

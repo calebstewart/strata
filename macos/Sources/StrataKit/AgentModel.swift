@@ -708,7 +708,8 @@ public final class AgentModel {
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         // An answer is only text: what is attached waits for the next prompt.
         let files = asked == nil ? chips.map(\.id) : []
-        guard !text.isEmpty || !files.isEmpty || asked == nil && staging[tab] != nil, !isReadOnly else {
+        guard !text.isEmpty || !files.isEmpty || sendsNotesAlone || asked == nil && staging[tab] != nil, !isReadOnly
+        else {
             return
         }
         if asked == nil, let why = waitsForFiles { return say(why, on: tab) }
@@ -762,7 +763,7 @@ public final class AgentModel {
             approve
             ? RequestAnswer(
                 id: id, decision: .approvePlan, text: text, pullRequest: plan.approval?.pullRequest,
-                codeReview: plan.approval?.codeReview, notes: [])
+                codeReview: plan.approval?.codeReview, notes: plan.notes.map(\.id))
             : RequestAnswer(id: id, decision: .deny, reason: text)
         await send(typed, from: tab) {
             try await plan.send(answer) ? nil : "That plan was already answered."

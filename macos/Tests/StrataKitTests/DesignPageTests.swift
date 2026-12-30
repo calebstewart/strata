@@ -34,6 +34,7 @@ final class Tree {
     var designs: URL { root.appending(path: "wt/.strata/design") }
 
     init() throws {
+        Annotator.file = Self.pages.appending(path: "../../../shell/design/annotator.js").standardized
         try FileManager.default.createDirectory(at: designs, withIntermediateDirectories: true)
         try Data("the secret".utf8).write(to: root.appending(path: "secret.txt"))
         for page in try FileManager.default.contentsOfDirectory(at: Self.pages, includingPropertiesForKeys: nil) {
@@ -466,13 +467,7 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
                 CSSStyleSheet.prototype.replaceSync = () => { throw 1; };
                 </script>
                 """)
-        #expect(await marked.changes(in: 2) == 2)
-        #expect(await marked.changes(in: 3) == 0)
-        let outlines = "[...document.getElementsByTagName('p')].map(p => getComputedStyle(p).outlineStyle).join()"
-        await marked.outline(2, "cba6f7")
-        #expect(await page(marked, outlines) == "solid,solid,none")
-        await marked.outline(nil, "cba6f7")
-        #expect(await page(marked, outlines) == "none,none,none")
+        #expect(await marked.run("document.querySelectorAll('p').length") == 3)
         // The theme's is still there.
         #expect(
             await page(marked, "getComputedStyle(document.documentElement).getPropertyValue('--strata-text')")

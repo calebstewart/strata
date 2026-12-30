@@ -15,8 +15,8 @@ public nonisolated struct RequestAnswer: Encodable, Equatable, Sendable {
     var answers: [String]?
     var pullRequest: Bool?
     var codeReview: Bool?
-    /// The design's notes the user saw. None are drawn here yet (#632), and
-    /// the daemon refuses an approval that leaves some out.
+    /// The design's notes the user saw. The daemon refuses an approval that
+    /// does not name just those there are.
     var notes: [Int]?
 }
 
@@ -119,6 +119,10 @@ final class RequestModel {
         else { return nil }
         return design
     }
+
+    /// The notes that go with the answer: those on the design the agent
+    /// shows, which the bar above the reply box has.
+    var notes: [Design.Note] { kind == .plan ? designs.all[agent]?.notes ?? [] : [] }
 
     /// There is a page, and no window with it.
     var hidesPage: Bool { planPath != nil && (shownPlan == nil || !designs.windows.contains(agent)) }

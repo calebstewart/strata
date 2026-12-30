@@ -5,9 +5,9 @@ import WebKit
 @testable import StrataKit
 
 /// As `DesignInfo` is written by the daemon (crates/strata-agents/src/design.rs).
-private func design(
+func design(
     of agent: String = "a", _ name: String = "mock.html", in tree: Tree? = nil, rev: Int = 1, opened: Int = 10,
-    remote: Bool = false, project: Int? = 2, plan: Int? = nil
+    remote: Bool = false, project: Int? = 2, plan: Int? = nil, id: Int = 3, notes: [String] = []
 ) throws -> Design {
     let worktree = tree?.worktree ?? "/w"
     let revisions = (1...rev).reversed().map {
@@ -15,14 +15,14 @@ private func design(
     }
     return try decode(
         #"""
-        {"design":3,"designTitle":"Mock","agent":"\#(agent)","title":"fix it","project":\#(project.map(String.init) ?? "null"),
+        {"design":\#(id),"designTitle":"Mock","agent":"\#(agent)","title":"fix it","project":\#(project.map(String.init) ?? "null"),
         "worktree":"\#(worktree)","file":"\#(worktree)/.strata/design/\#(name)","path":".strata/design/\#(name)",
         "rev":\#(rev),"revSummary":"change \#(rev)","revisions":[\#(revisions.joined(separator: ","))],
-        "openedAt":5,"lastOpenedAt":\#(opened),"remote":\#(remote),"approved":false,"planRequest":\#(plan.map(String.init) ?? "null"),"notes":[]}
+        "openedAt":5,"lastOpenedAt":\#(opened),"remote":\#(remote),"approved":false,"planRequest":\#(plan.map(String.init) ?? "null"),"notes":[\#(notes.joined(separator: ","))]}
         """#)
 }
 
-private func parts(_ designs: [Design]) -> Parts {
+func parts(_ designs: [Design]) -> Parts {
     var parts = Parts()
     parts.designs = Dictionary(uniqueKeysWithValues: designs.map { ($0.agent, $0) })
     return parts
@@ -37,9 +37,10 @@ private func wait(_ what: () -> Bool) async {
 @Suite struct DesignStateTests {
     @Test func theStateIsReadAsTheDaemonSendsIt() throws {
         let update: Update = try decode(
-            ##"{"params":{"part":"designs","value":{"a":{"design":7,"designTitle":"T","agent":"a","title":"s","project":null,"worktree":"/w","file":"/w/x.html","path":"x.html","rev":2,"revSummary":"","revisions":[{"rev":2,"summary":"","openedAt":2},{"rev":1,"summary":"first","openedAt":1}],"openedAt":1,"lastOpenedAt":2,"remote":false,"approved":false,"notes":[{"id":4,"kind":"element","selector":"#a","tag":"p","excerpt":"x","note":"n","rect":[0,0,1,1],"shot":null,"createdAt":1,"sentAt":null}]}}}}"##)
+            ##"{"params":{"part":"designs","value":{"a":{"design":7,"designTitle":"T","agent":"a","title":"s","project":null,"worktree":"/w","file":"/w/x.html","path":"x.html","rev":2,"revSummary":"","revisions":[{"rev":2,"summary":"","openedAt":2},{"rev":1,"summary":"first","openedAt":1}],"openedAt":1,"lastOpenedAt":2,"remote":false,"approved":false,"notes":[{"id":4,"kind":"element","selector":"#a","tag":"p","excerpt":"x","note":"n","box":[0.0,0.0,1.5,1.0],"createdAt":1,"sentAt":null}]}}}}"##)
         let design = try #require(update.parts.designs?["a"])
-        #expect(design.rev == 2 && design.project == nil && design.notes == [.init(id: 4)])
+        #expect(design.rev == 2 && design.project == nil && design.notes.map(\.id) == [4])
+        #expect(design.notes[0].anchor == NoteInput(kind: "element", selector: "#a", tag: "p", excerpt: "x", box: [0, 0, 2, 1]))
         let record: DesignRecord = try decode(
             #"{"id":1,"agent":"a","session":"s","project":2,"title":"","path":"x.html","file":"/w/x.html","rev":1,"createdAt":1,"lastOpenedAt":2,"shown":true,"missing":false}"#)
         #expect(record.name == "x.html")
@@ -253,7 +254,7 @@ private func wait(_ what: () -> Bool) async {
         let window = try #require(windows.windows["a"])
         let model = window.model
         await wait { shown.isLoaded(first) }
-        #expect(model.changes == 0)
+        #expect(model.notes.places.changes == 0)
         let _: Bool? = await model.page?.run("scrollTo(0, 1200), true")
         let page = model.page
 
@@ -277,7 +278,8 @@ private func wait(_ what: () -> Bool) async {
         #expect(!shown.isLoaded(second))
         await wait { shown.isLoaded(second) }
         #expect(await model.page?.scrolled()?.y == 1200)
-        #expect(model.changes == 1)
+        await wait { model.notes.places.changes == 1 }
+        #expect(model.notes.places.changes == 1)
         #expect(model.page === page)
         #expect(!window.isKeyWindow)
 

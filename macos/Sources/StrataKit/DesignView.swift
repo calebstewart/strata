@@ -28,7 +28,10 @@ struct DesignView: View {
         VStack(spacing: 0) {
             DesignHeader(model: model, theme: theme, buttons: buttons)
             page.frame(maxWidth: .infinity, maxHeight: .infinity)
-            footer
+                // Also without a page: what is typed in it stays.
+                .overlay { NoteLayer(notes: model.notes, theme: theme) }
+                .clipped()
+            DesignFooter(model: model, theme: theme)
         }
         .background(Color(hex: theme.background))
         .ignoresSafeArea()
@@ -47,23 +50,6 @@ struct DesignView: View {
         } else {
             Color.clear
         }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 12) {
-            Text(verbatim: model.status ?? "")
-                .foregroundStyle(Color(hex: theme.error)).truncationMode(.tail)
-                .help(model.status ?? "")
-            Spacer(minLength: 0)
-            Text("Cmd+R reload  ·  Cmd+W close").foregroundStyle(Color(hex: theme.text3))
-                .fixedSize()
-        }
-        .font(hint)
-        .lineLimit(1)
-        .padding(.horizontal, 16)
-        .frame(height: 32)
-        .background(Color(hex: theme.surface))
-        .overlay(alignment: .top) { Color(hex: theme.surfaceHigh).frame(height: 1) }
     }
 }
 
@@ -148,12 +134,13 @@ private struct DesignHeader: View {
                 Button(isWide ? "Allow" : "Allow remote", action: model.allowRemote)
                     .help("Let this design load from the network: images, scripts, fonts and data.")
             }
-            if model.changes > 0 {
-                Toggle("Changes", isOn: Binding { model.showsChanges } set: { _ in model.toggleChanges() })
+            if model.notes.places.changes > 0 {
+                Toggle("Changes", isOn: Bindable(model.notes).showsChanges)
                     .toggleStyle(.button)
                     .help("Outline what changed in rev \(design.rev)")
             }
-            Button("Reload") { model.reload() }
+            ModePicker(notes: model.notes)
+            Button("Reload") { model.reload() }.help("Reload (⌘R)")
         }
         .controlSize(.small)
         .fixedSize()
