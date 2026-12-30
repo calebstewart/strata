@@ -243,7 +243,7 @@ final class OverlayPanel: NSPanel {
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
             defer: false)
         // Over the status line, which it continues.
-        level = .init(NSWindow.Level.statusBar.rawValue + 1)
+        level = .init(StripPanel.overMenuBar.rawValue + 1)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         animationBehavior = .none
         isOpaque = false

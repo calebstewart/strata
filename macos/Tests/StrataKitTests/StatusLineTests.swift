@@ -294,6 +294,15 @@ import Testing
         #expect(!panel.peek.isVisible && panel.peek.ignoresMouseEvents)
     }
 
+    /// Else the unseen menu bar has the pointer, but for the line below it.
+    @Test func theMenuBarIsNotInFront() {
+        let panel = panel()
+        defer { panel.close() }
+        #expect(panel.level > .statusBar && panel.peek.level > .statusBar)
+        let overlay = OverlayPanel(theme: Theme(), hold: OverlayHold(delay: 0))
+        #expect(overlay.level > panel.level)
+    }
+
     @Test func withoutNamesNothingShows() async throws {
         let panel = panel()
         defer { panel.close() }
