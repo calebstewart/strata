@@ -41,8 +41,6 @@ protocol NoticeBoard: AnyObject {
 /// (crates/strata-core/src/attention/requests.rs).
 public final class Notices {
     public var onOpen: (_ project: Int, _ agent: String) -> Void = { _, _ in }
-    /// An intake conversation has no tab to open.
-    public var onOpenIntake: (_ agent: String) -> Void = { _ in }
     /// The session the user looks at.
     public var looking: () -> String? = { nil }
 
@@ -52,7 +50,8 @@ public final class Notices {
     private var requests: [Item.Request] = []
     /// Requests answered here that the daemon still lists.
     private var answered: Set<Item.Number> = []
-    private var intakes: Set<String> = []
+    /// Where each agent is, also a project's intake.
+    private var projects: [String: Int] = [:]
     private var states: [String: String] = [:]
     /// Agents that failed while Strata ran.
     private var failed: Set<String> = []
@@ -68,7 +67,7 @@ public final class Notices {
     public func update(_ parts: Parts) {
         if let all = parts.agents {
             agents = all.filter(\.isSession)
-            intakes = Set(all.filter { $0.intake == true }.compactMap(\.id))
+            projects = all.reduce(into: [:]) { if let id = $1.id { $0[id] = $1.projectId } }
             for agent in agents {
                 guard let id = agent.id else { continue }
                 if !agent.hasFailed {
@@ -132,9 +131,8 @@ public final class Notices {
         case (.deny, .allow(let request)), (.deny, .deny(let request)),
             (.deny, .keepPlanning(let request)):
             await send(RequestAnswer(id: request.id, decision: .deny), to: request)
-        case (.open, _) where intakes.contains(agent): onOpenIntake(agent)
         case (.open, _):
-            let project = notice?.project ?? agents.first { $0.id == agent }?.projectId
+            let project = notice?.project ?? projects[agent]
             if let project { onOpen(project, agent) }
         default: break
         }

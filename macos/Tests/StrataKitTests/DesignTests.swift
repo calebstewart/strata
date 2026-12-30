@@ -302,6 +302,7 @@ private func wait(_ what: () -> Bool) async {
         model = AgentModel(
             project: Project(id: 2, name: "p", path: "/p"), backend: backend, theme: Theme(), designs: designs)
         model.update([try Self.agent("plan")])
+        model.select(.agent("a"))
         conversation = model.conversation(of: "a")
     }
 

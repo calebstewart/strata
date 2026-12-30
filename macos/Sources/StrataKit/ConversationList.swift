@@ -213,6 +213,7 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     private func measure(_ items: [Item]) -> [Laid] {
         let inner = inner
+        let brief = conversation.brief
         let jobs = items.map { item in
             (
                 item,
@@ -222,7 +223,7 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
                         ?? item.held.flatMap { conversation.outcomes["held:" + $0.key] },
                     full: item.toolUseId.flatMap { conversation.full[$0] },
                     failure: item.toolUseId.flatMap { conversation.failures[$0] },
-                    expanded: conversation.expanded, width: inner)
+                    expanded: conversation.expanded, isBrief: item.id == brief, width: inner)
             )
         }
         let writer = writer
@@ -260,7 +261,7 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
             let part = item.id + ":all"
             let fold = RowWriter.promptFold
             let lines = ruler.lineEnds
-            if lines.count > fold.over {
+            if lines.count > fold.over, !context.isBrief {
                 let open = context.expanded.contains(part)
                 let cut = NSMutableAttributedString(attributedString: content.text)
                 if !open {

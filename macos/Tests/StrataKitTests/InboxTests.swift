@@ -159,19 +159,19 @@ private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
         #expect(model.expanded == nil)
     }
 
-    @Test func anIntakeHasNoSessionToOpen() throws {
-        var opened = 0
-        model.onOpenSession = { _, _ in opened += 1 }
+    @Test func anIntakesRequestOpensItsTab() throws {
+        var opened: [String] = []
+        model.onOpenSession = { opened.append("\($0) \($1)") }
         model.update(
             try parts(
                 [agent("in", "needs_permission", since: 0, #","intake":true"#), agent("a", "idle")],
                 [request(1, of: "a"), request(7, of: "in", at: 5)]))
-        model.open(at: "in")
+        model.open()
+        model.press(.down)
         #expect(model.selected == "r:7")
         model.press(.enter)
-        #expect(opened == 0)
-        #expect(model.isOpen)
-        #expect(model.status?.contains("strata agent answer 7") == true)
+        #expect(opened == ["1 in"])
+        #expect(!model.isOpen)
     }
 
     @Test func theWindowBehindGetsNoKeys() {
@@ -319,14 +319,16 @@ private final class Board: NoticeBoard {
         #expect(board.last?.body == "rm")
     }
 
-    @Test func anIntakesNotificationOpensTheInbox() async throws {
+    @Test func anIntakesNotificationOpensItsTab() async throws {
         var opened: [String] = []
         notices.onOpen = { opened.append("\($0) \($1)") }
-        notices.onOpenIntake = { opened.append($0) }
         notices.update(
             try parts([agent("in", "needs_permission", since: 0, #","intake":true"#)], [request(1, of: "in")]))
         await notices.answer(.open, for: "in", request: "1")
-        #expect(opened == ["in"])
+        // Also once the request is gone.
+        notices.update(try parts(nil, []))
+        await notices.answer(.open, for: "in", request: "1")
+        #expect(opened == ["1 in", "1 in"])
     }
 
     @Test func oneThatCouldNotBeAnsweredIsToldAgain() async throws {

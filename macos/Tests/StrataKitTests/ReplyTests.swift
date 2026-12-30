@@ -42,6 +42,7 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
 
     @Test func shiftTabReachesTheAgent() async throws {
         model.update([try hosted("a", "idle", #","permissionMode":"default""#)])
+        model.select(.agent("a"))
         let view = ReplyTextView.make(style: RowStyle(Theme()))
         view.onCycleMode = model.cycleMode
         view.keyDown(with: key("\u{19}", .shift))
@@ -69,6 +70,7 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
     /// Pressed again before the daemon answered.
     @Test func theLastModeAskedForWins() async throws {
         model.update([try hosted("a", "idle", #","permissionMode":"default""#)])
+        model.select(.agent("a"))
         backend.onMode = { [model, backend] in
             backend.onMode = {}
             model.cycleMode()
@@ -81,6 +83,7 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
 
     @Test func aRefusedModeGoesBack() async throws {
         model.update([try hosted("a", "idle", #","permissionMode":"plan""#)])
+        model.select(.agent("a"))
         backend.refusal = CallError(message: "no host")
         model.choose(mode: "auto", on: .agent("a"))
         #expect(model.chosenMode == "auto")
@@ -108,6 +111,7 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
     }
 
     @Test func aNewAgentStartsWithWhatWasPicked() async throws {
+        model.select(.new)
         model.update(
             try decode(
                 #"{"id":2,"name":"p","path":"/p","open":true,"active":true,"windows":0,"home":false,"defaultModel":"sonnet","defaultPermissionMode":"plan"}"#
@@ -265,6 +269,7 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
     @Test func aFileIsPickedByKey() async throws {
         backend.tree = WorktreeFiles(files: ["src/one", "src/two"])
         model.update([try hosted("a")])
+        model.select(.agent("a"))
         type("see @")
         await until { model.completion.isOpen }
         #expect(backend.places == [.agent("a")])

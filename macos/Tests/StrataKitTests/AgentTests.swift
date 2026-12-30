@@ -328,6 +328,10 @@ final class FakeAgents: AgentBackend {
     var onPlace: () throws -> Void = {}
     /// The session took the queued prompt first.
     var isTaken = false
+    var started: [Proposal] = []
+    var onStart: () async -> Void = {}
+    var onDismiss: () -> Void = {}
+    var fromIntake: Set<String> = []
 
     private func call(_ name: String) throws {
         calls.append(name)
@@ -443,6 +447,43 @@ final class FakeAgents: AgentBackend {
     }
 }
 
+extension FakeAgents: IntakeBackend {
+    func openIntake(of project: Int) async throws -> Intake {
+        try call("intake open \(project)")
+        return try decode(#"{"project":\#(project),"agent":"in"}"#)
+    }
+    func closeIntake(of project: Int) async throws { try call("intake close \(project)") }
+    func parkIntake(of project: Int) async throws { try call("intake park \(project)") }
+    func resume(idea: Int) async throws -> Intake {
+        try call("idea resume \(idea)")
+        return try decode(#"{"project":2,"agent":"in"}"#)
+    }
+    func drop(idea: Int) async throws { try call("idea drop \(idea)") }
+    private func start(_ card: Proposal) async throws -> String {
+        started.append(card)
+        await onStart()
+        if let refusal { throw refusal }
+        return "new"
+    }
+    func start(proposalOf project: Int, _ card: Proposal) async throws -> String {
+        calls.append("start intake \(project)")
+        return try await start(card)
+    }
+    func start(proposalOf agent: String, _ card: Proposal) async throws -> String {
+        calls.append("start \(agent)")
+        return try await start(card)
+    }
+    func dismiss(proposalOf project: Int, at proposedAt: Double) async throws {
+        onDismiss()
+        try call("dismiss intake \(project) \(Int(proposedAt))")
+    }
+    func dismiss(proposalOf agent: String, at proposedAt: Double) async throws {
+        onDismiss()
+        try call("dismiss \(agent) \(Int(proposedAt))")
+    }
+    func isFromIntake(_ agent: String) async throws -> Bool { fromIntake.contains(agent) }
+}
+
 @Suite struct AgentModelTests {
     private let backend = FakeAgents()
     private let model: AgentModel
@@ -470,6 +511,18 @@ final class FakeAgents: AgentBackend {
         #expect(model.selected == .agent("b"))
     }
 
+    @Test func itOpensOnTheProjectWhenNobodyNeedsYou() throws {
+        model.update(connected: true)
+        model.update([try agent("a", updated: 9)])
+        #expect(model.selected == .intake)
+        model.update([try agent("a", "waiting_input", updated: 10)])
+        #expect(model.selected == .intake)
+        model.select(.agent("a"))
+        model.close()
+        model.update([try agent("a")])
+        #expect(model.selected == .intake)
+    }
+
     @Test func onlySessionsHaveTabs() throws {
         model.update([
             try agent("a", more: #","intake":true"#),
@@ -477,6 +530,8 @@ final class FakeAgents: AgentBackend {
             try decode(#"{"id":"c","projectId":2,"hosted":false,"handedOffAt":1,"state":"idle"}"#),
         ])
         #expect(model.sessions.map(\.id) == ["c"])
+        model.select(at: 1)
+        #expect(model.selected == .agent("c"))
         #expect(model.isReadOnly)
     }
 
@@ -486,7 +541,7 @@ final class FakeAgents: AgentBackend {
         model.update([try agent("a"), try agent("c")])
         #expect(model.selected == .agent("c"))
         model.update([])
-        #expect(model.selected == .new)
+        #expect(model.selected == .intake)
     }
 
     @Test func draftsStayWithTheirTab() async throws {
@@ -505,6 +560,7 @@ final class FakeAgents: AgentBackend {
 
     @Test func aRefusedPromptIsKept() async throws {
         model.update([try agent("a")])
+        model.select(.agent("a"))
         model.draft = "one"
         backend.refusal = CallError(message: "no host")
         await model.send()
@@ -526,6 +582,7 @@ final class FakeAgents: AgentBackend {
 
     @Test func escapeEndsOnlyARunningTurn() async throws {
         model.update([try agent("a")])
+        model.select(.agent("a"))
         model.interrupt()
         model.update([try agent("a", "running")])
         model.interrupt()
@@ -536,6 +593,7 @@ final class FakeAgents: AgentBackend {
     @Test func untakenPromptsComeBack() async throws {
         backend.given = ["lost"]
         model.update([try agent("a")])
+        model.select(.agent("a"))
         model.draft = "typed"
         model.update([try agent("a", more: #","live":{"unsent":[{"uuid":"1"}]}"#)])
         await settle()
@@ -545,6 +603,7 @@ final class FakeAgents: AgentBackend {
     @Test func aPromptGivenBackWhileSendingStays() async throws {
         backend.given = ["lost"]
         model.update([try agent("a")])
+        model.select(.agent("a"))
         model.draft = "next"
         let died = try agent("a", more: #","live":{"unsent":[{"uuid":"1"}]}"#)
         backend.onPrompt = { [model] in model.update([died]) }

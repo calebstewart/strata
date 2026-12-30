@@ -24,6 +24,10 @@ public protocol PaletteBackend: AnyObject {
     func designs(of agent: String?) async throws -> [DesignRecord]
     func open(design: Int, of agent: String) async throws
     func forget(design: Int, of agent: String) async throws
+    func openIntake(of project: Int) async throws -> Intake
+    /// Makes a parked idea the project's conversation, once the one it has is
+    /// parked.
+    func resume(idea: Int) async throws -> Intake
 }
 
 extension Daemon: PaletteBackend {
@@ -536,16 +540,30 @@ public final class PaletteModel {
     }
 
     private func reopen(_ agent: String) async throws {
+        try await openTab { backend in try await backend.reopen(agent: agent).map { ($0, agent) } }
+    }
+
+    private func openIntake(_ get: @MainActor (any PaletteBackend) async throws -> Intake) async throws {
+        try await openTab { backend in
+            let intake = try await get(backend)
+            return (intake.project, intake.agent)
+        }
+    }
+
+    private func openTab(
+        _ find: @MainActor (any PaletteBackend) async throws -> (project: Int, agent: String)?
+    ) async throws {
         guard let backend else { throw CallError.disconnected }
         let search = search
-        let project = try await backend.reopen(agent: agent)
+        let found = try await find(backend)
         // Its window would take the keyboard from what the user went on to.
-        guard let project, !isOpen || search == self.search else { return }
-        onOpenSession(project, agent)
+        guard let found, !isOpen || search == self.search else { return }
+        onOpenSession(found.project, found.agent)
     }
 
     /// Its tab, or it is reopened. What was found can be out of date.
     private func open(_ hit: Hit) async throws {
+        if let idea = hit.idea { return try await openIntake { try await $0.resume(idea: idea) } }
         guard let id = hit.agent else { return }
         if let agent = agents.first(where: { $0.id == id }), let project = agent.projectId {
             return try await go(to: Session(id: id, project: project, isHosted: agent.isHosted, tone: .quiet))
@@ -572,6 +590,7 @@ public final class PaletteModel {
         case .action: return "Waiting for macOS…"
         case .reopen(let closed): return "Reopening \(closed.title)…"
         case .session: return "Opening its project…"
+        case .hit(let hit, _) where hit.idea != nil: return "Resuming \(entry.label)…"
         default: return "Opening \(entry.label)…"
         }
     }
@@ -586,6 +605,8 @@ public final class PaletteModel {
         case .session(let session): return try await go(to: session)
         case .reopen(let closed): return try await reopen(closed.agent)
         case .hit(let hit, _): return try await open(hit)
+        case .intake(let project):
+            return try await openIntake { try await $0.openIntake(of: project.id) }
         default: break
         }
         guard let backend else { throw CallError.disconnected }
@@ -599,8 +620,8 @@ public final class PaletteModel {
         case .design(let design):
             if let why = design.refusal { throw CallError(message: why) }
             try await backend.open(design: design.id, of: design.agent)
-        case .app, .action, .clip, .clipboard, .clearClipboard, .session, .newAgent, .reopen,
-            .conversations, .hit, .designs:
+        case .app, .action, .clip, .clipboard, .clearClipboard, .session, .newAgent, .intake,
+            .reopen, .conversations, .hit, .designs:
             break
         }
     }
@@ -678,6 +699,7 @@ public final class PaletteModel {
             + sessions
             + apps.map { Entry($0) }
             + Entry.newAgents(projects)
+            + Entry.intakes(projects)
             + closed.filter { closed in !agents.contains { $0.id == closed.agent } }.map { Entry($0) }
             + [.conversations, .designs]
             + ownActions()
@@ -722,9 +744,8 @@ public final class PaletteModel {
         var problem: String?
         do {
             guard connected, let backend else { throw CallError.disconnected }
-            // An idea is resumed in the project's intake, which has no tab.
             found = try await backend.conversations(query, in: scope.project)
-                .filter { $0.kind == "session" && $0.agent != nil }
+                .filter { $0.kind == "session" ? $0.agent != nil : $0.kind == "idea" && $0.idea != nil }
                 .map { hit in
                     let agent = agents.first { $0.id == hit.agent }
                     let entry = Entry(hit, tone: agent.map(Entry.tone), isAll: scope.isAll, now: .now)

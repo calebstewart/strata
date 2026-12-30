@@ -65,12 +65,15 @@ private struct CardBox<Content: View>: View {
 
 /// A button of a card: the system's, in the card's colour when it is the one
 /// to press.
-private struct CardButton: View {
+struct CardButton: View {
     let title: String
     var isPrimary = false
     let theme: Theme
+    /// Mauve, unless it is about something else.
+    var tone: String?
     let action: () -> Void
     @Environment(\.appearsActive) private var isActive
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         if isPrimary {
@@ -78,9 +81,10 @@ private struct CardButton: View {
                 // The system draws it grey while the window is not in front.
                 Text(title).fontWeight(.semibold)
                     .foregroundStyle(Color(hex: isActive ? theme.background : theme.foreground))
+                    .opacity(isEnabled ? 1 : 0.5)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color(hex: theme.attention))
+            .tint(Color(hex: tone ?? theme.attention))
         } else {
             Button(title, action: press).buttonStyle(.bordered)
         }

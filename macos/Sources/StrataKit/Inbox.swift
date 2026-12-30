@@ -91,8 +91,6 @@ public final class InboxModel {
     @ObservationIgnored public var onOpenSession: (_ project: Int, _ agent: String) -> Void = { _, _ in }
     @ObservationIgnored public var onOpenProject: (Int) async throws -> Void = { _ in }
     @ObservationIgnored private var requests: [RequestModel] = []
-    /// Agents that are a project's intake conversation, which has no tab.
-    private var intakes: Set<String> = []
     @ObservationIgnored private let backend: any AgentBackend
     @ObservationIgnored let style: RowStyle
 
@@ -120,10 +118,7 @@ public final class InboxModel {
         if let projects = parts.projects {
             self.projects = Dictionary(projects.map { ($0.id, $0) }) { $1 }
         }
-        if let all = parts.agents {
-            agents = all.filter(\.isSession)
-            intakes = Set(all.filter { $0.intake == true }.compactMap(\.id))
-        }
+        if let all = parts.agents { agents = all.filter(\.isSession) }
         if let all = parts.agentRequests {
             let known = Dictionary(requests.map { ($0.request.id, $0) }) { $1 }
             requests = all.compactMap { request in
@@ -191,11 +186,7 @@ public final class InboxModel {
 
     /// Why a row's session cannot be opened.
     func unopenable(_ row: Row) -> String? {
-        if let agent = row.agentID, intakes.contains(agent), let request = row.request {
-            return "This is a project's intake conversation, which has no tab on macOS yet. To answer it "
-                + "in full: strata agent answer \(request.request.id.text)"
-        }
-        return row.project == nil || row.agentID == nil
+        row.project == nil || row.agentID == nil
             ? "This agent is in no project, so it has no agent window." : nil
     }
 
@@ -217,12 +208,6 @@ public final class InboxModel {
         status = nil
         select(rows.first { !$0.isHeader }?.id)
         onOpenChange(true)
-    }
-
-    /// Opens it at what `agent` waits on.
-    public func open(at agent: String) {
-        open()
-        if let row = rows.first(where: { $0.agentID == agent }) { select(row.id) }
     }
 
     public func close() {

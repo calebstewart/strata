@@ -461,8 +461,8 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 
 - `Mod+Shift+A` opens the inbox on a workspace of no project too, not only in Home.
 - The keys are the Mac's: `Cmd+N` starts an agent, `Cmd+.` stops one, `Cmd+W` closes its tab (stopping it; its worktree stays), `Cmd+1`…`9` and `Ctrl+Tab` switch tabs, and `Cmd`+click opens a web address. `Esc`, `F2` and `Ctrl+U` are as on Linux. The red button, or the key again, closes the window, which keeps what you typed until Strata restarts.
-- `Cmd+1` is the first session. The project's own tab, with its intake conversation, is not there.
-- It opens on a session that needs you, else on the one last active.
+- `Cmd+1` is the project's own tab, with its [intake conversation](#project-intake). In a proposal's card, `Cmd+Enter` (or `Ctrl+Enter`) starts it and `Cmd+Shift+Enter` starts it in the background; `Esc` in a field you edited goes back to the reply box, and once more closes the card.
+- A newer proposal never replaces a card you have edited. The card says that there is one, and starts nothing until you choose **Show the newer one** or **Keep mine**. `Esc` leaves that choice to you; **Close**, on a session's card, closes the one you edited and shows the newer one.
 - Scrolling up to the oldest message loads earlier ones, up to 2,000.
 - A request is answered on its card, as on Linux, and the card shows the tool's whole input, not only the command or path. The reply box answers a question that asks one thing.
 - [Design mode](#design-mode) works as on Linux, but for notes. `Cmd+Enter` (or `Ctrl+Enter`) approves the design or plan, and Enter keeps designing. See [Designs](#designs-on-macos).
@@ -470,9 +470,11 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - `Cmd+V` attaches an image, or files copied in the Finder. `Cmd+Shift+S` (or `Ctrl+Shift+S`) scales down the images that are too big.
 - `Cmd+Up` goes from the reply box to the queued prompts, since macOS often takes `Ctrl+Up` for Mission Control. `Option+Up` and `Option+Down` move one.
 - A closed session is reopened from the palette, with "Reopen" or "Search conversations…".
-- Not there yet: Changes, Delete…, the list of closed sessions and suggested replies. A reference to a session is plain text in the conversation.
+- Not there yet: Changes, Delete…, the list of closed sessions and suggested replies, and in project intake the list of GitHub issues. A reference to a session is plain text in the conversation, and so is the line that says a proposal was started.
+- Project intake cannot show a GitHub change or a message to a session that the orchestrator proposes, so you cannot approve either yet ([#635](https://github.com/calebstewart/strata/issues/635)). A message leaves its turn waiting for your answer, which looks like a turn that never ends: `Esc` or **Stop turn** ends it, and nothing is sent.
+- Ending an intake conversation (Park, Close, Start, or resuming an idea in the window) first puts the prompts that still wait in it back in the reply box.
 
-The inbox has Linux's keys, but for review, merge, rebase, pull request, dismiss and discard, which are not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits. A request of an [intake conversation](#project-intake), which has no tab, is answered here or, when it needs more, with `strata agent answer`.
+The inbox has Linux's keys, but for review, merge, rebase, pull request, dismiss and discard, which are not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits.
 
 An agent that needs you or fails sends a macOS notification, unless you are looking at its session. Clicking it opens the session, and it goes once the agent no longer waits.
 

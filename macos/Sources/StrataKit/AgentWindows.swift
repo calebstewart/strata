@@ -23,6 +23,7 @@ public final class AgentWindows {
     private var models: [Int: AgentModel] = [:]
     private var projects: [Project] = []
     private var agents: [Agent] = []
+    private var intakes: [Intake]?
     private var isConnected = false
 
     public init(
@@ -52,6 +53,8 @@ public final class AgentWindows {
 
     public func update(connected: Bool) {
         isConnected = connected
+        // They come again, and are looked at then.
+        if !connected { intakes = nil }
         for window in windows.values { window.model.update(connected: connected) }
     }
 
@@ -63,6 +66,10 @@ public final class AgentWindows {
         if let agents = parts.agents {
             self.agents = agents
             for window in windows.values { window.model.update(agents) }
+        }
+        if let intakes = parts.intake {
+            self.intakes = intakes
+            for window in windows.values { window.model.update(intakes: intakes) }
         }
     }
 
@@ -107,6 +114,7 @@ public final class AgentWindows {
         model.update(project)
         model.update(connected: isConnected)
         model.update(agents)
+        if let intakes { model.update(intakes: intakes) }
         let window = AgentWindow(model: model, theme: theme)
         window.onClose = { [weak self] in self?.closed(project.id) }
         window.onLook = { [weak self] in self?.onLook() }
@@ -220,9 +228,10 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
         // then get the keys they have no use for.
         guard isKeyWindow else { return false }
         return switch item.action {
-        case #selector(stopAgent), #selector(renameAgent): model.agent?.isHosted ?? false
-        case #selector(closeAgent): model.agent != nil
-        case #selector(selectAgent): model.sessions.indices.contains(item.tag)
+        case #selector(stopAgent): model.agent?.isHosted ?? false
+        case #selector(renameAgent): model.agent.map { $0.isHosted && $0.isSession } ?? false
+        case #selector(closeAgent): model.agent?.isSession ?? false
+        case #selector(selectAgent): model.tabs.indices.contains(item.tag)
         default: super.validateMenuItem(item)
         }
     }

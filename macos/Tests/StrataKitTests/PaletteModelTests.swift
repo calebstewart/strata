@@ -80,6 +80,14 @@ final class FakeBackend: PaletteBackend {
         designCalls.append("forget \(agent) \(design)")
         if let failure { throw failure }
     }
+    var intakes: [String] = []
+    private func intake(_ call: String) throws -> Intake {
+        if let failure { throw failure }
+        intakes.append(call)
+        return try decode(#"{"project":2,"agent":"in"}"#)
+    }
+    func openIntake(of project: Int) async throws -> Intake { try intake("open \(project)") }
+    func resume(idea: Int) async throws -> Intake { try intake("resume \(idea)") }
     func open(project id: Int) async throws {
         if let openDelay { try await Task.sleep(for: openDelay) }
         if let failure { throw failure }
