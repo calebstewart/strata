@@ -627,7 +627,13 @@ private struct Composer: View {
         }
         guard agent.isHosted else { return "Continues in a terminal." }
         guard let asked = model.asked else {
-            if model.card != nil { return "Edit the proposal above, or keep talking…" }
+            if let card = model.card {
+                return card.issue == nil
+                    ? "Edit the proposal above, or keep talking…"
+                    : model.isBlankIntake
+                        ? "Edit the card above, or talk it through with intake…"
+                        : "Edit the card above, or keep talking…"
+            }
             guard model.selected == .intake else { return "Reply…" }
             return model.isBlankIntake
                 ? "Describe something you want to work on, or ask about the project…"
@@ -679,8 +685,8 @@ private struct Composer: View {
         var keys = [("Enter", sends)]
         if let plan = model.plan {
             keys.append(("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan"))
-        } else if model.card != nil {
-            keys.append(("Cmd+Enter", "start the proposal"))
+        } else if let card = model.card {
+            keys.append(("Cmd+Enter", card.issue == nil ? "start the proposal" : "start the issue"))
         }
         if model.isBusy { keys.append(("Esc", "stop turn")) }
         if model.chips.contains(where: { $0.staged.isTooBig && !$0.isFitting }) {

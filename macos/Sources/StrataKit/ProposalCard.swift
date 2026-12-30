@@ -56,13 +56,6 @@ struct ProposalCard: View {
     private static let mostLines: CGFloat = 10.5
 
     private var isIntake: Bool { if case .intake = card.source { true } else { false } }
-    private var heading: String {
-        switch card.source {
-        case .intake: "Proposed session"
-        case .session: "Proposed session · from this session"
-        case .issue(let issue, _): "From issue #\(issue.issue)"
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -84,6 +77,10 @@ struct ProposalCard: View {
                 .onChange(of: model.receipts.message) { reader.scrollTo("receipts", anchor: .top) }
             }
             if let newer = card.newer { choice(newer) }
+            if let taker = model.issues.taker(of: card) {
+                Text(verbatim: "“\(taker.title ?? "A session")” is already at work on this issue.")
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(Color(hex: theme.warn))
+            }
             buttons
             if let error = card.error {
                 Text(verbatim: error).font(.system(size: 13, weight: .medium))
@@ -102,12 +99,19 @@ struct ProposalCard: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Text(heading)
+                Text(
+                    verbatim: card.issue.map { "From issue #\($0.number)" }
+                        ?? (isIntake ? "Proposed session" : "Proposed session · from this session")
+                )
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(hex: theme.accent))
                     .fixedSize()
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Text("nothing is created until Start").font(hint).foregroundStyle(Color(hex: theme.text3))
+                if let issue = card.issue {
+                    PlainLink(title: "open on GitHub ↗", theme: theme) { model.browse(issue) }.font(hint)
+                }
+                Text(card.issue == nil ? "nothing is created until Start" : "· nothing is created until Start")
+                    .font(hint).foregroundStyle(Color(hex: theme.text3))
             }
             row("title") { field(.title, $card.title) }
             row("branch") { field(.branch, $card.branch) }
@@ -245,7 +249,7 @@ struct ProposalCard: View {
             HStack(spacing: 8) {
                 buttons(withKeys: true)
                 Spacer(minLength: 16)
-                Text("brief editable in place").font(hint).foregroundStyle(Color(hex: theme.text3)).fixedSize()
+                Text(card.issue == nil ? "brief editable in place" : "built from the issue · editable in place").font(hint).foregroundStyle(Color(hex: theme.text3)).fixedSize()
             }
             HStack(spacing: 8) { buttons(withKeys: true) }
             HStack(spacing: 8) { buttons(withKeys: false) }
@@ -263,8 +267,14 @@ struct ProposalCard: View {
                 title: withKeys ? "In background  Cmd+Shift+Enter" : "In background", theme: theme
             ) { start(inBackground: true) }
             .disabled(!card.isReady)
-            CardButton(title: "Keep talking", theme: theme) { model.onFocus() }
-            if isIntake {
+            // The conversation that filed it goes on beside it.
+            if card.issue == nil || !model.isBlankIntake {
+                CardButton(title: "Keep talking", theme: theme) { model.onFocus() }
+            } else {
+                CardButton(title: "Talk it through", theme: theme) { model.talk(through: card) }
+                    .disabled(!card.isIdle)
+            }
+            if isIntake, card.issue == nil {
                 CardButton(title: "Park", theme: theme) { model.parkIntake() }
                     .disabled(!card.isIdle || !model.canEndIntake)
             } else {

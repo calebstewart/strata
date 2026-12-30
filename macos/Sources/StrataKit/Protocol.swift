@@ -220,6 +220,24 @@ public nonisolated struct CallError: Error, Equatable, Decodable, Sendable {
     public var message: String
     /// JSON-RPC's, of an error the daemon answered with.
     public var code: Int?
+    /// Why GitHub could not be read.
+    var data: Detail?
+
+    nonisolated struct Detail: Decodable, Equatable, Sendable {
+        var reason: String?
+        /// When a rate limit ends, in Unix milliseconds.
+        var until: Double?
+    }
+
+    private enum Keys: CodingKey { case message, code, data }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        message = try c.decode(String.self, forKey: .message)
+        code = try c.decodeIfPresent(Int.self, forKey: .code)
+        // Other errors have something else here.
+        data = try? c.decodeIfPresent(Detail.self, forKey: .data)
+    }
 
     public init(message: String, code: Int? = nil) {
         self.message = message

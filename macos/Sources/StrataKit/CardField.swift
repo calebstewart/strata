@@ -164,6 +164,12 @@ final class CardTextView: NSTextView {
         return became
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // AppKit does not ask a view that is taken away to resign.
+        if window == nil { onFocusChange(false) }
+    }
+
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
         if resigned { onFocusChange(false) }

@@ -432,11 +432,11 @@ struct ReceiptCards: View {
             HStack(spacing: 12) {
                 text.fixedSize()
                 Spacer(minLength: 0)
-                actions().fixedSize()
+                actions().font(hint).fixedSize()
             }
             VStack(alignment: .leading, spacing: 8) {
                 text.fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 12) { actions().fixedSize() }
+                HStack(spacing: 12) { actions().font(hint).fixedSize() }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -462,7 +462,7 @@ struct ReceiptCards: View {
             if let session = model.session(onIssue: issue) {
                 goTo(session)
             } else {
-                let isOpening = model.cards.opening != nil
+                let isOpening = model.issues.opening != nil || model.issues.starting.contains(issue)
                 CardButton(
                     title: isOpening ? "Starting…" : "Start session", isPrimary: true, theme: theme,
                     tone: theme.accent
@@ -470,14 +470,14 @@ struct ReceiptCards: View {
                 .controlSize(.small)
                 .disabled(isOpening || !model.isConnected)
                 if !isOpening {
-                    ReceiptLink(title: "edit first…", theme: theme) {
+                    PlainLink(title: "edit first…", theme: theme) {
                         Task { await model.openIssue(of: receipt, editing: true) }
                     }
                 }
             }
         }
         if let page = receipt.page {
-            ReceiptLink(title: "open on GitHub ↗", theme: theme) { NSWorkspace.shared.open(page) }
+            PlainLink(title: "open on GitHub ↗", theme: theme) { model.onBrowse(page) }
                 .help(page.absoluteString)
         }
     }
@@ -485,24 +485,7 @@ struct ReceiptCards: View {
     @ViewBuilder private func goTo(_ agent: String) -> some View {
         // One in a terminal has no tab.
         if model.sessions.contains(where: { $0.id == agent }) {
-            ReceiptLink(title: "go to session", theme: theme) { model.select(.agent(agent)) }
+            PlainLink(title: "go to session", theme: theme) { model.select(.agent(agent)) }
         }
-    }
-}
-
-private struct ReceiptLink: View {
-    let title: String
-    let theme: Theme
-    let action: () -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Text(title).font(hint).foregroundStyle(Color(hex: isHovered ? theme.foreground : theme.text3))
-                .padding(.vertical, 3)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
     }
 }

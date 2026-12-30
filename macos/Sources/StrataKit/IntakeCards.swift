@@ -111,22 +111,6 @@ public nonisolated struct MessageReceipt: Decodable, Equatable, Sendable {
     var agent: String?
 }
 
-/// The card for a session on an issue, as strata fills it in.
-public nonisolated struct IssueCard: Decodable, Equatable, Sendable {
-    nonisolated struct Taken: Decodable, Equatable, Sendable {
-        var kind: String
-        var agent: String?
-    }
-
-    var issue: Int
-    var title: String
-    var branch: String
-    var brief: String
-    var url: String?
-    /// The session that is on it already.
-    var taken: Taken?
-}
-
 /// An intake conversation as it was at some point: one that had a prompt
 /// since has gone on.
 nonisolated struct IntakePoint: Equatable, Sendable {
@@ -159,31 +143,9 @@ public protocol IntakeCardBackend: AnyObject {
     func decline(githubWrite id: Int, of project: Int) async throws
     func send(_ message: MessageSend) async throws
     func decline(message id: Int, of project: Int) async throws
-    func card(ofIssue issue: Int, in repo: String, of project: Int) async throws -> IssueCard
-    /// Returns the new session's agent. It ends the conversation `intake`,
-    /// which filed the issue.
-    func start(issue: Int, of project: Int, _ card: Proposal, from intake: String?) async throws -> String
-}
-
-nonisolated struct IssueStart: Encodable, Equatable, Sendable {
-    var project: Int
-    var issue: Int
-    var title: String
-    var branch: String
-    var brief: String
-    var model: String?
-    var mode: String?
-    var intake: String?
 }
 
 extension Daemon: IntakeCardBackend {
-    private nonisolated struct IssueQuery: Encodable {
-        var project: Int
-        var issue: Int
-        var repo: String
-    }
-    private nonisolated struct StartedIssue: Decodable, Sendable { var agent: String }
-
     public func approve(_ approval: GithubApproval) async throws {
         try await run("project.intake.github.approve", approval)
     }
@@ -198,21 +160,6 @@ extension Daemon: IntakeCardBackend {
 
     public func decline(message id: Int, of project: Int) async throws {
         try await run("project.intake.message.decline", ["project": project, "id": id])
-    }
-
-    public func card(ofIssue issue: Int, in repo: String, of project: Int) async throws -> IssueCard {
-        try await call("project.issue.card", IssueQuery(project: project, issue: issue, repo: repo))
-    }
-
-    public func start(
-        issue: Int, of project: Int, _ card: Proposal, from intake: String?
-    ) async throws -> String {
-        try await call(
-            "project.issue.start",
-            IssueStart(
-                project: project, issue: issue, title: card.title, branch: card.branch, brief: card.brief,
-                model: card.model, mode: card.mode, intake: intake), returning: StartedIssue.self
-        ).agent
     }
 }
 
@@ -432,21 +379,27 @@ final class AskModel {
     }
 }
 
+/// What a card above the reply box has for the window, a proposal's too.
+protocol DockCard: AnyObject {
+    /// One of its fields has the keyboard.
+    var hasKeyboard: Bool { get set }
+    /// When it came up. A key or a click soon after was meant for what was
+    /// there before.
+    var arrived: ContinuousClock.Instant { get set }
+}
+
+extension AskModel: DockCard {}
+extension ProposalModel: DockCard {}
+
 /// What the project's tab shows of intake's cards, beside its proposal's.
 @Observable
 final class IntakeCards {
     fileprivate(set) var ask: AskModel?
-    /// An issue's card, opened from the receipt of the change that filed it.
-    var issue: ProposalModel?
-    /// The issue whose card is being read, or whose session is starting.
-    fileprivate(set) var opening: Int?
-    /// The sessions started here, by their issue.
-    var sessions: [Int: String] = [:]
     /// The state of each session of the project, in a terminal too.
     private(set) var states: [String: String] = [:]
     @ObservationIgnored fileprivate var receipt: GithubReceipt?
-    /// The card that was shown last, a proposal's or one of intake's.
-    @ObservationIgnored fileprivate weak var shown: AnyObject?
+    /// The card that was shown last.
+    @ObservationIgnored fileprivate var shown: (any DockCard)?
     /// A click before the receipt came was not for its buttons.
     @ObservationIgnored var receiptArrived = ContinuousClock.now
 
@@ -475,23 +428,23 @@ extension AgentModel {
     private var intakeReceipts: (github: GithubReceipt?, message: MessageReceipt?) {
         guard cards.ask.map(\.isAnswered) ?? true, let part = intake.part else { return (nil, nil) }
         guard let card = card(on: .intake) else { return (part.githubReceipt, part.messageReceipt) }
-        guard case .issue(let issue, _) = card.source else { return (nil, nil) }
-        return (part.githubReceipt?.filed == issue.issue ? nil : part.githubReceipt, part.messageReceipt)
+        guard let issue = card.issue else { return (nil, nil) }
+        return (part.githubReceipt?.filed == issue.number ? nil : part.githubReceipt, part.messageReceipt)
     }
 
     /// Call it when another card may be shown. A key or a click until now was
-    /// not for one that comes up, also when it was only behind another.
+    /// not for one that comes up, also when it was only behind another. The
+    /// keyboard goes to the reply box with the card that had it.
     func noteShownCard() {
-        let shown: AnyObject? = ask ?? card
-        guard shown !== cards.shown else { return }
-        // The keyboard would go with an issue's card that is only hidden.
-        if let hidden = cards.issue, hidden === cards.shown, hidden.hasKeyboard {
-            hidden.hasKeyboard = false
-            if selected == .intake { onFocus() }
-        }
+        let shown: (any DockCard)? = ask ?? card
+        let old = cards.shown
+        guard shown !== old else { return }
         cards.shown = shown
-        (shown as? AskModel)?.arrived = .now
-        (shown as? ProposalModel)?.arrived = .now
+        shown?.arrived = .now
+        if let old, old.hasKeyboard {
+            old.hasKeyboard = false
+            onFocus()
+        }
     }
 
     private var pendingAsk: Ask? {
@@ -500,7 +453,7 @@ extension AgentModel {
 
     /// Something waits behind a card that is only there for what was typed.
     var hasNextCard: Bool {
-        pendingAsk != nil || intake.part.flatMap { proposals[$0.agent] } != nil || cards.issue != nil
+        pendingAsk != nil || intake.part.flatMap { proposals[$0.agent] } != nil || issues.card != nil
     }
 
     /// `isNews`: the daemon has just told of the conversation.
@@ -523,8 +476,6 @@ extension AgentModel {
                 return ask.go(why ?? "The orchestrator asks for something else now: this can no longer be \(verb).")
             }
             cards.ask = nil
-            // The keyboard would go with it.
-            if ask.hasKeyboard { onFocus() }
             showPendingAsk()
             if !isMeant, let why, !isTold(ask) { say(why, on: .intake) }
         } else {
@@ -559,14 +510,6 @@ extension AgentModel {
             cards.receipt = receipt
             cards.receiptArrived = .now
         }
-        // An issue's card goes with the receipt it is from, but not what was
-        // typed in it.
-        if let card = cards.issue, card.isIdle, !card.isEdited, case .issue(let issue, .some) = card.source,
-            receipt?.filed != issue.issue
-        {
-            cards.issue = nil
-            if card.hasKeyboard { onFocus() }
-        }
     }
 
     /// Approves the change or sends the message, as the card has it. Only its
@@ -599,9 +542,7 @@ extension AgentModel {
     private func finish(_ ask: AskModel, _ call: @MainActor () async throws -> Void) async {
         do {
             try await call()
-            let hadKeyboard = ask.hasKeyboard
             ask.answered()
-            if hadKeyboard { onFocus() }
             updateAsk()
         } catch {
             ask.failed(error)
@@ -617,63 +558,5 @@ extension AgentModel {
         cards.ask = nil
         updateAsk()
         onFocus()
-    }
-
-    // MARK: The issue it filed
-
-    /// The session on an issue: one started here, or whose branch names it.
-    func session(onIssue issue: Int) -> String? {
-        if let id = cards.sessions[issue], sessions.contains(where: { $0.id == id }) { return id }
-        return sessions.first { Self.names(branch: $0.branch ?? "", issue) }?.id
-    }
-
-    /// `issue-12` anywhere in it, or `12-` at its start, as strata has it.
-    static func names(branch: String, _ issue: Int) -> Bool {
-        let parts = branch.lowercased().split(omittingEmptySubsequences: false) { "-_/.".contains($0) }
-        let number = String(issue)
-        return parts.count > 1 && parts[0] == number
-            || zip(parts, parts.dropFirst()).contains { $0 == "issue" && $1 == number }
-    }
-
-    /// Starts a session for the issue a change filed, with the card strata
-    /// makes of it, or shows that card first.
-    func openIssue(of receipt: GithubReceipt, editing: Bool) async {
-        guard let issue = receipt.filed, let part = intake.part, part.githubReceipt == receipt,
-            cards.opening == nil, .now - cards.receiptArrived >= ProposalModel.grace
-        else { return }
-        if editing, let open = cards.issue, open.isEdited || !open.isIdle {
-            return say("Start or close the card above first: it has your edits.", on: .intake)
-        }
-        let point = IntakePoint(agent: part.agent, prompts: part.prompts ?? 0)
-        cards.opening = issue
-        defer { cards.opening = nil }
-        say(nil, on: .intake)
-        do {
-            let read = try await backend.card(ofIssue: issue, in: receipt.repo, of: project)
-            if let taken = read.taken, taken.kind == "session", let agent = taken.agent {
-                cards.sessions[issue] = agent
-                if selected == .intake { show(agent) }
-                return
-            }
-            let card = ProposalModel(read, of: part.agent, from: point)
-            if editing {
-                // They went on meanwhile.
-                if intake.part?.githubReceipt == receipt { cards.issue = card }
-                noteShownCard()
-            } else {
-                card.arrived = .now - ProposalModel.grace
-                await start(card, inBackground: false)
-            }
-        } catch {
-            say(StrataKit.text(of: error), on: .intake)
-        }
-    }
-
-    /// The conversation to end with a session started from it, unless it has
-    /// gone on.
-    func current(_ point: IntakePoint?) -> String? {
-        guard let point, let part = intake.part, part.agent == point.agent, part.prompts ?? 0 == point.prompts
-        else { return nil }
-        return part.agent
     }
 }

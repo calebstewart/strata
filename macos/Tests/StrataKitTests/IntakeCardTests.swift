@@ -17,17 +17,6 @@ extension FakeAgents: IntakeCardBackend {
     func decline(githubWrite id: Int, of project: Int) async throws { try await record("decline write", [project, id]) }
     func send(_ message: MessageSend) async throws { try await record("send", message) }
     func decline(message id: Int, of project: Int) async throws { try await record("decline message", [project, id]) }
-    func card(ofIssue issue: Int, in repo: String, of project: Int) async throws -> IssueCard {
-        try await record("card \(repo)", [project, issue])
-        return IssueCard(
-            issue: issue, title: "Drawer", branch: "issue-\(issue)-drawer", brief: "Goal: x",
-            taken: fromIntake.first.map { .init(kind: "session", agent: $0) })
-    }
-    func start(issue: Int, of project: Int, _ card: Proposal, from intake: String?) async throws -> String {
-        started.append(card)
-        try await record("start issue \(issue)", [intake])
-        return "new"
-    }
 }
 
 // As strata-agents' own tests have them.
@@ -75,6 +64,12 @@ private let dropped = #"{"agent":null,"status":"dropped","text":"Not sent: the o
             intakes: try decode(
                 #"[{"project":2,"agent":"\#(agent)","startedAt":5,"snapshot":{"sessions":[]},"proposal":\#(proposal),"githubWrite":\#(write),"githubReceipt":\#(receipt),"message":\#(message),"messageReceipt":\#(sent),"prompts":\#(prompts),"ideas":[]}]"#
             ))
+    }
+
+    /// Nothing said yet.
+    private func blank(_ agent: String = "in") throws {
+        model.update(
+            intakes: try decode(#"[{"project":2,"agent":"\#(agent)","startedAt":null,"snapshot":{"sessions":[]},"ideas":[]}]"#))
     }
 
     /// The card, which has been there for long enough.
@@ -472,13 +467,57 @@ private let dropped = #"{"agent":null,"status":"dropped","text":"Not sent: the o
         #expect(focused.count == before + 1 && !card.hasKeyboard)
     }
 
-    @Test func anEditedCardIsNotReplacedByAnother() async throws {
+    @Test func anEditedCardWaitsWhenAnotherOpens() async throws {
         let card = try await issueCard()
-        let other = filed.replacing("352", with: "353")
-        try part(receipt: other)
+        card.hasKeyboard = true
+        try part(receipt: filed.replacing("352", with: "353"))
         model.cards.receiptArrived = .now - .seconds(1)
+        let before = focused.count
         await model.openIssue(of: try #require(model.receipts.github), editing: true)
-        #expect(model.card === card && card.brief == "mine" && model.error != nil)
+        let other = try #require(model.card)
+        #expect(other.issue?.number == 353 && focused.count == before + 1)
+        #expect(model.note?.contains("#352") == true && model.issues.strays == [352])
+        // The conversation is over: both are the list's.
+        other.title = "too"
+        try agents("next")
+        try blank("next")
+        #expect(model.card === other)
+        model.reopen(352)
+        #expect(model.card === card && card.brief == "mine" && model.issues.strays == [353])
+        // Its first conversation is not there to be ended.
+        card.arrived = .now - .seconds(1)
+        await model.start(card, inBackground: true)
+        #expect(backend.calls.last == "start issue 352")
+    }
+
+    @Test func theListsCardWaitsBehindTheReceipts() async throws {
+        try blank()
+        let mine = ProposalModel(
+            Proposal(title: "T", branch: "b", brief: "x", proposedAt: 1), of: "",
+            from: .issue(IssueSource(project: 2, number: 7, repo: "o/r", url: "https://github.com/o/r/issues/7")))
+        mine.title = "mine"
+        model.issues.show(mine)
+        model.noteShownCard()
+        #expect(model.card === mine)
+        try part()
+        #expect(model.card == nil)
+        // The receipt's is there while its conversation runs, and only then.
+        let card = try await issueCard()
+        #expect(model.card === card)
+        try agents("next")
+        try part(agent: "next")
+        #expect(model.card == nil)
+        try blank("next")
+        #expect(model.card === card && .now - card.arrived < .milliseconds(400))
+        model.close(card)
+        #expect(model.card == nil && model.issues.strays == [7])
+        model.reopen(7)
+        #expect(model.card === mine)
+        let long = ContinuousClock.now - .seconds(9)
+        mine.arrived = long
+        model.select(.agent("a"))
+        model.select(.intake)
+        #expect(model.card === mine && mine.arrived != long)
     }
 
     // MARK: Receipts
@@ -513,20 +552,20 @@ private let dropped = #"{"agent":null,"status":"dropped","text":"Not sent: the o
         await model.openIssue(of: try decode(filed), editing: false)
         #expect(backend.calls.isEmpty)
         await model.openIssue(of: try receipt(), editing: false)
-        #expect(backend.calls == ["card o/r [2,352]", #"start issue 352 ["in"]"#])
-        #expect(backend.started.map(\.branch) == ["issue-352-drawer"])
-        #expect(model.cards.opening == nil && model.error == nil)
+        #expect(backend.calls == ["start issue 352, ending in"])
+        #expect(backend.started.map(\.branch) == ["issue-352"])
+        #expect(model.issues.opening == nil && model.error == nil)
     }
 
     @Test func aConversationThatWentOnIsNotEnded() async throws {
         let receipt = try receipt()
-        backend.onStart = { [self] in try? part(prompts: 2) }
+        backend.github.onCard = { [self] in try? part(prompts: 2) }
         await model.openIssue(of: receipt, editing: false)
-        #expect(backend.calls.last == "start issue 352 [null]")
+        #expect(backend.calls.last == "start issue 352")
     }
 
     @Test func aTakenIssueShowsItsSession() async throws {
-        backend.fromIntake = ["a"]
+        backend.github.taken = .init(kind: "session", agent: "a")
         await model.openIssue(of: try receipt(), editing: false)
         #expect(backend.started.isEmpty && model.selected == .agent("a"))
         #expect(model.session(onIssue: 352) == "a")
@@ -535,13 +574,13 @@ private let dropped = #"{"agent":null,"status":"dropped","text":"Not sent: the o
     @Test func aFailedStartIsSaid() async throws {
         backend.refusal = CallError(message: "GitHub could not be read")
         await model.openIssue(of: try receipt(), editing: false)
-        #expect(model.error == "GitHub could not be read" && model.cards.opening == nil)
+        #expect(model.error == "GitHub could not be read" && model.issues.opening == nil)
     }
 
     @Test func anIssuesCardIsEditedFirst() async throws {
         await model.openIssue(of: try receipt(), editing: true)
         let card = try #require(model.card)
-        #expect(card.title == "Drawer" && model.receipts.github == nil)
+        #expect(card.title == "Issue 352" && model.receipts.github == nil)
         card.brief = "mine"
         card.arrived = .now - .seconds(1)
         // A prompt takes the receipt, not what was typed.
@@ -550,8 +589,8 @@ private let dropped = #"{"agent":null,"status":"dropped","text":"Not sent: the o
         model.approve(inBackground: true)
         await settle()
         #expect(backend.started.map(\.brief) == ["mine"])
-        #expect(backend.calls.last == "start issue 352 [null]")
-        #expect(model.card == nil && model.note == "Started “Drawer” in the background.")
+        #expect(backend.calls.last == "start issue 352")
+        #expect(model.card == nil && model.note == "Started “Issue 352” in the background.")
     }
 
     @Test func anUntouchedIssuesCardGoesWithItsReceipt() async throws {
@@ -576,20 +615,5 @@ private let dropped = #"{"agent":null,"status":"dropped","text":"Not sent: the o
         }
         try agents(branch: "issue-352-x")
         #expect(model.session(onIssue: 352) == "a")
-    }
-
-    // MARK: The protocol
-
-    @Test func anIssuesCardIsReadAndSent() throws {
-        let card: IssueCard = try decode(
-            #"{"branch":"issue-12-drawer","brief":"Goal: x\n","issue":12,"taken":{"agent":"a","kind":"session","state":"running","title":"t"},"title":"Drawer","url":"https://github.com/o/r/issues/12"}"#
-        )
-        #expect(card.taken?.agent == "a")
-        let start = IssueStart(project: 1, issue: 12, title: "T", branch: "b", brief: "x", mode: "plan", intake: "in")
-        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(start)) as? NSDictionary
-        #expect(
-            sent == [
-                "project": 1, "issue": 12, "title": "T", "branch": "b", "brief": "x", "mode": "plan", "intake": "in",
-            ] as NSDictionary)
     }
 }
