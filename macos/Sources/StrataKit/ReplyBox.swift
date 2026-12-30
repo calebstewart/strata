@@ -20,7 +20,12 @@ struct ReplyBox: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var box: ReplyBox
 
+        /// Its own, or it would hold the title field's edits too.
+        let undo = UndoManager()
+
         init(_ box: ReplyBox) { self.box = box }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? ReplyTextView else { return }
@@ -59,6 +64,11 @@ struct ReplyBox: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? ReplyTextView else { return }
         let isOther = context.coordinator.box.tab != tab
+        // Undo would edit text that is no longer there.
+        if isOther || view.string != text {
+            view.breakUndoCoalescing()
+            context.coordinator.undo.removeAllActions()
+        }
         context.coordinator.box = self
         view.onSubmit = onSubmit
         view.onEscape = onEscape
@@ -70,7 +80,6 @@ struct ReplyBox: NSViewRepresentable {
             view.highlight()
             context.coordinator.measure(view)
         }
-        if isOther { view.undoManager?.removeAllActions(withTarget: view.textStorage as Any) }
     }
 }
 

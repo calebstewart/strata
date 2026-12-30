@@ -52,6 +52,8 @@ public struct Conversation {
         case .toolResult:
             guard let call = item.toolUseId else { return .none }
             results[call] = item
+            // Fetched while it ran: there is more to fetch now.
+            if full[call]?.output == nil { full[call] = nil }
             return row { $0.kind == .toolCall && $0.toolUseId == call }
         case .requestClosed:
             guard let request = item.requestId else { return .none }

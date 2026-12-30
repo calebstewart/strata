@@ -186,7 +186,8 @@ public final class AgentModel {
     /// Tabs whose prompt is on its way.
     private(set) var sending: Set<Tab> = []
     private(set) var isConnected = false
-    var error: String?
+    /// What went wrong last, by tab.
+    private var errors: [Tab: String] = [:]
     var isRenaming = false
 
     /// The reply box should take the keyboard.
@@ -200,9 +201,8 @@ public final class AgentModel {
     @ObservationIgnored private var hasChosen = false
 
     init(
-        project: Project, backend: any AgentBackend, theme: Theme, drafts: [Tab: String] = [:]
+        project: Project, backend: any AgentBackend, theme: Theme
     ) {
-        self.drafts = drafts
         self.project = project.id
         name = project.name
         color = project.color
@@ -220,8 +220,13 @@ public final class AgentModel {
 
     var draft: String {
         get { drafts[selected] ?? "" }
-        set { drafts[selected] = newValue.isEmpty ? nil : newValue }
+        set {
+            drafts[selected] = newValue.isEmpty ? nil : newValue
+            errors[selected] = nil
+        }
     }
+
+    var error: String? { errors[selected] }
 
     /// The reply box takes no text: the session goes on in a terminal, or
     /// what was typed is being sent.
@@ -253,6 +258,7 @@ public final class AgentModel {
         for id in conversations.keys where !mine.contains(where: { $0.id == id }) {
             conversations[id] = nil
             drafts[.agent(id)] = nil
+            errors[.agent(id)] = nil
         }
         if let wanted, mine.contains(where: { $0.id == wanted }) {
             select(.agent(wanted))
@@ -280,16 +286,21 @@ public final class AgentModel {
         conversations[event.agent]?.receive(event)
     }
 
+    /// Its window closed. It is used again for the next one.
     func close() {
         for id in conversations.keys {
             Task { try? await backend.unfollow(agent: id) }
         }
+        conversations = [:]
+        isRenaming = false
+        hasChosen = false
     }
 
     /// A session that ended before it took a prompt gives it back.
     private func restoreUnsent() {
         for agent in sessions {
             guard let id = agent.id, !(agent.live?.unsent ?? []).isEmpty,
+                !sending.contains(.agent(id)),
                 restoring.insert(id).inserted
             else { continue }
             Task {
@@ -299,7 +310,7 @@ public final class AgentModel {
                 let all = (texts + [drafts[tab] ?? ""]).filter { !$0.isEmpty }
                 guard !texts.isEmpty else { return }
                 drafts[tab] = all.joined(separator: "\n\n")
-                error = "The session ended before taking your reply: it is back in the box."
+                errors[tab] = "The session ended before taking your reply: it is back in the box."
             }
         }
     }
@@ -312,7 +323,6 @@ public final class AgentModel {
         isRenaming = false
         if selected != tab {
             selected = tab
-            error = nil
         }
         onFocus()
     }
@@ -339,25 +349,37 @@ public final class AgentModel {
 
     func send() async {
         let tab = selected
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = draft
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isReadOnly else { return }
         sending.insert(tab)
-        error = nil
-        defer { sending.remove(tab) }
+        errors[tab] = nil
+        defer {
+            sending.remove(tab)
+            restoreUnsent()
+        }
         do {
             switch tab {
             case .new:
                 let id = try await backend.spawn(in: path, prompt: text)
-                drafts[tab] = nil
+                sent(typed, from: tab)
                 // Not when the user has gone to another tab meanwhile.
                 if selected == .new { show(id) }
             case .agent(let id):
                 try await backend.prompt(agent: id, text)
-                drafts[tab] = nil
+                sent(typed, from: tab)
             }
         } catch {
-            self.error = StrataKit.text(of: error)
+            errors[tab] = StrataKit.text(of: error)
         }
+    }
+
+    /// Takes what was sent out of the box. A prompt the session gave back
+    /// meanwhile is before it, and stays.
+    private func sent(_ text: String, from tab: Tab) {
+        guard let draft = drafts[tab], draft.hasSuffix(text) else { return }
+        let rest = draft.dropLast(text.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        drafts[tab] = rest.isEmpty ? nil : rest
     }
 
     func interrupt() {
@@ -367,13 +389,13 @@ public final class AgentModel {
 
     func stop(_ agent: Agent) {
         guard agent.isHosted, let id = agent.id else { return }
-        attempt { try await $0.stop(agent: id) }
+        attempt(on: .agent(id)) { try await $0.stop(agent: id) }
     }
 
     /// Stops it and takes its tab away. Its worktree and branch stay.
     func close(_ agent: Agent) {
         guard let id = agent.id else { return }
-        attempt { try await $0.forget(agent: id) }
+        attempt(on: .agent(id)) { try await $0.forget(agent: id) }
     }
 
     func rename(to title: String) {
@@ -390,13 +412,14 @@ public final class AgentModel {
         attempt { try await $0.resumeAtReset(agent: id, on) }
     }
 
-    private func attempt(_ call: @escaping @MainActor (any AgentBackend) async throws -> Void) {
-        error = nil
+    private func attempt(on tab: Tab? = nil, _ call: @escaping @MainActor (any AgentBackend) async throws -> Void) {
+        let tab = tab ?? selected
+        errors[tab] = nil
         Task {
             do {
                 try await call(backend)
             } catch {
-                self.error = StrataKit.text(of: error)
+                errors[tab] = StrataKit.text(of: error)
             }
         }
     }

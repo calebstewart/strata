@@ -168,6 +168,8 @@ private final class StatusPanel: NSPanel {
         hasShadow = false
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
+        // Hiding Strata puts its agent windows away, not this.
+        canHide = false
         contentView = line
     }
 

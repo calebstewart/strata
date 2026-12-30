@@ -38,6 +38,19 @@ private func prompt(_ id: String, _ text: String = "hi") throws -> Item {
         #expect(conversation.results["t"]?.isError == true)
     }
 
+    @Test func aCallFetchedWhileItRanIsFetchedAgain() throws {
+        var conversation = Conversation()
+        let call = try item(#"{"id":"1","at":1,"kind":"toolCall","toolUseId":"t"}"#)
+        let result = try item(
+            #"{"id":"2","at":2,"kind":"toolResult","toolUseId":"t","output":"x","truncated":true}"#)
+        _ = conversation.add(.message(agent: "a", call))
+        _ = conversation.filled("t", .success(try decode(#"{"output":null,"isError":false}"#)))
+        _ = conversation.add(.message(agent: "a", result))
+        #expect(conversation.full["t"] == nil)
+        _ = conversation.filled("t", .success(try decode(#"{"output":"xyz","isError":false}"#)))
+        #expect(conversation.full["t"]?.output == "xyz")
+    }
+
     @Test func aRequestClosesByNumberOrName() throws {
         var conversation = Conversation()
         let asked = try item(#"{"id":"1","at":1,"kind":"request","request":{"id":7,"summary":"Bash: ls"}}"#)
@@ -282,6 +295,8 @@ private final class FakeAgents: AgentBackend {
     var calls: [String] = []
     var refusal: CallError?
     var given: [String] = []
+    var onPrompt: () -> Void = {}
+    var onSpawn: () -> Void = {}
 
     private func call(_ name: String) throws {
         calls.append(name)
@@ -293,10 +308,14 @@ private final class FakeAgents: AgentBackend {
     func history(of agent: String, limit: Int) async throws -> History { throw CallError(message: "") }
     func whole(call: String, of agent: String) async throws -> FullCall { throw CallError(message: "") }
     func spawn(in directory: String, prompt: String) async throws -> String {
+        onSpawn()
         try call("spawn \(directory) \(prompt)")
         return "new"
     }
-    func prompt(agent: String, _ text: String) async throws { try call("prompt \(agent) \(text)") }
+    func prompt(agent: String, _ text: String) async throws {
+        onPrompt()
+        try call("prompt \(agent) \(text)")
+    }
     func unsent(of agent: String) async throws -> [String] { given }
     func interrupt(agent: String) async throws { try call("interrupt \(agent)") }
     func stop(agent: String) async throws { try call("stop \(agent)") }
@@ -402,6 +421,43 @@ private final class FakeAgents: AgentBackend {
         model.update([try agent("a", more: #","live":{"unsent":[{"uuid":"1"}]}"#)])
         await settle()
         #expect(model.draft == "lost\n\ntyped")
+    }
+
+    @Test func aPromptGivenBackWhileSendingStays() async throws {
+        backend.given = ["lost"]
+        model.update([try agent("a")])
+        model.draft = "next"
+        let died = try agent("a", more: #","live":{"unsent":[{"uuid":"1"}]}"#)
+        backend.onPrompt = { [model] in model.update([died]) }
+        await model.send()
+        await settle()
+        #expect(model.draft == "lost")
+    }
+
+    @Test func aPromptOnItsWayOutlivesTheWindow() async throws {
+        model.update([try agent("a")])
+        model.select(.new)
+        model.draft = "go"
+        backend.onSpawn = { [model] in
+            model.close()
+            #expect(model.sending == [.new])
+        }
+        await model.send()
+        #expect(model.drafts.isEmpty)
+    }
+
+    @Test func anErrorStaysWithItsTab() async throws {
+        model.update([try agent("a"), try agent("b")])
+        model.select(.agent("a"))
+        model.draft = "one"
+        backend.refusal = CallError(message: "no host")
+        await model.send()
+        model.select(.agent("b"))
+        #expect(model.error == nil)
+        model.select(.agent("a"))
+        #expect(model.error == "no host")
+        model.draft = "two"
+        #expect(model.error == nil)
     }
 
     @Test func aReconnectFollowsAgain() async throws {

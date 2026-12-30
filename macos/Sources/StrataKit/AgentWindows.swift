@@ -9,8 +9,9 @@ public final class AgentWindows {
     /// Shows a project that is not on screen, without a terminal of its own.
     private let onOpenProject: (Int) async -> Void
     private var windows: [Int: AgentWindow] = [:]
-    /// What was typed in windows since closed, by project.
-    private var drafts: [Int: [AgentModel.Tab: String]] = [:]
+    /// Kept after its window closes: it has what was typed there, and what is
+    /// still on its way to the daemon.
+    private var models: [Int: AgentModel] = [:]
     private var projects: [Project] = []
     private var agents: [Agent] = []
     private var isConnected = false
@@ -76,7 +77,9 @@ public final class AgentWindows {
     }
 
     private func make(_ project: Project) -> AgentWindow {
-        let model = AgentModel(project: project, backend: backend, theme: theme, drafts: drafts[project.id] ?? [:])
+        let model = models[project.id] ?? AgentModel(project: project, backend: backend, theme: theme)
+        models[project.id] = model
+        model.update(project)
         model.update(connected: isConnected)
         model.update(agents)
         let window = AgentWindow(model: model, theme: theme)
@@ -88,10 +91,7 @@ public final class AgentWindows {
     }
 
     private func closed(_ project: Int) {
-        if let model = windows.removeValue(forKey: project)?.model {
-            drafts[project] = model.drafts
-            model.close()
-        }
+        windows.removeValue(forKey: project)?.model.close()
         if windows.isEmpty { NSApp.setActivationPolicy(.accessory) }
     }
 }
@@ -160,7 +160,11 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
 
     @objc func newAgent(_ sender: Any?) { model.select(.new) }
     @objc func stopAgent(_ sender: Any?) { model.agent.map(model.stop) }
-    @objc func closeAgent(_ sender: Any?) { model.agent.map(model.close) }
+    @objc func closeAgent(_ sender: Any?) {
+        // Holding the keys down would close, and stop, one after another.
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        model.agent.map(model.close)
+    }
     @objc func renameAgent(_ sender: Any?) { model.isRenaming = true }
     @objc func nextAgent(_ sender: Any?) { model.cycle(1) }
     @objc func previousAgent(_ sender: Any?) { model.cycle(-1) }
