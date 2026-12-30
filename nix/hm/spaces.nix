@@ -5,8 +5,8 @@
 # goes through one code path (`spaces` below), so another space is
 # configuration, not code. Declares its own options (they are only read
 # here, and keeping them beside the logic keeps this feature out of the
-# shared options file that other issues are editing), then contributes, per
-# enabled space:
+# shared options file that other issues are editing; ../macos/spaces.nix reads
+# them on macOS), then contributes, per enabled space:
 #
 #   - a key binding, through `programs.strata.binds`;
 #   - a window rule that sends its classes to the space, in both Hyprland
@@ -37,6 +37,8 @@ let
   cfg = config.programs.strata;
   sp = cfg.spaces;
   hyprland = config.wayland.windowManager.hyprland;
+  # The options' defaults and texts only: the rest is Linux's alone.
+  inherit (pkgs.stdenv.hostPlatform) isDarwin;
   isLua = (hyprland.configType or "hyprlang") == "lua";
 
   # The window class Chromium gets from `--class`. Chromium honours it for the
@@ -260,10 +262,12 @@ let
       { name, ... }:
       {
         options = {
-          command = lib.mkOption {
-            type = lib.types.str;
-            description = "The command that starts the app.";
-          };
+          command =
+            lib.mkOption {
+              type = lib.types.str;
+              description = "The command that starts the app. Not used on macOS, which opens it by its {option}`appId`.";
+            }
+            // lib.optionalAttrs isDarwin { default = ""; };
           appId = lib.mkOption {
             type = lib.types.str;
             default = name;
@@ -273,7 +277,8 @@ let
               The app's desktop file id, without `.desktop`. Its unit is
               named after it (`app-<id>.service`, a `-` in the id
               written `\x2d`), so portals and notifications see the app's own
-              id.
+              id. On macOS, the app's bundle identifier
+              (`com.tinyspeck.slackmacgap`), which has to be set.
             '';
           };
           autostart = lib.mkOption {
@@ -282,7 +287,8 @@ let
             description = ''
               Start the app at login (with strata's lock on, at the first
               unlock after login, so the login keyring is open). Off, its
-              unit is still there, for the space's `startOnToggle`.
+              unit is still there, for the space's `startOnToggle`. On macOS
+              it starts in the background.
             '';
           };
           environment = lib.mkOption {
@@ -328,11 +334,13 @@ let
 
       classes = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = classes;
+        default = lib.optionals (!isDarwin) classes;
         description = ''
           Window classes (Wayland app_ids) placed in the space, matched
           case-insensitively against the whole class. A class may be in one
-          space only.${classesDescription}
+          space only.${classesDescription} On macOS these are bundle identifiers
+          of apps besides {option}`apps`, whose windows go to the space anyway,
+          and there are none by default.
         '';
       };
 
@@ -352,7 +360,8 @@ let
 
       startOnToggle = lib.mkOption {
         type = lib.types.bool;
-        default = startOnToggle;
+        default = startOnToggle || isDarwin;
+        defaultText = lib.literalMD "`${lib.boolToString startOnToggle}`, and `true` on macOS";
         description = ''
           Start the space's units when its key is pressed, so a closed app
           is started again rather than the key showing an empty space.
@@ -365,7 +374,7 @@ let
         default = true;
         description = ''
           `Esc` closes this space, under {option}`programs.strata.spaces.escape`.
-          Lua config only.
+          Lua config only, and not on macOS.
         '';
       };
     };

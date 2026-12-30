@@ -1,5 +1,6 @@
 //! The daemon's configuration, a JSON file the home-manager module writes.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -20,8 +21,17 @@ pub struct Config {
     pub claude: String,
     pub agent_host: AgentHost,
     pub agents_keep_awake: AgentsKeepAwake,
+    /// The workspaces of no project, by name.
+    pub spaces: HashMap<String, Space>,
     /// Default: `core.sqlite` in `~/Library/Application Support/strata`.
     pub database: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Space {
+    /// The bundle identifiers of the apps that its key opens.
+    pub apps: Vec<String>,
 }
 
 /// The agent host (`strata-sidecar`), kept on the build the daemon was
@@ -104,6 +114,7 @@ impl Default for Config {
             claude: "claude".into(),
             agent_host: AgentHost::default(),
             agents_keep_awake: AgentsKeepAwake::default(),
+            spaces: HashMap::new(),
             database: None,
         }
     }

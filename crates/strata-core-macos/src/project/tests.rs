@@ -115,6 +115,12 @@ fn setup() -> Setup {
         Box::new(wm.clone()),
         terminals.clone(),
         vec!["term".into(), "--dir={dir}".into()],
+        [("comms", &["slack", "signal"][..]), ("web", &["chrome"])]
+            .map(|(name, apps)| {
+                let apps = apps.iter().map(|a| a.to_string()).collect();
+                (name.to_owned(), Space { apps })
+            })
+            .into(),
         dir.path(),
     )
     .unwrap();
@@ -155,10 +161,13 @@ impl Setup {
         }
     }
     fn window(&self, id: u32, workspace: &str) {
+        self.app_window(id, "com.mitchellh.ghostty", workspace);
+    }
+    fn app_window(&self, id: u32, app: &str, workspace: &str) {
         self.wm.0.lock().unwrap().windows.push(Window {
             id,
             pid: 1,
-            app: "com.mitchellh.ghostty".into(),
+            app: app.into(),
             title: "zsh".into(),
             workspace: workspace.into(),
         });
@@ -472,4 +481,78 @@ fn a_terminal_opens_where_the_focus_is() {
     let started = t.terminals.0.lock().unwrap();
     let dirs: Vec<_> = started.iter().map(|(_, dir)| dir.as_path()).collect();
     assert_eq!(dirs, [t.dir.path(), a.as_path(), t.dir.path()]);
+}
+
+#[test]
+fn a_space_takes_a_projects_place_and_gives_it_back() {
+    let t = setup();
+    t.open(&t.repo("a"));
+    t.app_window(7, "slack", "special:comms");
+    t.app_window(8, "signal", "special:comms");
+    t.app_window(9, "chrome", "special:web");
+    assert!(t.s.toggle_space("comms").unwrap());
+    assert_eq!(t.shown(), ["*special:comms", "6"]);
+    // From one to the other, and back to the project, not to the first.
+    assert!(t.s.toggle_space("web").unwrap());
+    assert!(!t.s.toggle_space("web").unwrap());
+    assert_eq!(t.shown(), ["*a", "6"]);
+    // Going back only leaves a space, and never opens one.
+    t.s.toggle_space("comms").unwrap();
+    t.s.previous().unwrap().unwrap();
+    assert_eq!(t.shown(), ["*a", "6"]);
+    assert!(t.s.previous().unwrap().unwrap().project.home);
+
+    // On show on the other monitor: focused there.
+    t.s.toggle_space("comms").unwrap();
+    t.focus_monitor(2);
+    assert!(t.s.toggle_space("comms").unwrap());
+    assert_eq!(t.shown(), ["*special:comms", "6"]);
+    // The project under it was closed.
+    t.s.open_key("a", false).unwrap();
+    t.s.toggle_space("comms").unwrap();
+    t.s.close(Some("a")).unwrap();
+    t.s.toggle_space("comms").unwrap();
+    assert_eq!(t.shown(), ["*2", "6"]);
+    assert!(t.s.toggle_space("nope").is_err());
+}
+
+#[test]
+fn a_space_nothing_is_known_under_gives_way_to_home() {
+    let t = setup();
+    // As after a restart of the daemon.
+    t.s.lock().history.clear();
+    t.wm.summon("special:comms").unwrap();
+    assert!(!t.s.toggle_space("comms").unwrap());
+    assert_eq!(t.shown(), ["*2", "6"]);
+}
+
+#[test]
+fn a_space_opens_or_fetches_the_apps_it_lacks() {
+    let t = setup();
+    let opened = || -> Vec<String> {
+        let started = std::mem::take(&mut *t.terminals.0.lock().unwrap());
+        started
+            .iter()
+            .map(|(argv, _)| argv[1..].join(" "))
+            .collect()
+    };
+    t.s.toggle_space("comms").unwrap();
+    assert_eq!(opened(), ["-b slack", "-g -b signal"]);
+    t.s.toggle_space("comms").unwrap();
+
+    t.app_window(7, "slack", "2");
+    t.app_window(8, "chrome", "special:web");
+    t.app_window(9, "chrome", "2");
+    t.s.toggle_space("comms").unwrap();
+    assert_eq!(opened(), ["-g -b signal"]);
+    // This one has a window already, so the other stays.
+    t.s.toggle_space("web").unwrap();
+    assert!(opened().is_empty());
+    let on: Vec<_> =
+        t.s.windows()
+            .unwrap()
+            .into_iter()
+            .map(|w| w.workspace)
+            .collect();
+    assert_eq!(on, ["special:comms", "special:web", "2"]);
 }

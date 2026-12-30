@@ -144,6 +144,7 @@ async fn run(config: Config) -> Result<(), String> {
         Box::new(aerospace::AeroSpace::new(config.aerospace)),
         Arc::new(ProcessSpawner),
         config.terminal,
+        config.spaces,
         &home,
     )?;
 

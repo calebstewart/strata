@@ -67,9 +67,17 @@ public struct Entry: Equatable, Identifiable {
         target = .window(window)
         label = window.title.isEmpty ? window.app : window.title
         extra = window.app
-        // Home is every workspace that is no project's.
+        // Home is every numbered workspace. The daemon's spaces belong to no
+        // project (crates/strata-core-macos/src/project/space.rs).
+        let space = "special:"
         hint =
-            if let project, !project.home { project.name } else { "workspace \(window.workspace)" }
+            if let project, !project.home {
+                project.name
+            } else if window.workspace.hasPrefix(space) {
+                String(window.workspace.dropFirst(space.count))
+            } else {
+                "workspace \(window.workspace)"
+            }
     }
 
     init(_ app: App) {

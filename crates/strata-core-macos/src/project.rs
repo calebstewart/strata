@@ -1,10 +1,13 @@
 //! Projects on AeroSpace: each on the workspace of its name, one per
-//! monitor, and Home on the numbered workspaces.
+//! monitor, and Home on the numbered workspaces. `space` has the workspaces
+//! of no project.
 //!
 //! The rows are every desktop's (`strata_base::store::projects`), and so are
 //! the methods and their answers (docs/protocol.md). What differs from
 //! Hyprland: a closed project's windows stay on its workspace, which nothing
 //! shows, and terminals are not restored.
+
+mod space;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -23,6 +26,7 @@ use strata_base::store::projects::{self as store, ProjectRow};
 use strata_base::store::Store;
 use strata_ipc::{ProjectInfo, RpcError, WindowInfo};
 
+use crate::config::Space;
 use crate::wm::{Snapshot, WindowManager};
 
 /// How many projects each monitor remembers having shown.
@@ -57,6 +61,7 @@ pub struct ProjectService {
     wm: Box<dyn WindowManager>,
     spawner: Arc<dyn Spawner>,
     terminal: Vec<String>,
+    spaces: HashMap<String, Space>,
     inner: Mutex<Inner>,
 }
 
@@ -72,6 +77,7 @@ impl ProjectService {
         wm: Box<dyn WindowManager>,
         spawner: Arc<dyn Spawner>,
         terminal: Vec<String>,
+        spaces: HashMap<String, Space>,
         home: &Path,
     ) -> Result<Arc<Self>, String> {
         let home = home.to_str().ok_or("the home directory is not UTF-8")?;
@@ -83,6 +89,7 @@ impl ProjectService {
             wm,
             spawner,
             terminal,
+            spaces,
             inner: Mutex::new(Inner::default()),
         }))
     }
@@ -288,11 +295,14 @@ impl ProjectService {
     /// Shows a project on the focused monitor. One on another monitor is
     /// focused there, never pulled across.
     fn show(&self, inner: &Inner, project: &ProjectRow) -> Result<(), RpcError> {
-        let workspace = Self::workspace_here(inner, project)?;
-        if inner.snapshot.monitor_showing(&workspace).is_some() {
-            self.wm.focus(&workspace)
+        self.show_workspace(inner, &Self::workspace_here(inner, project)?)
+    }
+
+    fn show_workspace(&self, inner: &Inner, workspace: &str) -> Result<(), RpcError> {
+        if inner.snapshot.monitor_showing(workspace).is_some() {
+            self.wm.focus(workspace)
         } else {
-            self.wm.summon(&workspace)
+            self.wm.summon(workspace)
         }
     }
 
@@ -476,7 +486,8 @@ impl ProjectService {
         Ok(last.or(rows.first().filter(|_| any)).cloned())
     }
 
-    /// The project the focused monitor showed before, Home included.
+    /// The project the focused monitor showed before, Home included. From a
+    /// space there always is one: Home, if no other is known.
     fn previous_here(&self, inner: &Inner) -> Result<Option<ProjectRow>, RpcError> {
         let Some(focused) = inner.snapshot.focused() else {
             return Ok(None);
@@ -484,7 +495,7 @@ impl ProjectService {
         let rows = self.rows()?;
         let current = rows.iter().find(|p| p.owns(&focused.name)).map(|p| p.id);
         let history = inner.history.get(&focused.monitor);
-        Ok(history
+        let last = history
             .into_iter()
             .flatten()
             .rev()
@@ -495,8 +506,12 @@ impl ProjectService {
                         && (p.is_home()
                             || p.is_open && inner.snapshot.monitor_showing(&p.workspace).is_none())
                 })
-            })
-            .cloned())
+            });
+        let home = || {
+            rows.iter()
+                .find(|p| p.is_home() && space::is_space(&focused.name))
+        };
+        Ok(last.or_else(home).cloned())
     }
 
     /// Goes back to the project the focused monitor showed before. `None`
@@ -768,6 +783,12 @@ struct FocusParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SpaceParams {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WindowParams {
     address: Option<String>,
 }
@@ -839,6 +860,10 @@ pub fn register(registry: &mut Registry, s: &Arc<ProjectService>) {
     method(registry, s, "window.toPrevious", |s, p: WindowParams| {
         s.window_to_previous(p.address.as_deref())
             .map(|moved| json!({ "moved": moved }))
+    });
+    method(registry, s, "space.toggle", |s, p: SpaceParams| {
+        s.toggle_space(&p.name)
+            .map(|shown| json!({ "shown": shown }))
     });
     method(registry, s, "terminal.open", |s, _: NoParams| {
         s.open_terminal_here()
