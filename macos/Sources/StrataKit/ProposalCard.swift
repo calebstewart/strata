@@ -4,17 +4,24 @@ import SwiftUI
 private let hint = Font.system(size: 12, design: .monospaced)
 
 /// What waits for the user above the reply box. One at a time: a proposal
-/// closes when its conversation asks for something else.
+/// closes when its conversation asks for something else. Then how that ended.
 struct CardDock: View {
     let model: AgentModel
     let theme: Theme
 
     var body: some View {
-        if let card = model.card {
+        if let ask = model.ask {
+            AskCard(ask: ask, model: model, theme: theme)
+                .id(ObjectIdentifier(ask))
+                .padding(.horizontal, ConversationList.margin)
+                .padding(.bottom, 8)
+        } else if let card = model.card {
             ProposalCard(card: card, model: model, theme: theme)
                 .id(ObjectIdentifier(card))
                 .padding(.horizontal, ConversationList.margin)
                 .padding(.bottom, 8)
+        } else {
+            ReceiptCards(model: model, theme: theme)
         }
     }
 }
@@ -43,7 +50,14 @@ struct ProposalCard: View {
     /// Half a line shows that there is more.
     private static let mostLines: CGFloat = 10.5
 
-    private var isIntake: Bool { card.source != .session }
+    private var isIntake: Bool { if case .intake = card.source { true } else { false } }
+    private var heading: String {
+        switch card.source {
+        case .intake: "Proposed session"
+        case .session: "Proposed session · from this session"
+        case .issue(let issue, _): "From issue #\(issue.issue)"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -77,7 +91,7 @@ struct ProposalCard: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Text(isIntake ? "Proposed session" : "Proposed session · from this session")
+                Text(heading)
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(hex: theme.accent))
                     .fixedSize()
                     .accessibilityAddTraits(.isHeader)

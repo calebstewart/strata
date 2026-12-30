@@ -82,7 +82,12 @@ final class WindowButtons {
 private struct ConversationHost: NSViewRepresentable {
     let list: ConversationList
 
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView {
+        let host = NSView()
+        // A card can leave it no room in a low window.
+        host.clipsToBounds = true
+        return host
+    }
 
     func updateNSView(_ host: NSView, context: Context) {
         guard list.superview !== host else { return }

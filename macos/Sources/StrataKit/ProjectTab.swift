@@ -294,8 +294,11 @@ struct ProjectTabButton: View {
     /// Mauve when it waits for the user, else blue once there is something
     /// to go back to.
     private var badge: Color? {
-        if model.intake.agent?.needsYou == true { return Color(hex: theme.attention) }
-        return model.intake.isStarted || model.intake.part?.proposal != nil ? Color(hex: theme.accent) : nil
+        let part = model.intake.part
+        // Its turn waits for Send.
+        if model.intake.agent?.needsYou == true || part?.message != nil { return Color(hex: theme.attention) }
+        return model.intake.isStarted || part?.proposal != nil || part?.githubWrite != nil
+            ? Color(hex: theme.accent) : nil
     }
 
     @ViewBuilder private var actions: some View {

@@ -49,6 +49,12 @@ public nonisolated struct Intake: Decodable, Equatable, Sendable {
     var startedAt: Double?
     var snapshot: Snapshot?
     var proposal: Proposal?
+    var githubWrite: GithubWrite?
+    var githubReceipt: GithubReceipt?
+    var message: IntakeMessage?
+    var messageReceipt: MessageReceipt?
+    /// How many it has had since strata started.
+    var prompts: Int?
     var ideas: [Idea]?
     var ideasTotal: Int?
 }

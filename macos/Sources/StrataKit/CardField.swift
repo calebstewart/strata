@@ -15,6 +15,8 @@ struct CardField: NSViewRepresentable {
     @Binding var text: String
     /// Of all its text. A field without it has one line.
     var height: Binding<CGFloat>?
+    /// Its text wraps, but is one paragraph.
+    var isParagraph = false
     var font = NSFont.systemFont(ofSize: 14)
     var isReadOnly = false
     let style: RowStyle
@@ -40,7 +42,7 @@ struct CardField: NSViewRepresentable {
         func textView(
             _ view: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?
         ) -> Bool {
-            guard field.height == nil, let text, text.contains(where: \.isNewline) else { return true }
+            guard field.height == nil || field.isParagraph, let text, text.contains(where: \.isNewline) else { return true }
             view.insertText(
                 text.split(whereSeparator: \.isNewline).joined(separator: " "), replacementRange: range)
             return false
@@ -91,7 +93,7 @@ struct CardField: NSViewRepresentable {
         view.isAutomaticSpellingCorrectionEnabled = false
         view.setAccessibilityLabel(label)
         view.delegate = context.coordinator
-        view.isLong = isLong
+        view.isLong = isLong && !isParagraph
         view.onResize = { [weak view, coordinator = context.coordinator] in
             if let view { coordinator.measure(view) }
         }

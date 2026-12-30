@@ -9,6 +9,8 @@ final class ProposalModel {
     enum Source: Equatable {
         case intake(project: Int)
         case session
+        /// strata, for an issue. `from`: the conversation that filed it.
+        case issue(IssueCard, from: IntakePoint?)
     }
 
     let agent: String
@@ -41,6 +43,12 @@ final class ProposalModel {
         self.source = source
         self.proposal = proposal
         load(proposal)
+    }
+
+    convenience init(_ card: IssueCard, of agent: String, from point: IntakePoint?) {
+        self.init(
+            Proposal(title: card.title, branch: card.branch, brief: card.brief, proposedAt: 0), of: agent,
+            from: .issue(card, from: point))
     }
 
     private func load(_ proposal: Proposal) {
@@ -148,8 +156,10 @@ final class ProposalModel {
 extension AgentModel {
     /// The proposal shown above the reply box.
     var card: ProposalModel? {
+        if ask != nil { return nil }
         let agent = selected == .intake ? intake.part?.agent : agent?.isHosted == true ? agent?.id : nil
         return agent.flatMap { proposals[$0] }.flatMap { $0.isSpent ? nil : $0 }
+            ?? (selected == .intake ? cards.issue : nil)
     }
 
     func updateProposals(of agents: [Agent]) {
@@ -190,16 +200,26 @@ extension AgentModel {
         say(nil, on: tab)
         do {
             // Its conversation ends with it.
-            if card.source != .session, try await !takeBackQueued() {
+            let ends =
+                switch card.source {
+                case .intake: true
+                case .session: false
+                case .issue(_, let point): current(point) != nil
+                }
+            if ends, try await !takeBackQueued() {
                 throw CallError(message: "This conversation has ended: nothing was started.")
             }
             let id =
                 switch card.source {
                 case .intake(let project): try await backend.start(proposalOf: project, edited)
                 case .session: try await backend.start(proposalOf: card.agent, edited)
+                case .issue(let issue, let point):
+                    try await backend.start(issue: issue.issue, of: project, edited, from: current(point))
                 }
             let hadKeyboard = card.hasKeyboard
             card.started()
+            if case .issue(let issue, _) = card.source { cards.sessions[issue.issue] = id }
+            if cards.issue === card { cards.issue = nil }
             if hadKeyboard { onFocus() }
             // Not when the user has gone elsewhere, or started another.
             if inBackground || number != starts || selected != tab {
@@ -214,7 +234,7 @@ extension AgentModel {
             }
             card.failed(why)
             // Nothing shows the card's own.
-            if proposals[card.agent] !== card { say(why, on: tab) }
+            if proposals[card.agent] !== card, cards.issue !== card { say(why, on: tab) }
         }
     }
 
@@ -224,6 +244,11 @@ extension AgentModel {
         // The newer one is not what they closed: it is shown.
         if card.newer != nil { return card.takeNewer() }
         guard let proposal = card.beginClosing() else { return }
+        if case .issue = card.source {
+            // Nobody proposed it.
+            cards.issue = nil
+            return onFocus()
+        }
         attempt(on: tab(of: card.agent)) { backend in
             do {
                 switch card.source {
@@ -231,6 +256,7 @@ extension AgentModel {
                     try await backend.dismiss(proposalOf: project, at: proposal.proposedAt)
                 case .session:
                     try await backend.dismiss(proposalOf: card.agent, at: proposal.proposedAt)
+                case .issue: break
                 }
                 card.closed(proposal, true)
             } catch {
@@ -255,12 +281,15 @@ extension AgentModel {
         if card.isEdited, !isBusy { onFocus() } else { escape() }
     }
 
-    /// Cmd+Enter, or with Shift: the plan that waits, else the card.
+    /// Cmd+Enter, or with Shift: the plan that waits, else the proposal. It
+    /// never approves a GitHub change or a message, but sends what was typed.
     func approve(inBackground: Bool) {
         if let plan {
             if !inBackground { Task { await answer(plan, approve: true) } }
         } else if let card {
             Task { await start(card, inBackground: inBackground) }
+        } else if ask != nil, !inBackground {
+            Task { await send() }
         }
     }
 }
