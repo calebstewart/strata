@@ -324,6 +324,8 @@ final class FakeAgents: AgentBackend {
     var sentFiles: [[String]] = []
     var staged: [Staged] = []
     var files: [String] = []
+    var designs: [DesignRecord] = []
+    var onPlace: () throws -> Void = {}
     /// The session took the queued prompt first.
     var isTaken = false
 
@@ -424,6 +426,20 @@ final class FakeAgents: AgentBackend {
     func deliver(held key: String, to agent: String) async throws -> String {
         try call("deliver \(key) \(agent)")
         return delivery
+    }
+    func designs(of agent: String?) async throws -> [DesignRecord] {
+        try call("designs \(agent ?? "all")")
+        return designs
+    }
+    func open(design: Int, of agent: String) async throws { try call("open \(agent) \(design)") }
+    func open(designAt path: String, of agent: String) async throws { try call("open \(agent) \(path)") }
+    func closeDesign(of agent: String) async throws { try call("close \(agent)") }
+    func forget(design: Int, of agent: String) async throws { try call("forget \(agent) \(design)") }
+    func allowRemote(of agent: String) async throws { try call("allow \(agent)") }
+    func focus(agent: String, _ focused: Bool) async throws { try call("focus \(agent) \(focused)") }
+    func place(window address: String, in project: Int) async throws {
+        try onPlace()
+        try call("place \(project)")
     }
 }
 

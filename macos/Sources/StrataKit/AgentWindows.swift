@@ -12,6 +12,9 @@ public final class AgentWindows {
 
     private let backend: any AgentBackend
     private let theme: Theme
+    private let designs: ShownDesigns
+    /// Brings an agent's design window to the front. Whether it has one.
+    public var onDesign: (String) -> Bool = { _ in false }
     /// Shows a project that is not on screen, without a terminal of its own.
     private let onOpenProject: (Int) async -> Void
     private var windows: [Int: AgentWindow] = [:]
@@ -23,10 +26,12 @@ public final class AgentWindows {
     private var isConnected = false
 
     public init(
-        backend: any AgentBackend, theme: Theme, onOpenProject: @escaping (Int) async -> Void
+        backend: any AgentBackend, theme: Theme, designs: ShownDesigns = ShownDesigns(),
+        onOpenProject: @escaping (Int) async -> Void
     ) {
         self.backend = backend
         self.theme = theme
+        self.designs = designs
         self.onOpenProject = onOpenProject
     }
 
@@ -34,6 +39,12 @@ public final class AgentWindows {
     public var looking: String? {
         guard NSApp.isActive, let window = windows.values.first(where: \.isKeyWindow) else { return nil }
         return window.model.agent?.id
+    }
+
+    /// The same, when strata runs it.
+    public var talking: String? {
+        guard let id = looking, agents.first(where: { $0.id == id })?.isHosted == true else { return nil }
+        return id
     }
 
     /// Its keys work while an agent window has the keyboard.
@@ -88,7 +99,10 @@ public final class AgentWindows {
     }
 
     private func make(_ project: Project) -> AgentWindow {
-        let model = models[project.id] ?? AgentModel(project: project, backend: backend, theme: theme)
+        let model =
+            models[project.id]
+            ?? AgentModel(project: project, backend: backend, theme: theme, designs: designs)
+        model.onDesign = { [weak self] in self?.onDesign($0) ?? false }
         models[project.id] = model
         model.update(project)
         model.update(connected: isConnected)
@@ -97,14 +111,14 @@ public final class AgentWindows {
         window.onClose = { [weak self] in self?.closed(project.id) }
         window.onLook = { [weak self] in self?.onLook() }
         windows[project.id] = window
-        // AeroSpace tiles only the windows of an app with a Dock icon.
-        NSApp.setActivationPolicy(.regular)
+        DockIcon.add(window)
         return window
     }
 
     private func closed(_ project: Int) {
-        windows.removeValue(forKey: project)?.model.close()
-        if windows.isEmpty { NSApp.setActivationPolicy(.accessory) }
+        guard let window = windows.removeValue(forKey: project) else { return }
+        window.model.close()
+        DockIcon.remove(window)
     }
 }
 
@@ -149,6 +163,7 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
             guard let self else { return nil }
             return await ModeQuestions.model(current, on: self)
         }
+        model.onOpenDesign = { [weak self] in self?.openDesign(of: $0) }
         model.onFocus = { [weak self] in
             self?.focusReply()
             self?.onLook()

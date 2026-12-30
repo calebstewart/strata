@@ -23,6 +23,9 @@ swiftPackages.stdenv.mkDerivation {
       ../macos/Sources
       ../macos/Tests
       ../assets/strata.svg
+      # What the tests show a design's viewer.
+      ../nix/tests/design-page
+      ../sidecar/strata_sidecar/design.py
     ];
   };
 

@@ -16,8 +16,8 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
-	<!-- A Dock icon only while an agent window is open, which AeroSpace then
-	     tiles (AgentWindows.swift). -->
+	<!-- A Dock icon only while an agent's or a design's window is open, which
+	     AeroSpace then tiles (DesignWindows.swift). -->
 	<key>LSUIElement</key>
 	<true/>
 	<!-- For restart, shut down and log out. -->

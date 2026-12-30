@@ -21,6 +21,9 @@ public protocol PaletteBackend: AnyObject {
     func reopen(agent: String) async throws -> Int?
     /// Starts an agent, on a branch of that name if it has one.
     func spawn(in directory: String, prompt: String, name: String?) async throws -> String
+    func designs(of agent: String?) async throws -> [DesignRecord]
+    func open(design: Int, of agent: String) async throws
+    func forget(design: Int, of agent: String) async throws
 }
 
 extension Daemon: PaletteBackend {
@@ -132,7 +135,7 @@ public final class PaletteModel {
     public enum Move { case up, down }
 
     /// What it lists.
-    public enum Mode { case search, clipboard, conversations, newAgent }
+    public enum Mode { case search, clipboard, conversations, newAgent, designs }
 
     public var query = "" {
         didSet {
@@ -197,6 +200,9 @@ public final class PaletteModel {
     /// As they were when the palette last opened, until read again.
     @ObservationIgnored private var windows: [Window] = []
     @ObservationIgnored private var closed: [ClosedSession] = []
+    /// `nil` until they are read.
+    @ObservationIgnored private var designs: [DesignRecord]?
+    @ObservationIgnored private var forgetting: Set<Int> = []
     @ObservationIgnored private var agents: [Agent] = []
     @ObservationIgnored private var sessions: [Entry] = []
     @ObservationIgnored private var apps: [App] = []
@@ -244,7 +250,7 @@ public final class PaletteModel {
     /// What is on offer changed. What was said is asked for only when the
     /// user types.
     private func changed() {
-        if isOpen, mode == .search || mode == .clipboard { refresh() }
+        if isOpen, mode == .search || mode == .clipboard || mode == .designs { refresh() }
     }
 
     /// Clips that are gone leave at once, open or not: the screen may have
@@ -281,6 +287,7 @@ public final class PaletteModel {
         if connected {
             reading.append(Task { await readWindows() })
             reading.append(Task { await readClosed() })
+            if mode == .designs { reading.append(Task { await readDesigns() }) }
         }
     }
 
@@ -315,12 +322,14 @@ public final class PaletteModel {
         rows = []
         selected = nil
         if mode == .clipboard { clipboard.look() }
+        if mode == .designs { reading.append(Task { await readDesigns() }) }
         refresh()
     }
 
     private func enter(_ mode: Mode) {
         self.mode = mode
         newAgent = nil
+        designs = nil
         if mode == .conversations { scope = SearchScope(projects.first(where: \.active)) }
     }
 
@@ -337,7 +346,7 @@ public final class PaletteModel {
             guard var agent = newAgent else { return }
             agent.field = agent.field == .prompt ? .name : .prompt
             write(agent)
-        case .search, .clipboard: break
+        case .search, .clipboard, .designs: break
         }
     }
 
@@ -370,6 +379,7 @@ public final class PaletteModel {
         reading = [
             Task { await readWindows() }, Task { await readApps() }, Task { await readClosed() },
         ]
+        if mode == .designs { reading.append(Task { await readDesigns() }) }
         onOpenChange(true)
     }
 
@@ -382,6 +392,17 @@ public final class PaletteModel {
     private func readClosed() async {
         guard connected, let read = try? await backend?.closedSessions(), read != closed else { return }
         closed = read
+        changed()
+    }
+
+    private func readDesigns() async {
+        guard connected, let backend else { return }
+        do {
+            designs = try await backend.designs(of: nil)
+        } catch {
+            designs = []
+            tell(text(of: error))
+        }
         changed()
     }
 
@@ -471,6 +492,7 @@ public final class PaletteModel {
             switch row.entry.target {
             case .clipboard: show(.clipboard, fromSearch: true)
             case .conversations: show(.conversations, fromSearch: true)
+            case .designs: show(.designs, fromSearch: true)
             case .newAgent(let project):
                 show(.newAgent, fromSearch: true)
                 write(unstarted.removeValue(forKey: project.id) ?? NewAgent(in: project))
@@ -560,7 +582,7 @@ public final class PaletteModel {
         switch target {
         case .clip(let clip): return clipboard.copy(clip.id)
         case .clearClipboard: return clipboard.clear()
-        case .clipboard, .conversations, .newAgent: return
+        case .clipboard, .conversations, .newAgent, .designs: return
         case .session(let session): return try await go(to: session)
         case .reopen(let closed): return try await reopen(closed.agent)
         case .hit(let hit, _): return try await open(hit)
@@ -574,21 +596,50 @@ public final class PaletteModel {
         case .project(let project): try await backend.open(project: project.id)
         case .window(let window): try await backend.focus(window: window.address)
         case .path(let path): try await backend.open(path: path)
+        case .design(let design):
+            if let why = design.refusal { throw CallError(message: why) }
+            try await backend.open(design: design.id, of: design.agent)
         case .app, .action, .clip, .clipboard, .clearClipboard, .session, .newAgent, .reopen,
-            .conversations, .hit:
+            .conversations, .hit, .designs:
             break
         }
     }
 
-    /// Forgets the selected clip, and selects the next one.
+    /// Forgets the selected clip or design, and selects the next one.
     public func forget() {
-        guard let at = rows.firstIndex(where: { $0.id == selected }),
-            case .clip(let clip) = rows[at].entry.target
-        else { return }
+        guard let at = rows.firstIndex(where: { $0.id == selected }) else { return }
+        if case .design(let design) = rows[at].entry.target { return forget(design) }
+        guard case .clip(let clip) = rows[at].entry.target else { return }
         rows.remove(at: at)
         selected = rows.isEmpty ? nil : rows[min(at, rows.count - 1)].id
         picked = true
         clipboard.forget(clip.id)
+    }
+
+    /// Its file stays.
+    private func forget(_ design: DesignRecord) {
+        guard forgetting.insert(design.id).inserted else { return }
+        failure = nil
+        let search = search
+        Task {
+            defer { forgetting.remove(design.id) }
+            do {
+                guard let backend else { throw CallError.disconnected }
+                try await backend.forget(design: design.id, of: design.agent)
+            } catch {
+                if search == self.search { tell(text(of: error)) }
+                return
+            }
+            designs?.removeAll { $0.id == design.id }
+            guard isOpen, mode == .designs else { return }
+            if let at = rows.firstIndex(where: { $0.entry.target == .design(design) }) {
+                let wasSelected = selected == rows[at].id
+                rows.remove(at: at)
+                if wasSelected { selected = rows.isEmpty ? nil : rows[min(at, rows.count - 1)].id }
+                picked = true
+            }
+            refresh()
+        }
     }
 
     /// The clip to show under the list.
@@ -607,15 +658,20 @@ public final class PaletteModel {
         return hit
     }
 
-    /// The keys of a search of conversations.
+    /// The keys of a search of conversations, or of designs.
     var keys: String {
-        [rows.isEmpty ? nil : "↑↓ choose  -  Enter open", scope.next, "Esc " + (cameFromSearch ? "back" : "close")]
+        if mode == .designs {
+            return (rows.isEmpty ? "" : "↑↓ choose  -  Enter open  -  Shift+Del forget  -  ")
+                + "Esc " + (cameFromSearch ? "back" : "close")
+        }
+        return [rows.isEmpty ? nil : "↑↓ choose  -  Enter open", scope.next, "Esc " + (cameFromSearch ? "back" : "close")]
             .compactMap(\.self).joined(separator: "  -  ")
     }
 
     /// Everything on offer. Where nothing else decides, it ranks in this order.
     private func entries() -> [Entry] {
         if mode == .clipboard { return clipboard.clips.map { Entry($0, now: .now) } }
+        if mode == .designs { return Entry.designs(designs ?? [], projects, now: .now) }
         let byID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return projects.map { Entry($0) }
             + windows.map { Entry($0, of: $0.project.flatMap { byID[$0] }) }
@@ -623,7 +679,7 @@ public final class PaletteModel {
             + apps.map { Entry($0) }
             + Entry.newAgents(projects)
             + closed.filter { closed in !agents.contains { $0.id == closed.agent } }.map { Entry($0) }
-            + [.conversations]
+            + [.conversations, .designs]
             + ownActions()
     }
 
@@ -724,8 +780,8 @@ public final class PaletteModel {
             }
         } catch {
             // Apps and the system's actions do without the daemon.
-            problem = mode == .search ? text(of: error) : nil
-            let offline = mode == .clipboard ? entries() : apps.map { Entry($0) } + ownActions()
+            problem = mode == .clipboard ? nil : text(of: error)
+            let offline = mode != .search ? entries() : apps.map { Entry($0) } + ownActions()
             found = offline.filter {
                 query.isEmpty || $0.label.localizedCaseInsensitiveContains(query)
                     || $0.extra.localizedCaseInsensitiveContains(query)
@@ -742,6 +798,9 @@ public final class PaletteModel {
                 ? "Clipboard history is off"
                 : query.isEmpty ? "Nothing copied since the Mac was unlocked" : "No matches"
             status = clipboard.problem ?? (rows.isEmpty ? nothing : nil)
+        } else if mode == .designs {
+            let nothing = query.isEmpty ? "No designs yet. Agents make them in design mode." : "No matches"
+            status = problem ?? (rows.isEmpty && designs != nil ? nothing : nil)
         } else {
             status = problem ?? (rows.isEmpty ? "No matches" : nil)
         }

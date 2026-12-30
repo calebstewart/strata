@@ -556,6 +556,28 @@ impl ProjectService {
         Ok(true)
     }
 
+    /// Moves a window to a project's workspace, without following it. False
+    /// when it is there already.
+    pub fn window_to_project(&self, address: &str, key: &str) -> Result<bool, RpcError> {
+        let mut inner = self.lock();
+        self.read(&mut inner)?;
+        let project = self.resolve(&inner, Some(key))?;
+        let window = inner
+            .snapshot
+            .windows
+            .iter()
+            .find(|w| w.id.to_string() == address)
+            .ok_or_else(|| RpcError::not_found(format!("no window {address}")))?;
+        if project.owns(&window.workspace) {
+            return Ok(false);
+        }
+        let workspace = Self::workspace_here(&inner, &project)?;
+        self.wm.send_window(window.id, &workspace)?;
+        self.read(&mut inner)?;
+        self.publish(&inner);
+        Ok(true)
+    }
+
     /// Gives a project a new display name. Only the name changes. The rules
     /// are strata-core's: names are how projects are looked up.
     pub fn rename(&self, key: &str, name: &str) -> Result<ProjectInfo, RpcError> {
@@ -793,6 +815,13 @@ struct WindowParams {
     address: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendParams {
+    address: String,
+    project: Key,
+}
+
 /// Registers a method whose work blocks (AeroSpace, the database), off the
 /// async thread.
 fn method<P, R>(
@@ -859,6 +888,10 @@ pub fn register(registry: &mut Registry, s: &Arc<ProjectService>) {
     });
     method(registry, s, "window.toPrevious", |s, p: WindowParams| {
         s.window_to_previous(p.address.as_deref())
+            .map(|moved| json!({ "moved": moved }))
+    });
+    method(registry, s, "window.toProject", |s, p: SendParams| {
+        s.window_to_project(&p.address, &p.project.text())
             .map(|moved| json!({ "moved": moved }))
     });
     method(registry, s, "space.toggle", |s, p: SpaceParams| {

@@ -15,8 +15,8 @@ public nonisolated struct RequestAnswer: Encodable, Equatable, Sendable {
     var answers: [String]?
     var pullRequest: Bool?
     var codeReview: Bool?
-    /// The design's notes the user saw. There are none to see here, and the
-    /// daemon refuses an approval that leaves some out.
+    /// The design's notes the user saw. None are drawn here yet (#632), and
+    /// the daemon refuses an approval that leaves some out.
     var notes: [Int]?
 }
 
@@ -58,15 +58,22 @@ final class RequestModel {
     @ObservationIgnored var takesKeyboard = false
     var reason = ""
     var approval: Approval?
+    /// The plan's text was opened or hidden.
+    private var showsText: Bool?
 
+    @ObservationIgnored private let designs: ShownDesigns
     @ObservationIgnored private let backend: any AgentBackend
     /// The keyboard goes back to the reply box.
     @ObservationIgnored var onDone: () -> Void = {}
     /// A plan is answered with what the reply box holds.
     @ObservationIgnored var onPlan: (_ approve: Bool) -> Void = { _ in }
 
-    init(_ request: Item.Request, of agent: String, backend: any AgentBackend) {
+    init(
+        _ request: Item.Request, of agent: String, backend: any AgentBackend,
+        designs: ShownDesigns = ShownDesigns()
+    ) {
         self.request = request
+        self.designs = designs
         self.agent = agent
         self.backend = backend
         kind =
@@ -92,7 +99,38 @@ final class RequestModel {
     var takesChoices: Bool { kind == .question && !isOneChoice }
     var hasChosen: Bool { !choices.isEmpty && !choices.contains(where: \.isEmpty) }
 
-    var isOwnDesign: Bool { kind == .plan && request.ownDesign == true }
+    /// The page to approve. A design that is opened while the plan waits
+    /// takes its place.
+    private var page: ShownDesigns.Page {
+        guard kind == .plan else { return .init(path: nil, isOwn: false) }
+        return designs.plans[request.id.text]
+            ?? .init(path: request.target, isOwn: request.ownDesign == true)
+    }
+
+    var planPath: String? { page.path.flatMap { $0.isEmpty ? nil : $0 } }
+    var isOwnDesign: Bool { kind == .plan && page.isOwn }
+
+    /// The page, while it is the design the agent shows.
+    var shownPlan: Design? {
+        guard let path = planPath, let design = designs.all[agent], design.path == path else { return nil }
+        return design
+    }
+
+    /// The plan is on its card as text: only when asked for, where there is
+    /// a page with all of it.
+    var isTextOpen: Bool {
+        showsText ?? (planPath == nil || !isOwnDesign && request.truncated == true)
+    }
+
+    var hasPlanText: Bool { kind == .plan && input?.string(at: "plan") != nil }
+
+    /// The user has what they approve in front of them, as it is now.
+    var canApprove: Bool {
+        guard kind == .plan else { return false }
+        let isLoaded = shownPlan.map(designs.isLoaded) ?? false
+        if isOwnDesign { return isLoaded && isWhole }
+        return isLoaded && request.truncated != true || isTextOpen && isWhole
+    }
 
     private var input: JSON? { fullInput ?? request.input }
 
@@ -129,7 +167,7 @@ final class RequestModel {
 
     /// What approving the plan allows besides it.
     var planExtra: String? {
-        guard kind == .plan, input?.string(at: "plan") != nil else { return nil }
+        guard kind == .plan, hasPlanText || planPath != nil else { return nil }
         return input?.without(["plan"])?.pretty
     }
 
@@ -180,6 +218,28 @@ final class RequestModel {
     func allow(always: Bool = false) {
         guard isSeenInFull, kind == .permission else { return }
         answer(RequestAnswer(id: request.id, decision: always ? .allowAlways : .allow))
+    }
+
+    /// Lets the agent show its design.
+    func open() {
+        guard kind == .design else { return }
+        answer(RequestAnswer(id: request.id, decision: .allow))
+    }
+
+    func toggleText() { showsText = !isTextOpen }
+
+    /// Shows the plan's page as the agent's design.
+    func showPlan() {
+        guard let path = planPath else { return }
+        error = nil
+        Task {
+            do {
+                try await backend.open(designAt: path, of: agent)
+            } catch {
+                self.error = text(of: error)
+            }
+        }
+        onDone()
     }
 
     func deny() { answer(RequestAnswer(id: request.id, decision: .deny)) }

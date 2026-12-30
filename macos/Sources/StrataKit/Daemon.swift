@@ -288,6 +288,7 @@ nonisolated struct Update: Decodable {
         case "agentRequests":
             parts.agentRequests = try params.decode([Item.Request].self, forKey: .value)
         case "awake": parts.awake = try params.decode(Awake.self, forKey: .value)
+        case "designs": parts.designs = try params.decode([String: Design].self, forKey: .value)
         default: break
         }
     }

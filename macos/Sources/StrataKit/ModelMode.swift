@@ -236,7 +236,7 @@ extension AgentModel {
 // MARK: Controls
 
 /// What a menu item runs. The item keeps it.
-private final class Pick: NSObject {
+final class Pick: NSObject {
     private let run: () -> Void
     init(_ run: @escaping () -> Void) { self.run = run }
 

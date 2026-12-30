@@ -1495,7 +1495,7 @@ The outputs come from the same `pw-dump --monitor` as the `capture` part. An unp
 | `remote` | Remote resources are allowed (`design.remote.allow`); `false` by default. |
 | `notes` | Its unsent notes, oldest first (at most 50). Text from the page: show it as plain text. |
 
-The design viewer is started by strata-core, through `terminal.launcher` as `app.launch` starts apps (the daemon config's `design.viewer`; never when it is unset), whenever a design is open and no viewer is attached. One that was started, or that may still run from before a restart of strata-core, gets 10 seconds to attach before another is started. A viewer window maps with the title `strata-design:<agent id>`; strata-core moves it, once, to the agent's project's workspace (or with the project's hidden windows, when it is closed) without focusing it, so the user may move it elsewhere afterwards. The viewer (`shell/design/`) attaches on every connection, shows a window per entry and quits once `designs` is empty; closing a window calls `agent.design.close`.
+The design viewer is started by strata-core, through `terminal.launcher` as `app.launch` starts apps (the daemon config's `design.viewer`; never when it is unset), whenever a design is open and no viewer is attached. One that was started, or that may still run from before a restart of strata-core, gets 10 seconds to attach before another is started. A viewer window maps with the title `strata-design:<agent id>`; strata-core moves it, once, to the agent's project's workspace (or with the project's hidden windows, when it is closed) without focusing it, so the user may move it elsewhere afterwards. The viewer (`shell/design/`) attaches on every connection, shows a window per entry and quits once `designs` is empty; closing a window calls `agent.design.close`. On macOS, Strata.app shows the windows itself: `design.viewer` is unset, nothing attaches, and the app moves each window with [`window.toProject`](#windowtoproject).
 
 **`portals`**: strata's portal backend.
 
@@ -1713,7 +1713,7 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 - `core.ping`, `state.get`, `state.subscribe`
 - `project.open`, `project.close`, `project.previous`, `project.list`, `project.rename`, `project.forget`, `project.defaultMode`, `project.defaultModel`
 - `window.list`, `window.focus`, `window.toPrevious`
-- `space.toggle`, `terminal.open` and `wm.changed`, which only macOS has
+- `window.toProject`, `space.toggle`, `terminal.open` and `wm.changed`, which only macOS has
 - `palette.rank`, `palette.record`, `palette.frecency`
 - `timer.start`, `timer.cancel`, `timer.answer`
 - `awake.set`, `awake.get`
@@ -1725,6 +1725,10 @@ What differs:
 - `project.close` leaves the project's windows on its workspace, which nothing then shows. `terminals` is always 0, since terminals are not restored.
 - A window's `address` is AeroSpace's window id, and its `class` is the app's bundle identifier.
 - Home's `open` is true while it has windows.
+
+### `window.toProject`
+
+Params: `{"address": "123", "project": <key>}`. Moves the window to the project's workspace, without following it or giving it the focus. A closed project stays closed: the window shows once it is opened. Returns `{"moved": bool}`, `false` when it is there already; `-32001` for an unknown window or project. Strata.app puts a design's window beside its session with it.
 
 ### `space.toggle`
 

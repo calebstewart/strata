@@ -465,8 +465,7 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - It opens on a session that needs you, else on the one last active.
 - Scrolling up to the oldest message loads earlier ones, up to 2,000.
 - A request is answered on its card, as on Linux, and the card shows the tool's whole input, not only the command or path. The reply box answers a question that asks one thing.
-- A plan is read as text on its card, and can be approved once all of it is there. `Cmd+Enter` (or `Ctrl+Enter`) approves it, and Enter keeps planning.
-- There is no design viewer, so a request to show a design can only be dismissed.
+- [Design mode](#design-mode) works as on Linux, but for notes. `Cmd+Enter` (or `Ctrl+Enter`) approves the design or plan, and Enter keeps designing. See [Designs](#designs-on-macos).
 - The model and permission mode open the Mac's own menus, and Bypass asks in a sheet. `Shift+Tab` changes the mode as on Linux, also for a new agent.
 - `Cmd+V` attaches an image, or files copied in the Finder. `Cmd+Shift+S` (or `Ctrl+Shift+S`) scales down the images that are too big.
 - `Cmd+Up` goes from the reply box to the queued prompts, since macOS often takes `Ctrl+Up` for Mission Control. `Option+Up` and `Option+Down` move one.
@@ -486,8 +485,17 @@ What else differs from Linux:
 - There are no [memory limits](#memory-limits): macOS has nothing like a cgroup to put an agent's processes in.
 - Attachments are staged in `~/Library/Application Support/strata/attachments`. An image is pasted as PNG if the app copied it as TIFF.
 - A hand-off opens a terminal on the project's workspace. In Ghostty the window stays after Claude Code exits, until you press a key. strata follows a session in a terminal only if you add the [hooks](#terminal-agents) by hand.
-- [Remote access](#remote-access) and design mode's viewer are not available.
+- [Remote access](#remote-access) is not available.
 - An agent that works keeps the Mac from sleeping, not its screens, as [on Linux](usage.md#lock-and-idle). `agents.keepAwake.enable` is on with the agent host.
+
+### Designs on macOS
+
+A design opens in a window of its own on its project's workspace, which AeroSpace tiles, and never takes the keyboard. The **◧ design open** chip goes to it. `Cmd+R` reloads it, and `Cmd+W` or the red button closes the design. A plan with no design opens there too.
+
+- **Approve** works only once the design's current revision, or the plan's page, is on screen. A plan can be read on its card instead, with **Plan as text**.
+- **Show design** on the card brings back a design you closed. **Open design…**, in a session's menu and in the palette, lists the ones a session opened before. In the session's menu, **Other file…** opens another page of its worktree.
+- Until you click **Allow**, the page loads nothing but what is in it, and WebRTC is off. It never reads a local file, not even one beside it, so put images and scripts in the page itself. It keeps nothing: what it stores is gone when its window closes, and when remote loads are allowed.
+- There are no notes, crops or answers yet, so there is no **Annotate** either: clicks go to the page. Say what should change in the reply box.
 
 ## CLI
 

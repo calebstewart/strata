@@ -266,6 +266,7 @@ public final class InboxModel {
         case .enter: openSession(row)
         case .letter("p"): openProject(row)
         case .letter("y") where row.held != nil: deliver(row)
+        case .letter("y") where row.request?.kind == .design: row.request?.open()
         case .letter("y") where canAllow(row): row.request?.allow()
         case .letter("a") where canAllow(row) && row.request?.request.canAlwaysAllow == true:
             row.request?.allow(always: true)

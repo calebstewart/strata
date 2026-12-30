@@ -23,6 +23,9 @@ public struct Entry: Equatable, Identifiable {
         case conversations
         /// Its state's colour, while it is open.
         case hit(Hit, Session.Tone?)
+        /// Lists the designs sessions have opened.
+        case designs
+        case design(DesignRecord)
         /// A typed path, to open as a project.
         case path(String)
     }
@@ -51,6 +54,8 @@ public struct Entry: Equatable, Identifiable {
         case .reopen(let closed): "reopen \(closed.agent)"
         case .conversations: "action history-search"
         case .hit(let hit, _): "hit \(hit.agent ?? "")"
+        case .designs: "action design-list"
+        case .design(let design): "design \(design.id)"
         case .path: "path"
         }
     }
@@ -68,8 +73,8 @@ public struct Entry: Equatable, Identifiable {
         case .session(let session): ("agent", "go:" + session.id)
         case .reopen(let closed): ("action", "reopen:" + closed.agent)
         // Linux counts neither what only leads on.
-        case .newAgent, .conversations: nil
-        case .clip, .timer, .cancelTimer, .hit, .path: nil
+        case .newAgent, .conversations, .designs: nil
+        case .design, .clip, .timer, .cancelTimer, .hit, .path: nil
         }
     }
 
@@ -145,9 +150,9 @@ public struct Entry: Equatable, Identifiable {
     var isAction: Bool {
         switch target {
         case .action, .clipboard, .clearClipboard, .cancelTimer, .awake, .newAgent, .reopen,
-            .conversations:
+            .conversations, .designs:
             true
-        case .project, .window, .app, .path, .clip, .timer, .session, .hit: false
+        case .project, .window, .app, .path, .clip, .timer, .session, .hit, .design: false
         }
     }
 

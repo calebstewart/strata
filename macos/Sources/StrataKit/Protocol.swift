@@ -178,7 +178,9 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
 
 /// The parts of the daemon's state the app follows.
 public nonisolated struct Parts: Decodable, Sendable {
-    public static let names = ["projects", "aerospace", "timers", "ringing", "agents", "agentRequests", "awake"]
+    public static let names = [
+        "projects", "aerospace", "timers", "ringing", "agents", "agentRequests", "awake", "designs",
+    ]
 
     public var projects: [Project]?
     public var aerospace: AeroSpace?
@@ -188,6 +190,8 @@ public nonisolated struct Parts: Decodable, Sendable {
     /// What hosted agents wait on the user for, oldest first.
     public var agentRequests: [Item.Request]?
     public var awake: Awake?
+    /// The design each agent shows, by its id.
+    public var designs: [String: Design]?
 }
 
 /// An entry to rank, and where one ranked.
