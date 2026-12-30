@@ -79,6 +79,8 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
             var uuid: String?
             var text: String?
             var truncated: Bool?
+            /// It keeps this when it is sent again under another uuid.
+            var sentAt: Double?
             /// The session has it: it is in the conversation.
             var taken: Bool?
             /// Sent while a turn ran, so it waits.

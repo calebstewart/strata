@@ -52,6 +52,20 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
         #expect(view.string == "")
     }
 
+    @Test func bypassEndsWithTheWindow() async {
+        model.select(.new)
+        model.onBypass = { _ in true }
+        model.choose(mode: Choices.bypass, on: .new)
+        await until { model.newMode == Choices.bypass }
+        #expect(model.newMode == Choices.bypass)
+        model.close()
+        #expect(model.newMode == nil)
+        // Any other pick stays, as what was typed does.
+        model.choose(mode: "plan", on: .new)
+        model.close()
+        #expect(model.newMode == "plan")
+    }
+
     /// Pressed again before the daemon answered.
     @Test func theLastModeAskedForWins() async throws {
         model.update([try hosted("a", "idle", #","permissionMode":"default""#)])
@@ -399,6 +413,54 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
         #expect(!FileManager.default.fileExists(atPath: path))
     }
 
+    private func exists() -> Bool { backend.files.last.map(FileManager.default.fileExists) ?? false }
+
+    /// Pastes an image that is too big, whose copy waits for a choice.
+    private func pasteTooBig(_ id: String) async {
+        backend.staged = [Staged(id: id, kind: "image", oversize: true)]
+        model.attach(image: image, type: "tiff")
+        await until { model.staging.isEmpty }
+        #expect(exists())
+    }
+
+    @Test func theCopyOfAnImageTooBigGoesOnceItIsScaled() async throws {
+        await pasteTooBig("1")
+        model.scaleAll()
+        await until { !model.chips[0].staged.isTooBig }
+        #expect(Chip.details(model.chips[0].staged) == "0 B · scaled to 1568×980")
+        #expect(!exists())
+        #expect(model.pasted.isEmpty)
+    }
+
+    @Test func theCopyOfAnImageTooBigGoesWithItsChip() async throws {
+        await pasteTooBig("1")
+        model.remove(model.chips[0])
+        #expect(!exists())
+        await pasteTooBig("2")
+        model.update([try hosted("b")])
+        #expect(!exists())
+        #expect(model.pasted.isEmpty)
+    }
+
+    @Test func whatGoesAsItsPathStaysThere() async throws {
+        await pasteTooBig("1")
+        model.fit(model.chips[0], .path)
+        await until { !model.chips[0].staged.isTooBig }
+        #expect(exists())
+        await model.send()
+        #expect(model.chips.isEmpty)
+        #expect(exists())
+        model.dropCopies(of: ["1"])
+        #expect(!exists())
+    }
+
+    @Test func aReplyThatCannotBePutBackSaysSo() async throws {
+        backend.unsentFails = true
+        model.update([try hosted("a", "idle", #","live":{"unsent":[{"uuid":"1"}]}"#)])
+        await until { model.error != nil }
+        #expect(model.error?.hasSuffix("could not be put back: unreadable") == true)
+    }
+
     /// The Nix build has no pasteboard server.
     private nonisolated static let hasPasteboard: Bool = {
         let environment = ProcessInfo.processInfo.environment
@@ -444,7 +506,10 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
     private func show(_ prompts: [String], extra: [String] = [], more: String = "") throws {
         let queued =
             extra.map { #"{"uuid":"\#($0)","text":"","taken":false,"midTurn":false}"# }
-            + prompts.map { #"{"uuid":"\#($0)","text":"text \#($0)","taken":false,"midTurn":true}"# }
+            + prompts.map {
+                // Sent again, `4'` is what `4` was.
+                #"{"uuid":"\#($0)","text":"text \#($0)","taken":false,"midTurn":true,"sentAt":\#($0.prefix(1))}"#
+            }
         model.update([
             try hosted("a", "running", #","live":{"queued":[\#(queued.joined(separator: ","))]\#(more)}"#),
             try hosted("b"),
@@ -577,6 +642,73 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
         #expect(model.press(.letter("x"), isRepeat: false))
         #expect(model.press(.escape, isRepeat: false))
         #expect(!model.press(.letter("x"), isRepeat: false))
+    }
+
+    @Test func theKeysStayOnTheirPrompt() async throws {
+        _ = model.press(.leave, isRepeat: false)
+        _ = model.press(.up, isRepeat: false)
+        #expect(queue.focus?.uuid == "3")
+        // The agent took the first.
+        try show(["2", "3", "4"])
+        #expect(queue.current == 1)
+        _ = model.press(.delete, isRepeat: false)
+        // Again, before it is gone.
+        _ = model.press(.delete, isRepeat: false)
+        await calls(1)
+        await settle()
+        #expect(backend.calls == ["cancel a 3"])
+    }
+
+    @Test func theKeysFollowAPromptThatIsSentAgain() async throws {
+        _ = model.press(.leave, isRepeat: false)
+        _ = model.press(.raise, isRepeat: false)
+        await calls(1)
+        try show(["1", "2", "4'", "3'"])
+        #expect(queue.focus == .init(uuid: "4'", place: 2))
+        // Another client moved it meanwhile.
+        try show(["4+", "1'", "2'", "3+"])
+        #expect(queue.focus == .init(uuid: "4+", place: 0))
+    }
+
+    @Test func aKeyDoesNotReachTheNeighbourOfOneThatLeft() async throws {
+        _ = model.press(.leave, isRepeat: false)
+        _ = model.press(.up, isRepeat: false)
+        try show(["1", "2", "4"])
+        #expect(queue.hasKeys)
+        #expect(queue.current == nil)
+        for key in [ReplyKey.delete, .enter, .letter("e"), .space, .raise, .lower] {
+            #expect(model.press(key, isRepeat: false))
+        }
+        await settle()
+        #expect(backend.calls.isEmpty)
+        #expect(queue.move == nil)
+        #expect(queue.expanded.isEmpty)
+        // The one now at its place.
+        _ = model.press(.down, isRepeat: false)
+        #expect(queue.focus?.uuid == "4")
+        try show(["1", "2"])
+        _ = model.press(.up, isRepeat: false)
+        #expect(queue.focus?.uuid == "2")
+    }
+
+    @Test func aKeyForTheLastPromptIsNotTheReplyBoxs() async throws {
+        _ = model.press(.leave, isRepeat: false)
+        try show([])
+        #expect(!queue.hasKeys)
+        #expect(model.press(.enter, isRepeat: false))
+        #expect(model.press(.escape, isRepeat: false))
+        #expect(!model.press(.letter("x"), isRepeat: false))
+        try? await Task.sleep(for: QueueModel.grace + .milliseconds(50))
+        #expect(!model.press(.enter, isRepeat: false))
+    }
+
+    @Test func theEditorDeclinesFiles() async throws {
+        queue.edit("4")
+        await until { queue.edit != nil }
+        queue.declineFiles()
+        #expect(model.error?.contains("attach this to your next one") == true)
+        #expect(queue.edit?.text == "text 4")
+        #expect(backend.files.isEmpty)
     }
 
     @Test func aMoveGoesBeforeTheTabChanges() async throws {

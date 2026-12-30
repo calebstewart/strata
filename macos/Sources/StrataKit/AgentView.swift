@@ -528,7 +528,11 @@ private struct Composer: View {
     var body: some View {
         VStack(spacing: 4) {
             if !model.queue.prompts.isEmpty {
-                QueuedPrompts(queue: model.queue, theme: theme).padding(.bottom, 4)
+                QueuedPrompts(
+                    queue: model.queue, theme: theme, onDrop: model.attach,
+                    onFilesOver: { isDropping = $0 }
+                )
+                .padding(.bottom, 4)
             }
             if !model.chips.isEmpty, model.agent?.isHosted != false {
                 AttachmentChips(
@@ -554,7 +558,7 @@ private struct Composer: View {
             onEscape: model.interrupt, onCycleMode: model.cycleMode, onKey: model.press,
             onType: model.completion.type, onFiles: model.attach,
             onImage: { model.attach(image: $0, type: $1) }, onFilesOver: { isDropping = $0 },
-            onScale: model.scaleAll, isAway: model.queue.current != nil, onClick: model.queue.leave,
+            onScale: model.scaleAll, isAway: model.queue.hasKeys, onClick: model.queue.leave,
             branches: model.completion.branches,
             onFocusChange: { isFocused = $0 },
             onReady: { view in
@@ -575,7 +579,7 @@ private struct Composer: View {
         .overlay(alignment: .bottomTrailing) { button.padding(8) }
         .overlay {
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color(hex: isFocused && model.queue.current == nil ? tone : theme.surfaceHigh))
+                .strokeBorder(Color(hex: isFocused && !model.queue.hasKeys ? tone : theme.surfaceHigh))
         }
     }
 
@@ -644,7 +648,7 @@ private struct Composer: View {
     /// The ones to keep first come first.
     private var keys: [(String, String)] {
         guard !model.isReadOnly else { return [] }
-        if model.queue.current != nil {
+        if model.queue.hasKeys {
             return [
                 ("E", "edit"), ("Del", "withdraw"), ("Option+↑↓", "move"), ("Space", "more"),
                 ("Esc", "back"),

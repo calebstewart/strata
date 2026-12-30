@@ -332,6 +332,8 @@ public final class AgentModel {
     /// on their way to the daemon.
     var attached: [Tab: [Chip]] = [:]
     var staging: [Tab: Int] = [:]
+    /// Our copies of pasted images that may go as their path, by attachment.
+    @ObservationIgnored var pasted: [String: URL] = [:]
     let completion: CompletionModel
     let queue: QueueModel
 
@@ -443,6 +445,7 @@ public final class AgentModel {
             conversations[id] = nil
             asking[id] = nil
             drafts[.agent(id)] = nil
+            dropCopies(of: (attached[.agent(id)] ?? []).map(\.id))
             attached[.agent(id)] = nil
             say(nil, on: .agent(id))
         }
@@ -499,6 +502,8 @@ public final class AgentModel {
         asking = [:]
         isRenaming = false
         hasChosen = false
+        // It was agreed to for an agent that was not started.
+        if newMode == Choices.bypass { newMode = nil }
     }
 
     /// A session that ended before it took a prompt gives it back.
@@ -510,7 +515,16 @@ public final class AgentModel {
             else { continue }
             Task {
                 defer { restoring.remove(id) }
-                guard let prompts = try? await backend.unsent(of: id), !prompts.isEmpty else { return }
+                let prompts: [UnsentPrompt]
+                do {
+                    prompts = try await backend.unsent(of: id)
+                } catch {
+                    log("cannot take back what \(id) did not take: \(error)")
+                    return say(
+                        "The session ended before taking your reply, which could not be put back: "
+                            + StrataKit.text(of: error), on: .agent(id))
+                }
+                guard !prompts.isEmpty else { return }
                 // The one being edited comes back as it was typed.
                 let edit = queue.takeEdit(of: id)
                 giveBack(

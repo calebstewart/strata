@@ -320,6 +320,7 @@ final class FakeAgents: AgentBackend {
     var closed: [EndedSession] = []
     var places: [Place] = []
     var back: [UnsentPrompt] = []
+    var unsentFails = false
     var sentFiles: [[String]] = []
     var staged: [Staged] = []
     var files: [String] = []
@@ -353,7 +354,8 @@ final class FakeAgents: AgentBackend {
         try call("prompt \(agent) \(text)")
     }
     func unsent(of agent: String) async throws -> [UnsentPrompt] {
-        given.map { UnsentPrompt(text: $0) } + back
+        if unsentFails { throw CallError(message: "unreadable") }
+        return given.map { UnsentPrompt(text: $0) } + back
     }
     func interrupt(agent: String) async throws { try call("interrupt \(agent)") }
     func stop(agent: String) async throws { try call("stop \(agent)") }
@@ -395,7 +397,11 @@ final class FakeAgents: AgentBackend {
     }
     func fit(_ attachment: String, _ fit: Fit) async throws -> Staged {
         try call("fit \(attachment) \(fit.rawValue)")
-        return Staged(id: attachment, name: "n", kind: fit == .path ? "file" : "image")
+        return fit == .path
+            ? Staged(id: attachment, name: "n", kind: "file")
+            : Staged(
+                id: attachment, name: "n", kind: "image", pixels: .init(width: 1568, height: 980),
+                scaledFrom: .init(width: 3136, height: 1960))
     }
     func unstage(_ attachment: String) async throws { try call("unstage \(attachment)") }
     func cancel(prompt: String, of agent: String) async throws -> Bool {

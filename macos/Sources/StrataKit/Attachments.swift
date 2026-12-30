@@ -19,9 +19,43 @@ public nonisolated struct Staged: Decodable, Equatable, Sendable {
     /// Too big an image to send: the user chooses what to do with it.
     var oversize: Bool?
     var pixels: Pixels?
-    var scaledFrom: Double?
+    /// Its size before it was scaled down.
+    var scaledFrom: Pixels?
+    /// The same, of one that is queued.
+    var scaled: Bool?
 
     var isTooBig: Bool { oversize ?? false }
+}
+
+extension UnsentPrompt {
+    private enum Keys: CodingKey { case uuid, text, truncated, attachments, lost, name }
+
+    /// One this version cannot read is lost, by its name.
+    private nonisolated struct Kept: Decodable {
+        var staged: Staged?
+        var name: String?
+
+        init(from decoder: any Decoder) throws {
+            do {
+                staged = try Staged(from: decoder)
+            } catch {
+                log("cannot read an attachment that came back: \(error)")
+                name = (try? decoder.container(keyedBy: Keys.self).decode(String.self, forKey: .name)) ?? "A file"
+            }
+        }
+    }
+
+    /// The daemon gives a prompt back once: whatever of it can be read is
+    /// kept.
+    public nonisolated init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        uuid = try? c.decode(String.self, forKey: .uuid)
+        text = try? c.decode(String.self, forKey: .text)
+        truncated = try? c.decode(Bool.self, forKey: .truncated)
+        let kept = (try? c.decode([Kept].self, forKey: .attachments)) ?? []
+        attachments = kept.compactMap(\.staged)
+        lost = ((try? c.decode([String].self, forKey: .lost)) ?? []) + kept.compactMap(\.name)
+    }
 }
 
 /// What to do with an image that is too big.
@@ -69,7 +103,7 @@ struct Chip: Equatable, Identifiable {
             if staged.isTooBig {
                 isFitting ? "scaling…" : "too big"
             } else if staged.kind == "image" {
-                staged.scaledFrom == nil
+                staged.scaledFrom == nil && staged.scaled != true
                     ? nil : staged.pixels.map { "scaled to \($0.width)×\($0.height)" } ?? "scaled"
             } else {
                 staged.kind == "text" ? "contents" : "path"
@@ -120,6 +154,11 @@ nonisolated enum PastedImage {
         try data.write(to: file)
         return file
     }
+
+    /// With the folder made for it.
+    static func delete(_ file: URL) {
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    }
 }
 
 // MARK: The model's part
@@ -161,13 +200,16 @@ extension AgentModel {
             do {
                 let file = try await file()
                 var keeps = false
-                defer {
-                    if isOurs, !keeps { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-                }
+                defer { if isOurs, !keeps { PastedImage.delete(file) } }
                 let staged = try await backend.attach(file.path)
-                // One that may go as its path is read from there later.
-                keeps = staged.isTooBig || staged.kind == "file"
                 add(staged, to: tab)
+                // One that may go as its path is read from there later.
+                if isOurs, let id = staged.id, staged.isTooBig || staged.kind == "file",
+                    attached[tab]?.contains(where: { $0.id == id }) == true
+                {
+                    keeps = true
+                    pasted[id] = file
+                }
             } catch {
                 say(StrataKit.text(of: error), on: tab)
             }
@@ -203,8 +245,14 @@ extension AgentModel {
     func remove(_ chip: Chip) {
         guard !sending.contains(selected) else { return }
         detach([chip.id], from: selected)
+        dropCopies(of: [chip.id])
         say(nil, on: selected)
         Task { try? await backend.unstage(chip.id) }
+    }
+
+    /// Deletes our copies of pasted images that nothing will read again.
+    func dropCopies(of ids: [String]) {
+        for id in ids { pasted.removeValue(forKey: id).map(PastedImage.delete) }
     }
 
     func detach(_ ids: [String], from tab: Tab) {
@@ -238,12 +286,14 @@ extension AgentModel {
         do {
             let staged = try await backend.fit(id, how)
             change { $0 = Chip(staged: staged) }
+            if how == .scaled { dropCopies(of: [id]) }
             say(nil, on: tab)
         } catch {
             let why = StrataKit.text(of: error)
             // No longer held: left there, it would hold back every prompt.
             if why.contains(" is gone") {
                 detach([id], from: tab)
+                dropCopies(of: [id])
             } else {
                 change { $0.isFitting = false }
             }

@@ -24,6 +24,8 @@ struct ReplyBox: NSViewRepresentable {
     /// Files and images pasted or dropped, and files over the box.
     var onFiles: ([URL]) -> Void = { _ in }
     var onImage: (Data, String) -> Void = { _, _ in }
+    /// Dropped files, when they go elsewhere than pasted ones.
+    var onDrop: (([URL]) -> Void)?
     var onFilesOver: (Bool) -> Void = { _ in }
     /// Cmd+Shift+S, or Ctrl+Shift+S as on Linux.
     var onScale: () -> Void = {}
@@ -113,6 +115,7 @@ struct ReplyBox: NSViewRepresentable {
         view.onKey = onKey
         view.onFiles = onFiles
         view.onImage = onImage
+        view.onDrop = onDrop ?? onFiles
         view.onFilesOver = onFilesOver
         view.onScale = onScale
         view.onClick = onClick
@@ -150,6 +153,7 @@ final class ReplyTextView: NSTextView {
     var onKey: (ReplyKey, Bool) -> Bool = { _, _ in false }
     var onFiles: ([URL]) -> Void = { _ in }
     var onImage: (Data, String) -> Void = { _, _ in }
+    var onDrop: ([URL]) -> Void = { _ in }
     var onFilesOver: (Bool) -> Void = { _ in }
     var onScale: () -> Void = {}
     var onClick: () -> Void = {}
@@ -314,7 +318,7 @@ final class ReplyTextView: NSTextView {
         onFilesOver(false)
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
         let urls = drag.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options)
-        onFiles((urls as? [URL] ?? []).map { ($0 as NSURL).filePathURL ?? $0 })
+        onDrop((urls as? [URL] ?? []).map { ($0 as NSURL).filePathURL ?? $0 })
         return true
     }
 

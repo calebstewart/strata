@@ -70,6 +70,14 @@ final class QueueModel {
         var isSent = false
     }
 
+    /// By uuid: at its place there may be another by the time a key is
+    /// pressed.
+    struct Focus: Equatable {
+        var uuid: String
+        /// Where it is, or was when it left the queue.
+        var place: Int
+    }
+
     /// The newest this many show, until the list is opened.
     static let mostShown = 3
 
@@ -81,8 +89,8 @@ final class QueueModel {
     private(set) var busy: Set<String> = []
     /// Shown at its new place at once.
     private(set) var move: Move?
-    /// The place of the prompt the keys act on, once they are the list's.
-    private(set) var current: Int?
+    /// The prompt the keys act on, once they are the list's.
+    private(set) var focus: Focus?
     /// It is drawn anew, and the editor in it.
     private(set) var isOpen = false { didSet { if isOpen != oldValue, isEditorFocused { takesFocus = true } } }
     private(set) var expanded: Set<String> = []
@@ -94,6 +102,10 @@ final class QueueModel {
     @ObservationIgnored var isEditorFocused = false
     /// Every prompt the session has not taken, also those not shown.
     @ObservationIgnored private var queue: [String] = []
+    @ObservationIgnored private var withdrawing: Set<String> = []
+    /// When the queue ended under the keys, which were meant for it.
+    @ObservationIgnored private var emptied: ContinuousClock.Instant?
+    static let grace = Duration.milliseconds(500)
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private let backend: any QueueBackend
 
@@ -109,6 +121,10 @@ final class QueueModel {
     }
 
     var shown: [Prompt] { isOpen ? prompts : Array(prompts.suffix(Self.mostShown)) }
+    /// The keys are the list's.
+    var hasKeys: Bool { focus != nil }
+    /// The place of the prompt they act on: none once it left the queue.
+    var current: Int? { focus.flatMap { focus in prompts.firstIndex { $0.uuid == focus.uuid } } }
     var hidden: Int { prompts.count - shown.count }
     var edit: Edit? { agent.flatMap { edits[$0] } }
     var isBusy: Bool { agent.map(busy.contains) ?? false }
@@ -124,7 +140,8 @@ final class QueueModel {
             // It was asked for of the one shown until now.
             sendMove()
             self.agent = id
-            current = nil
+            focus = nil
+            emptied = nil
             isOpen = false
             // The keyboard goes to the reply box with the tab.
             takesFocus = false
@@ -138,10 +155,32 @@ final class QueueModel {
             : queued.filter {
                 $0.midTurn == true && $0.taken != true && $0.uuid.map { !delivered.contains($0) } == true
             }
-        if waiting != self.waiting { self.waiting = waiting }
+        let before = self.waiting
+        if waiting != before { self.waiting = waiting }
         if let move, !waiting.contains(where: { $0.uuid == move.uuid }) { self.move = nil }
         if waiting.count <= Self.mostShown { isOpen = false }
-        if let current { self.current = waiting.isEmpty ? nil : min(current, waiting.count - 1) }
+        follow(from: before)
+    }
+
+    /// Keeps the keys on their prompt. When it left they act on none, not
+    /// on the one that is at its place now.
+    private func follow(from before: [Prompt]) {
+        guard var focus else { return }
+        guard !waiting.isEmpty else {
+            self.focus = nil
+            emptied = .now
+            return
+        }
+        if !waiting.contains(where: { $0.uuid == focus.uuid }),
+            let old = before.first(where: { $0.uuid == focus.uuid }), let sentAt = old.sentAt
+        {
+            // One that is moved is sent again, under another uuid.
+            let known = Set(before.map(\.uuid))
+            let again = waiting.filter { $0.sentAt == sentAt && !known.contains($0.uuid) }
+            if again.count == 1, let uuid = again[0].uuid { focus.uuid = uuid }
+        }
+        if let place = prompts.firstIndex(where: { $0.uuid == focus.uuid }) { focus.place = place }
+        if focus != self.focus { self.focus = focus }
     }
 
     /// Editors whose prompt left its queue some other way. One the session
@@ -175,8 +214,10 @@ final class QueueModel {
     // MARK: From the user
 
     func cancel(_ uuid: String) {
-        guard let agent else { return }
+        // Pressed again before it is gone.
+        guard let agent, withdrawing.insert(uuid).inserted else { return }
         Task {
+            defer { withdrawing.remove(uuid) }
             do {
                 if try await backend.cancel(prompt: uuid, of: agent) {
                     if edits[agent]?.uuid == uuid { close(agent) }
@@ -195,7 +236,7 @@ final class QueueModel {
             if open.uuid != uuid { onError("Save or keep the reply you are editing first.", agent) }
             return
         }
-        current = nil
+        focus = nil
         busy.insert(agent)
         Task {
             defer { busy.remove(agent) }
@@ -267,7 +308,7 @@ final class QueueModel {
         else { return }
         let to = max(0, min(place, waiting.count - 1))
         move = to == from ? nil : Move(uuid: uuid, to: to)
-        if current != nil { current = to }
+        if focus?.uuid == uuid { focus?.place = to }
         if to < waiting.count - shown.count { isOpen = true }
         timer?.cancel()
         if isDropped { return sendMove() }
@@ -317,16 +358,43 @@ final class QueueModel {
     /// The keys go to the list, from its newest prompt.
     func enter() {
         guard !prompts.isEmpty, edit == nil else { return }
-        current = prompts.count - 1
+        focus(on: prompts.count - 1)
     }
 
-    func leave() { if current != nil { current = nil } }
+    func leave() { if focus != nil { focus = nil } }
+
+    private func focus(on place: Int) {
+        focus = prompts[place].uuid.map { Focus(uuid: $0, place: place) }
+    }
+
+    /// Files and images pasted in the editor: the daemon takes only text.
+    func declineFiles() {
+        guard let agent else { return }
+        onError(
+            "A queued reply keeps the attachments it was sent with: attach this to your next one instead.", agent)
+    }
 
     /// While the keys are the list's, it takes them all.
     func press(_ key: ReplyKey, isRepeat: Bool) -> Bool {
-        guard let current, prompts.indices.contains(current), let uuid = prompts[current].uuid else {
-            return false
+        guard let focus else {
+            // Meant for the prompt that just left, not for the reply box.
+            guard let emptied, .now - emptied < Self.grace else { return false }
+            return switch key {
+            case .enter, .escape, .delete, .space, .raise, .lower, .letter("e"), .letter("E"): true
+            default: false
+            }
         }
+        guard let current else {
+            // It left: the arrows choose another, and the rest acts on none.
+            switch key {
+            case .up: go(to: min(focus.place, prompts.count) - 1)
+            case .down: go(to: focus.place)
+            case .escape: leave()
+            default: break
+            }
+            return true
+        }
+        let uuid = focus.uuid
         switch key {
         case .up: go(to: current - 1)
         case .down: go(to: current + 1)
@@ -346,7 +414,7 @@ final class QueueModel {
     private func go(to place: Int) {
         sendMove()
         guard place < prompts.count else { return leave() }
-        current = max(0, place)
+        focus(on: max(0, place))
         if place < hidden { isOpen = true }
     }
 }
@@ -358,6 +426,10 @@ final class QueueModel {
 struct QueuedPrompts: View {
     let queue: QueueModel
     let theme: Theme
+    /// Files dropped on the editor go with the next prompt, as those
+    /// dropped anywhere on the window do.
+    let onDrop: ([URL]) -> Void
+    let onFilesOver: (Bool) -> Void
 
     @State private var width: CGFloat = 0
     @State private var frames: [String: CGRect] = [:]
@@ -367,7 +439,7 @@ struct QueuedPrompts: View {
     /// Beside a bubble, for its actions and its place.
     private static let reserve: CGFloat = 250
     private static let mostOpen: CGFloat = 260
-    private static let space = "queued"
+    private nonisolated static let space = "queued"
     private let hint = Font.system(size: 12, design: .monospaced)
 
     private var widest: CGFloat { max(120, min(width * 0.8, width - Self.reserve) - 24) }
@@ -414,7 +486,8 @@ struct QueuedPrompts: View {
                     if dragged != nil, drop == index { line }
                     QueuedRow(
                         prompt: prompt, place: queue.hidden + index, queue: queue, theme: theme,
-                        widest: widest, isDragged: dragged == uuid, isDragging: dragged != nil
+                        widest: widest, isDragged: dragged == uuid, isDragging: dragged != nil,
+                        onDrop: onDrop, onFilesOver: onFilesOver
                     )
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
                         frames[uuid] = $0
@@ -455,6 +528,8 @@ private struct QueuedRow: View {
     let widest: CGFloat
     let isDragged: Bool
     let isDragging: Bool
+    let onDrop: ([URL]) -> Void
+    let onFilesOver: (Bool) -> Void
 
     @State private var isHovered = false
     @State private var height: CGFloat = 17
@@ -547,6 +622,8 @@ private struct QueuedRow: View {
             text: Binding { queue.edit?.text ?? "" } set: { queue.type($0) }, height: $height,
             tab: .agent(uuid), isReadOnly: queue.isBusy, style: RowStyle(theme), onSubmit: queue.save,
             onApprove: queue.save, onEscape: { if let edit = queue.edit { queue.keep(edit.uuid) } },
+            onFiles: { _ in queue.declineFiles() }, onImage: { _, _ in queue.declineFiles() },
+            onDrop: onDrop, onFilesOver: onFilesOver,
             onFocusChange: { queue.isEditorFocused = $0 },
             onReady: { view in
                 view.setAccessibilityLabel("Edit the queued prompt")
