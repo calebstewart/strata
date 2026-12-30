@@ -216,6 +216,13 @@ import Testing
         #expect(content.tabs[0].segment == .project(id: 2, color: 0, shown: true))
     }
 
+    @Test func namesTheBattery() throws {
+        let charging = Battery(percent: 64, isCharging: true, isPluggedIn: true, minutes: 65)
+        let tab = try content("{}", battery: charging).tabs.last
+        #expect(tab?.name == "64%" && tab?.hint == "full in 1h 5m" && tab?.project == nil)
+        #expect(try content("{}").tabs.isEmpty)
+    }
+
     @Test func aChipForEachAgent() throws {
         let chips = try content(
             #"""
@@ -345,6 +352,18 @@ import Testing
         #expect(battery([kIOPSTypeKey: kIOPSUPSType]) == nil)
         let low = battery([kIOPSCurrentCapacityKey: 19])
         #expect(low?.isLow == true && low?.isCritical == false)
+    }
+
+    @Test func itsColoursAreLinuxs() {
+        let theme = Theme()
+        func colors(_ percent: Int, isPluggedIn: Bool = false) -> [String] {
+            let battery = Battery(percent: percent, isPluggedIn: isPluggedIn)
+            return [battery.lineColor(theme), battery.textColor(theme, normal: theme.text2)]
+        }
+        #expect(colors(20) == [theme.text3, theme.text2])
+        #expect(colors(19) == [theme.warn, theme.warn])
+        #expect(colors(9) == [theme.error, theme.error])
+        #expect(colors(9, isPluggedIn: true) == [theme.ok, theme.text2])
     }
 }
 
