@@ -1712,7 +1712,7 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 
 - `core.ping`, `state.get`, `state.subscribe`
 - `project.open`, `project.close`, `project.previous`, `project.list`, `project.rename`, `project.forget`, `project.defaultMode`, `project.defaultModel`
-- `window.list`, `window.focus`
+- `window.list`, `window.focus`, `window.toPrevious`
 - `palette.rank`, `palette.record`, `palette.frecency`
 - `timer.start`, `timer.cancel`, `timer.answer`
 - `awake.set`, `awake.get`

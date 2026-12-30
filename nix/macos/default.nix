@@ -68,9 +68,7 @@ in
     # AeroSpace would hold too is refused.
     hm-darwin-app =
       let
-        made =
-          module:
-          home module;
+        made = module: home module;
         config = module: lib.last (made module).config.launchd.agents.strata-app.config.ProgramArguments;
         default = made { };
         rebound = config {
@@ -164,7 +162,7 @@ in
             gaps.inner.horizontal = 5;
             gaps.outer.top = 8;
             exec-on-workspace-change = [ "mine" ];
-            workspace-to-monitor-force-assignment."6" = "main";
+            workspace-to-monitor-force-assignment."2" = "main";
             mode.main.binding.alt-h = "focus-monitor left";
           };
           programs.strata.binds = {
@@ -172,6 +170,7 @@ in
               "SHIFT"
               "ALT"
             ];
+            move-to-previous-project.enable = false;
             mine = {
               key = "tab";
               aerospace = "close";
@@ -185,21 +184,6 @@ in
         refused = home { programs.aerospace.enable = false; };
         previous = "exec-and-forget ${strata}/bin/strata project previous";
         spaces = module: (home module).config.targets.darwin.defaults."com.apple.spaces".spans-displays;
-
-        # The script of the number keys, with a stand-in for AeroSpace.
-        numbered = home {
-          programs.strata.aerospace.package = pkgs.writeShellScriptBin "aerospace" ''
-            if [ "$1" = list-workspaces ]; then
-              printf '%s\n' 10 6 7 notes strata 2nd
-            else
-              echo "$@"
-            fi
-          '';
-        };
-        press =
-          key:
-          lib.removePrefix "exec-and-forget "
-            numbered.config.programs.aerospace.settings.mode.main.binding.${key};
       in
       assert made.config.launchd.agents.aerospace.enable;
       assert
@@ -209,12 +193,16 @@ in
           "wm.changed"
         ];
       assert default.gaps.outer.top == 3;
-      assert default.workspace-to-monitor-force-assignment."5" == "main";
       assert
-        default.workspace-to-monitor-force-assignment."10" == [
-          "secondary"
-          "main"
-        ];
+        default.workspace-to-monitor-force-assignment == {
+          "1" = "main";
+          "2" = [
+            "secondary"
+            "main"
+          ];
+        };
+      assert !(keys ? alt-1) && !(keys ? alt-shift-1);
+      assert keys.alt-shift-tab == "exec-and-forget ${strata}/bin/strata window to-previous";
       assert keys.alt-tab == previous;
       assert keys.alt-shift-l == "move --boundaries all-monitors-outer-frame right";
       assert
@@ -225,7 +213,7 @@ in
       assert !(unlined ? gaps);
       assert kept.gaps.inner.horizontal == 5 && kept.gaps.outer.top == 8;
       assert kept.exec-on-workspace-change == [ "mine" ];
-      assert kept.workspace-to-monitor-force-assignment."6" == "main";
+      assert kept.workspace-to-monitor-force-assignment."2" == "main";
       assert kept.workspace-to-monitor-force-assignment."1" == "main";
       assert kept.mode.main.binding.alt-h == "focus-monitor left";
       assert kept.mode.main.binding.alt-tab == "close";
@@ -239,10 +227,6 @@ in
       assert spaces { targets.darwin.defaults."com.apple.spaces".spans-displays = true; };
       pkgs.runCommand "hm-darwin-aerospace" { } ''
         test -e ${made.activationPackage}
-        test "$(${press "alt-1"})" = "workspace 6"
-        test "$(${press "alt-3"})" = "workspace 10"
-        test "$(${press "alt-shift-2"})" = "move-node-to-workspace 7"
-        test -z "$(${press "alt-4"})"
         touch $out
       '';
   };

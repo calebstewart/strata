@@ -273,19 +273,22 @@ impl ProjectService {
             .to_string()
     }
 
+    /// A project's workspace. Home's is the focused monitor's.
+    fn workspace_here(inner: &Inner, project: &ProjectRow) -> Result<String, RpcError> {
+        if !project.is_home() {
+            return Ok(project.workspace.clone());
+        }
+        let focused = inner
+            .snapshot
+            .focused()
+            .ok_or_else(|| RpcError::internal("no monitor has focus"))?;
+        Ok(Self::home_on(inner, focused.monitor))
+    }
+
     /// Shows a project on the focused monitor. One on another monitor is
     /// focused there, never pulled across.
     fn show(&self, inner: &Inner, project: &ProjectRow) -> Result<(), RpcError> {
-        let workspace = if project.is_home() {
-            let monitor = inner
-                .snapshot
-                .focused()
-                .map(|w| w.monitor)
-                .ok_or_else(|| RpcError::internal("no monitor has focus"))?;
-            Self::home_on(inner, monitor)
-        } else {
-            project.workspace.clone()
-        };
+        let workspace = Self::workspace_here(inner, project)?;
         if inner.snapshot.monitor_showing(&workspace).is_some() {
             self.wm.focus(&workspace)
         } else {
@@ -473,34 +476,69 @@ impl ProjectService {
         Ok(last.or(rows.first().filter(|_| any)).cloned())
     }
 
-    /// Goes back to the project the focused monitor showed before, Home
-    /// included. `None` when there is none.
+    /// The project the focused monitor showed before, Home included.
+    fn previous_here(&self, inner: &Inner) -> Result<Option<ProjectRow>, RpcError> {
+        let Some(focused) = inner.snapshot.focused() else {
+            return Ok(None);
+        };
+        let rows = self.rows()?;
+        let current = rows.iter().find(|p| p.owns(&focused.name)).map(|p| p.id);
+        let history = inner.history.get(&focused.monitor);
+        Ok(history
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter(|id| Some(**id) != current)
+            .find_map(|id| {
+                rows.iter().find(|p| {
+                    p.id == *id
+                        && (p.is_home()
+                            || p.is_open && inner.snapshot.monitor_showing(&p.workspace).is_none())
+                })
+            })
+            .cloned())
+    }
+
+    /// Goes back to the project the focused monitor showed before. `None`
+    /// when there is none.
     pub fn previous(&self) -> Result<Option<OpenResult>, RpcError> {
         let project = {
             let mut inner = self.lock();
             self.read(&mut inner)?;
-            let Some(focused) = inner.snapshot.focused().cloned() else {
-                return Ok(None);
-            };
-            let rows = self.rows()?;
-            let current = rows.iter().find(|p| p.owns(&focused.name)).map(|p| p.id);
-            let history = inner.history.get(&focused.monitor);
-            history
-                .into_iter()
-                .flatten()
-                .rev()
-                .filter(|id| Some(**id) != current)
-                .find_map(|id| {
-                    rows.iter().find(|p| {
-                        p.id == *id
-                            && (p.is_home()
-                                || p.is_open
-                                    && inner.snapshot.monitor_showing(&p.workspace).is_none())
-                    })
-                })
-                .cloned()
+            self.previous_here(&inner)?
         };
         project.map(|p| self.open(p, false)).transpose()
+    }
+
+    /// Sends a window (the focused one by default) to the project
+    /// [`Self::previous`] goes to, and follows it. False when there is none.
+    pub fn window_to_previous(&self, address: Option<&str>) -> Result<bool, RpcError> {
+        let (id, project) = {
+            let mut inner = self.lock();
+            self.read(&mut inner)?;
+            let s = &inner.snapshot;
+            let id = match address {
+                Some(address) => s
+                    .windows
+                    .iter()
+                    .find(|w| w.id.to_string() == address)
+                    .map(|w| w.id)
+                    .ok_or_else(|| RpcError::not_found(format!("no window {address}")))?,
+                None => s
+                    .focused_window
+                    .ok_or_else(|| RpcError::not_found("no window is focused"))?,
+            };
+            let Some(project) = self.previous_here(&inner)? else {
+                return Ok(false);
+            };
+            self.wm
+                .send_window(id, &Self::workspace_here(&inner, &project)?)?;
+            (id, project)
+        };
+        self.open(project, false)?;
+        self.wm.focus_window(id)?;
+        self.refresh();
+        Ok(true)
     }
 
     /// Gives a project a new display name. Only the name changes. The rules
@@ -728,6 +766,12 @@ struct FocusParams {
     address: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowParams {
+    address: Option<String>,
+}
+
 /// Registers a method whose work blocks (AeroSpace, the database), off the
 /// async thread.
 fn method<P, R>(
@@ -791,6 +835,10 @@ pub fn register(registry: &mut Registry, s: &Arc<ProjectService>) {
     method(registry, s, "window.list", |s, _: NoParams| s.windows());
     method(registry, s, "window.focus", |s, p: FocusParams| {
         s.focus_window(&p.address)
+    });
+    method(registry, s, "window.toPrevious", |s, p: WindowParams| {
+        s.window_to_previous(p.address.as_deref())
+            .map(|moved| json!({ "moved": moved }))
     });
     method(registry, s, "terminal.open", |s, _: NoParams| {
         s.open_terminal_here()

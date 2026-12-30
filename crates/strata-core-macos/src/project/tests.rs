@@ -51,7 +51,16 @@ impl WindowManager for Fake {
             let window = s.windows.iter().find(|w| w.id == id).unwrap();
             window.workspace.clone()
         };
-        self.focus(&workspace)
+        self.focus(&workspace)?;
+        self.0.lock().unwrap().focused_window = Some(id);
+        Ok(())
+    }
+    fn send_window(&self, id: u32, workspace: &str) -> Result<(), RpcError> {
+        let mut s = self.0.lock().unwrap();
+        s.focused_window = None;
+        let window = s.windows.iter_mut().find(|w| w.id == id).unwrap();
+        window.workspace = workspace.into();
+        Ok(())
     }
 }
 
@@ -93,6 +102,7 @@ fn setup() -> Setup {
                 workspace("6", 2, true, false),
             ],
             windows: vec![],
+            focused_window: None,
         })),
         Arc::default(),
     );
@@ -307,6 +317,43 @@ fn previous_goes_back_and_forth_on_the_focused_monitor() {
     assert_eq!(t.shown(), ["*2", "6"]);
     t.focus_monitor(2);
     assert!(t.s.previous().unwrap().is_none());
+}
+
+#[test]
+fn a_window_goes_to_the_previous_project_and_is_followed() {
+    let t = setup();
+    let on = |id: &str| {
+        let windows = t.s.windows().unwrap();
+        let window = windows.into_iter().find(|w| w.address == id);
+        window.unwrap().workspace
+    };
+    assert!(t.s.window_to_previous(None).is_err());
+    t.window(7, "2");
+    t.s.focus_window("7").unwrap();
+    // Nothing showed here before.
+    assert!(!t.s.window_to_previous(None).unwrap());
+    t.open(&t.repo("a"));
+    t.open(&t.repo("b"));
+    t.window(8, "b");
+    t.s.focus_window("8").unwrap();
+
+    assert!(t.s.window_to_previous(None).unwrap());
+    assert_eq!(
+        (on("8"), t.shown()),
+        ("a".into(), vec!["*a".into(), "6".into()])
+    );
+    assert_eq!(t.wm.0.lock().unwrap().focused_window, Some(8));
+    assert!(t.s.window_to_previous(None).unwrap());
+    assert_eq!(on("8"), "b");
+
+    // To Home, on this monitor's workspace.
+    t.s.close(Some("a")).unwrap();
+    assert!(t.s.window_to_previous(Some("8")).unwrap());
+    assert_eq!(
+        (on("8"), t.shown()),
+        ("2".into(), vec!["*2".into(), "6".into()])
+    );
+    assert!(t.s.window_to_previous(Some("9")).is_err());
 }
 
 #[test]

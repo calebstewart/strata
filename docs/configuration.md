@@ -937,9 +937,7 @@ The keys, each a bind of the name given. `keymap.enable = false` drops them all.
 | `Mod+Space`, `Mod+V` | The palette, the clipboard's history | `palette`, `clipboard` |
 | `Mod+H` `J` `K` `L` | Focus the window that way, on the next monitor at the edge | `focus-left`, `-down`, `-up`, `-right` |
 | `Mod+Shift+H` `J` `K` `L` | Move the window that way | `move-column-left`, `move-window-down`, `move-window-up`, `move-column-right` |
-| `Mod+1` … `0` | The first to tenth numbered workspace on this monitor; projects do not count | `workspace-1` … `-10` |
-| `Mod+Shift+1` … `0` | Move the window there | `move-to-workspace-1` … `-10` |
-| `Mod+Tab` | The project this monitor showed before | `previous-project` |
+| `Mod+Tab`, `Mod+Shift+Tab` | The project this monitor showed before; send the window there and follow it | `previous-project`, `move-to-previous-project` |
 | `Mod+O`, `Mod+Shift+O` | Send the project, or the window, to the next monitor | `move-project-to-monitor`, `move-window-to-monitor` |
 | `Mod+Enter` | A terminal in the project's directory | `terminal` |
 | `Mod+Q`, `Mod+Shift+F`, `Mod+Shift+Space` | Close, fill the monitor, float | `close-window`, `fullscreen`, `toggle-floating` |
@@ -948,7 +946,7 @@ The keys, each a bind of the name given. `keymap.enable = false` drops them all.
 | `Mod+Shift+R`, `P`, `W` | Copy a picture of a region, the screen, a window | `screenshot-region`, `-screen`, `-window` |
 | `Mod+Shift+;` | Service mode: `R` flattens the layout, `F` floats, `Backspace` closes all other windows, `Esc` reads the config again | `service-mode` |
 
-strata's other settings for AeroSpace: workspaces 1 to 5 on the main monitor and 6 to 10 on the second; no gaps but the status line's; the mouse follows the focus to another monitor; and an app hidden with `Cmd+H` comes back. It also has macOS keep separate spaces for each monitor, which applies from the next login, and turns off showing the desktop at a click on it.
+strata's other settings for AeroSpace: one workspace for Home on each monitor, 1 on the main one and 2 on the second; no gaps but the status line's; the mouse follows the focus to another monitor; and an app hidden with `Cmd+H` comes back. It also has macOS keep separate spaces for each monitor, which applies from the next login, and turns off showing the desktop at a click on it.
 
 Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with the main mode of your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it.
 

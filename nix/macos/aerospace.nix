@@ -14,11 +14,16 @@ let
   cfg = config.programs.strata;
   aerospace = config.programs.aerospace;
   strata = lib.getExe' cfg.package "strata";
-  # The numbered workspaces, half on each of two monitors. With one, all are
-  # there.
-  assigned = lib.genAttrs (map toString (lib.range 1 10)) (
-    n: if lib.toInt n <= 5 then "main" else [ "secondary" "main" ]
-  );
+  # Home has one workspace on each of two monitors. AeroSpace then keeps them,
+  # even empty, and moves neither to the other monitor. A third monitor gets
+  # the next number by itself.
+  assigned = {
+    "1" = "main";
+    "2" = [
+      "secondary"
+      "main"
+    ];
+  };
 
   # `mods`' names, and AeroSpace's. In one order, so that two spellings of the
   # same keys are the same.
