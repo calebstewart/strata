@@ -49,6 +49,12 @@ public nonisolated struct Intake: Decodable, Equatable, Sendable {
     var startedAt: Double?
     var snapshot: Snapshot?
     var proposal: Proposal?
+    var githubWrite: GithubWrite?
+    var githubReceipt: GithubReceipt?
+    var message: IntakeMessage?
+    var messageReceipt: MessageReceipt?
+    /// How many it has had since strata started.
+    var prompts: Int?
     var ideas: [Idea]?
     var ideasTotal: Int?
 }
@@ -66,6 +72,8 @@ nonisolated struct ProposalStart: Encodable, Equatable, Sendable {
     var brief: String
     var model: String?
     var mode: String?
+    /// The conversation that filed the issue, and ends with this.
+    var intake: String?
 }
 
 /// What the project's own tab, and the proposal cards, ask of the daemon.
@@ -148,10 +156,10 @@ extension Daemon: IntakeBackend {
 }
 
 extension ProposalStart {
-    init(_ card: Proposal, project: Int? = nil, agent: String? = nil, issue: Int? = nil) {
+    init(_ card: Proposal, project: Int? = nil, agent: String? = nil, issue: Int? = nil, intake: String? = nil) {
         self.init(
             project: project, agent: agent, issue: issue, title: card.title, branch: card.branch,
-            brief: card.brief, model: card.model, mode: card.mode)
+            brief: card.brief, model: card.model, mode: card.mode, intake: intake)
     }
 }
 

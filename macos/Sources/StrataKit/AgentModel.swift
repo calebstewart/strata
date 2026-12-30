@@ -4,7 +4,7 @@ import SwiftUI
 
 /// What an agent window asks of the daemon.
 public protocol AgentBackend: ModeBackend, MentionBackend, AttachmentBackend, QueueBackend,
-    IntakeBackend, DesignBackend
+    IntakeBackend, IntakeCardBackend, DesignBackend
 {
     func follow(agent: String) async throws
     func unfollow(agent: String) async throws
@@ -367,6 +367,7 @@ public final class AgentModel {
     let completion: CompletionModel
     let queue: QueueModel
     let intake: IntakeModel
+    let cards = IntakeCards()
     /// The cards of what is proposed, by the agent that did.
     var proposals: [String: ProposalModel] = [:]
     /// Counts the proposals started.
@@ -407,7 +408,7 @@ public final class AgentModel {
         }
         queue.onFocus = { [weak self] in self?.onFocus() }
         issues.onError = { [weak self] in self?.say($0, on: .intake) }
-        issues.onFocus = { [weak self] in self?.onFocus() }
+        issues.onClose = { [weak self] in self?.noteShownCard() }
         completion.titleOf = { [weak self] id in self?.sessions.first { $0.id == id }?.title }
     }
 
@@ -425,6 +426,7 @@ public final class AgentModel {
     }
 
     var error: String? { errors[selected] }
+    func error(on tab: Tab) -> String? { errors[tab] }
     var note: String? { notes[selected] }
 
     /// What went wrong, or `nil` once that is over.
@@ -495,7 +497,9 @@ public final class AgentModel {
             completion.update(mine)
         }
         intake.update(agents)
+        cards.update(agents, of: project)
         updateProposals(of: mine)
+        noteShownCard()
         for id in Set(conversations.keys).union(before.compactMap(\.id))
         where !(mine + intake.agents).contains(where: { $0.id == id }) {
             conversations[id] = nil
@@ -528,6 +532,7 @@ public final class AgentModel {
     func update(intakes: [Intake]) {
         intake.update(intakes)
         updateIntakeProposal()
+        updateAsk(isNews: true)
         if let wanted, intake.agent?.id == wanted { select(.intake) }
         follow()
     }
@@ -546,6 +551,7 @@ public final class AgentModel {
             for conversation in conversations.values { conversation.follow() }
         } else {
             intake.leave()
+            cards.ask?.lose(cutOff: true)
         }
     }
 
@@ -576,6 +582,7 @@ public final class AgentModel {
         isRenaming = false
         hasChosen = false
         intake.leave()
+        cards.ask?.lose(cutOff: false)
         // It was agreed to for an agent that was not started.
         if newMode == Choices.bypass { newMode = nil }
     }
@@ -646,6 +653,7 @@ public final class AgentModel {
         if selected != tab {
             selected = tab
         }
+        noteShownCard()
         showCompletion()
         showQueue()
         onFocus()

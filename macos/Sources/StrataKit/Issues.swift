@@ -71,14 +71,17 @@ nonisolated struct IssueSource: Equatable, Sendable {
     var number: Int
     var repo: String
     var url: String
+    /// The conversation that filed it, for a card opened from its receipt.
+    var origin: IntakePoint?
 }
 
 public protocol IssueBackend: AnyObject {
     func issues(_ query: IssueQuery) async throws -> IssueList
     /// Reads the issue again. `repo` is where it was listed.
     func card(ofIssue number: Int, of project: Int, in repo: String) async throws -> IssueCard
-    /// Returns the new session's agent.
-    func start(issue number: Int, of project: Int, _ card: Proposal) async throws -> String
+    /// Returns the new session's agent. It ends the conversation `intake`,
+    /// which filed the issue.
+    func start(issue number: Int, of project: Int, _ card: Proposal, from intake: String?) async throws -> String
 }
 
 extension Daemon: IssueBackend {
@@ -98,9 +101,11 @@ extension Daemon: IssueBackend {
         try await call("project.issue.card", Wanted(project: project, issue: number, repo: repo))
     }
 
-    public func start(issue number: Int, of project: Int, _ card: Proposal) async throws -> String {
+    public func start(
+        issue number: Int, of project: Int, _ card: Proposal, from intake: String?
+    ) async throws -> String {
         try await call(
-            "project.issue.start", ProposalStart(card, project: project, issue: number),
+            "project.issue.start", ProposalStart(card, project: project, issue: number, intake: intake),
             returning: StartedIssue.self
         ).agent
     }
@@ -161,15 +166,17 @@ final class IssuesModel {
     private(set) var selected: Int?
     /// Sessions started here, whose first prompt is a brief.
     @ObservationIgnored private(set) var briefed: Set<String> = []
+    /// The sessions on issues that the list may not have yet, by issue.
+    private(set) var sessions: [Int: String] = [:]
     /// When the rows last moved: a click soon after was meant for another.
     @ObservationIgnored var settledAt = ContinuousClock.now
-    /// A conversation has the tab.
-    @ObservationIgnored private var isHidden = false
+    /// The conversation that has the tab.
+    private var conversation: String?
 
     /// Another order or label could not be read, and the list stays.
     @ObservationIgnored var onError: (String) -> Void = { _ in }
-    /// The card that had the keyboard is gone.
-    @ObservationIgnored var onFocus: () -> Void = {}
+    /// Cards were closed, maybe the one shown.
+    @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored private let project: Int
     @ObservationIgnored private let backend: any IssueBackend
 
@@ -320,8 +327,14 @@ final class IssuesModel {
 
     // MARK: The cards
 
-    /// The one in sight, while no conversation has the tab.
-    var card: ProposalModel? { selected.flatMap { cards[$0] }.flatMap { $0.isSpent ? nil : $0 } }
+    /// The one in sight. While a conversation has the tab, that is only one
+    /// opened from its receipt.
+    var card: ProposalModel? {
+        guard let card = selected.flatMap({ cards[$0] }), !card.isSpent,
+            conversation == nil || card.issue?.origin?.agent == conversation
+        else { return nil }
+        return card
+    }
 
     /// It has a card that was edited, which is not in sight.
     func hasEdits(_ number: Int) -> Bool {
@@ -338,13 +351,12 @@ final class IssuesModel {
         let old = cards.filter { $1.issue?.repo != repo && $1.isIdle }
         guard !old.isEmpty else { return }
         let edited = old.filter { $1.isEdited }.keys.sorted()
-        let hadKeyboard = card.map { card in card.hasKeyboard && old.values.contains { $0 === card } } ?? false
         for number in old.keys { drop(number) }
         if !edited.isEmpty {
             let numbers = edited.map { "#\($0)" }.joined(separator: ", ")
             onError("This project's origin is \(repo) now: what you edited for \(numbers) of the one before is gone.")
         }
-        if hadKeyboard { onFocus() }
+        onClose()
     }
 
     /// The session at work on the card's issue.
@@ -356,11 +368,8 @@ final class IssuesModel {
 
     /// Shows the card there is of an issue. `false` if there is none.
     func reopen(_ number: Int) -> Bool {
-        guard let card = cards[number] else { return false }
-        if selected != number {
-            card.arrived = .now
-            select(number)
-        }
+        guard cards[number] != nil else { return false }
+        if selected != number { select(number) }
         return true
     }
 
@@ -385,7 +394,7 @@ final class IssuesModel {
 
     /// Whether the card of an issue may be read now: one at a time.
     func claim(_ number: Int) -> Bool {
-        guard opening == nil, !starting.contains(number), list != nil else { return false }
+        guard opening == nil, !starting.contains(number) else { return false }
         opening = number
         return true
     }
@@ -395,9 +404,13 @@ final class IssuesModel {
     func begin(_ number: Int) { starting.insert(number) }
     func end(_ number: Int) { starting.remove(number) }
 
+    /// A session is on it.
+    func took(_ number: Int, _ agent: String) { sessions[number] = agent }
+
     /// Its row goes under Taken at once, so that it is not started again.
     func started(_ number: Int, as agent: String, titled title: String) {
         briefed.insert(agent)
+        took(number, agent)
         drop(number)
         if let index = list?.issues.firstIndex(where: { $0.number == number }) {
             list?.issues[index].taken = GitHubIssue.Taken(kind: "session", agent: agent, title: title, state: "running")
@@ -406,17 +419,14 @@ final class IssuesModel {
         fetch()
     }
 
-    /// Whether a conversation has the tab. What was edited waits for it to
-    /// end. Returns whether the card had the keyboard.
-    func hide(_ isHidden: Bool) -> Bool {
-        defer { self.isHidden = isHidden }
-        guard isHidden != self.isHidden, let card else { return false }
-        card.arrived = .now
-        guard isHidden else { return false }
-        let hadKeyboard = card.hasKeyboard
-        card.hasKeyboard = false
-        if card.isIdle, !card.isEdited, let selected { drop(selected) }
-        return hadKeyboard
+    /// `conversation` has the tab now, and `filed` is the issue its receipt
+    /// is of. What was edited waits; another card goes with where it was
+    /// opened: the list, or that receipt.
+    func update(conversation: String?, filed: Int?) {
+        if conversation != self.conversation { self.conversation = conversation }
+        guard let selected, let card = cards[selected], card.isIdle, !card.isEdited else { return }
+        let stays = card.issue?.origin.map { $0.agent == conversation && filed == selected } ?? (conversation == nil)
+        if !stays { drop(selected) }
     }
 }
 
@@ -428,10 +438,10 @@ extension AgentModel {
     /// A click on a row: its card, or what took it.
     func open(_ issue: GitHubIssue) {
         guard let taken = issue.taken else {
-            if !reopen(issue.number), issues.claim(issue.number) {
+            if !reopen(issue.number), let repo = issues.list?.repo, issues.claim(issue.number) {
                 Task {
                     // A conversation may have begun meanwhile.
-                    if let card = await card(of: issue.number), !intake.isStarted {
+                    if let card = await card(of: issue.number, in: repo), !intake.isStarted {
                         replaceCard { issues.show(card) }
                     }
                 }
@@ -451,15 +461,9 @@ extension AgentModel {
     @discardableResult
     func reopen(_ number: Int) -> Bool { replaceCard { issues.reopen(number) } }
 
-    /// The keyboard goes to the reply box if it was in a card that goes.
     private func replaceCard<Result>(_ change: () -> Result) -> Result {
-        let before = issues.card
-        let result = change()
-        if let before, before !== issues.card, before.hasKeyboard {
-            before.hasKeyboard = false
-            if selected == .intake { onFocus() }
-        }
-        return result
+        defer { noteShownCard() }
+        return change()
     }
 
     /// Start on a row: its card as it is, unless one is open or was edited.
@@ -469,9 +473,9 @@ extension AgentModel {
         else { return }
         if issue.number == issues.selected, let card = issues.card {
             Task { await start(card, inBackground: false) }
-        } else if !reopen(issue.number), issues.claim(issue.number) {
+        } else if !reopen(issue.number), let repo = issues.list?.repo, issues.claim(issue.number) {
             Task {
-                guard let card = await card(of: issue.number) else { return }
+                guard let card = await card(of: issue.number, in: repo) else { return }
                 // The click was for this one.
                 card.arrived = .now - ProposalModel.grace
                 await start(card, inBackground: false)
@@ -480,14 +484,16 @@ extension AgentModel {
     }
 
     /// Reads the card of an issue that was claimed.
-    private func card(of number: Int) async -> ProposalModel? {
+    private func card(
+        of number: Int, in repo: String, from origin: IntakePoint? = nil
+    ) async -> ProposalModel? {
         defer { issues.release() }
-        guard let repo = issues.list?.repo else { return nil }
         say(nil, on: .intake)
         do {
             let card = try await backend.card(ofIssue: number, of: project, in: repo)
             // Someone was faster.
             if let agent = card.taken?.agent {
+                issues.took(number, agent)
                 issues.fetch()
                 if selected == .intake { show(agent) }
                 return nil
@@ -497,11 +503,57 @@ extension AgentModel {
                     title: card.title, branch: card.branch, brief: card.brief,
                     proposedAt: (Date.now.timeIntervalSince1970 * 1000).rounded()),
                 of: "",
-                from: .issue(IssueSource(project: project, number: number, repo: repo, url: card.url)))
+                from: .issue(IssueSource(project: project, number: number, repo: repo, url: card.url, origin: origin)))
         } catch {
             say(StrataKit.text(of: error), on: .intake)
             return nil
         }
+    }
+
+    /// Starts a session for the issue a change filed, or shows its card first,
+    /// beside the conversation.
+    func openIssue(of receipt: GithubReceipt, editing: Bool) async {
+        guard let number = receipt.filed, let part = intake.part, part.githubReceipt == receipt,
+            .now - cards.receiptArrived >= ProposalModel.grace, !reopen(number), issues.claim(number)
+        else { return }
+        let origin = IntakePoint(agent: part.agent, prompts: part.prompts ?? 0)
+        guard let card = await card(of: number, in: receipt.repo, from: origin) else { return }
+        guard editing else {
+            // The click was for this one.
+            card.arrived = .now - ProposalModel.grace
+            return await start(card, inBackground: false)
+        }
+        // They went on meanwhile.
+        guard intake.part?.githubReceipt == receipt else { return }
+        let before = issues.card
+        replaceCard { issues.show(card) }
+        if let old = before?.issue?.number, issues.hasEdits(old) {
+            note("What you edited for #\(old) is in the list of open issues once this conversation ends.", on: .intake)
+        }
+    }
+
+    /// The conversation to end with a session started from it, unless it has
+    /// gone on.
+    func current(_ point: IntakePoint?) -> String? {
+        guard let point, let part = intake.part, part.agent == point.agent, part.prompts ?? 0 == point.prompts
+        else { return nil }
+        return part.agent
+    }
+
+    /// The session on an issue: as strata told of it, or whose branch names
+    /// it.
+    func session(onIssue issue: Int) -> String? {
+        let known = [issues.sessions[issue], issues.list?.issues.first { $0.number == issue }?.taken?.agent]
+        return known.compactMap(\.self).first { id in sessions.contains { $0.id == id } }
+            ?? sessions.first { Self.names(branch: $0.branch ?? "", issue) }?.id
+    }
+
+    /// `issue-12` anywhere in it, or `12-` at its start, as strata has it.
+    static func names(branch: String, _ issue: Int) -> Bool {
+        let parts = branch.lowercased().split(omittingEmptySubsequences: false) { "-_/.".contains($0) }
+        let number = String(issue)
+        return parts.count > 1 && parts[0] == number
+            || zip(parts, parts.dropFirst()).contains { $0 == "issue" && $1 == number }
     }
 
     /// Puts the issue to the orchestrator, which reads it for itself. What
@@ -519,6 +571,7 @@ extension AgentModel {
                     agent: agent, "Let's scope issue #\(issue.number) before starting it.", attachments: [])
                 card.closed(proposal, !card.isEdited)
                 if card.isSpent { self?.issues.drop(issue.number) }
+                self?.noteShownCard()
             } catch {
                 card.closed(proposal, false)
                 throw error

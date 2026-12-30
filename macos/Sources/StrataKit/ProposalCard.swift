@@ -4,17 +4,27 @@ import SwiftUI
 private let hint = Font.system(size: 12, design: .monospaced)
 
 /// What waits for the user above the reply box. One at a time: a proposal
-/// closes when its conversation asks for something else.
+/// closes when its conversation asks for something else. Then how that ended.
 struct CardDock: View {
     let model: AgentModel
     let theme: Theme
+    /// The window has no room for a receipt above a card.
+    let isLow: Bool
 
     var body: some View {
-        if let card = model.card {
-            ProposalCard(card: card, model: model, theme: theme)
+        if let ask = model.ask {
+            AskCard(ask: ask, model: model, theme: theme)
+                .id(ObjectIdentifier(ask))
+                .padding(.horizontal, ConversationList.margin)
+                .padding(.bottom, 8)
+        } else if let card = model.card {
+            if !isLow { ReceiptCards(model: model, theme: theme) }
+            ProposalCard(card: card, model: model, theme: theme, hasReceipts: isLow)
                 .id(ObjectIdentifier(card))
                 .padding(.horizontal, ConversationList.margin)
                 .padding(.bottom, 8)
+        } else {
+            ReceiptCards(model: model, theme: theme)
         }
     }
 }
@@ -31,6 +41,8 @@ struct ProposalCard: View {
     @Bindable var card: ProposalModel
     let model: AgentModel
     let theme: Theme
+    /// It has the receipts beside it, above its fields.
+    let hasReceipts: Bool
     @State private var focused: Field?
     @State private var briefHeight: CGFloat = 17
     /// Of the fields and what is above them.
@@ -43,7 +55,7 @@ struct ProposalCard: View {
     /// Half a line shows that there is more.
     private static let mostLines: CGFloat = 10.5
 
-    private var isIntake: Bool { card.source != .session }
+    private var isIntake: Bool { if case .intake = card.source { true } else { false } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -51,12 +63,18 @@ struct ProposalCard: View {
             // stay.
             ScrollViewReader { reader in
                 ScrollView {
-                    details.onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+                    VStack(spacing: 0) {
+                        if hasReceipts { ReceiptCards(model: model, theme: theme, isInCard: true).id("receipts") }
+                        details
+                    }
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(minHeight: min(height, 36), maxHeight: height)
+                .frame(minHeight: min(height, 40), maxHeight: height)
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { room = $0 }
                 .onChange(of: focused) { if let focused { reader.scrollTo(focused) } }
+                .onChange(of: model.receipts.github) { reader.scrollTo("receipts", anchor: .top) }
+                .onChange(of: model.receipts.message) { reader.scrollTo("receipts", anchor: .top) }
             }
             if let newer = card.newer { choice(newer) }
             if let taker = model.issues.taker(of: card) {
@@ -249,7 +267,8 @@ struct ProposalCard: View {
                 title: withKeys ? "In background  Cmd+Shift+Enter" : "In background", theme: theme
             ) { start(inBackground: true) }
             .disabled(!card.isReady)
-            if card.issue == nil {
+            // The conversation that filed it goes on beside it.
+            if card.issue == nil || !model.isBlankIntake {
                 CardButton(title: "Keep talking", theme: theme) { model.onFocus() }
             } else {
                 CardButton(title: "Talk it through", theme: theme) { model.talk(through: card) }
