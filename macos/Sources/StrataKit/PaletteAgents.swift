@@ -20,8 +20,14 @@ public nonisolated struct ClosedSession: Decodable, Equatable, Sendable {
     var projectName: String?
     var title: String
     var branch: String?
-    /// Neither its worktree nor its branch is there.
+    /// `worktree`, `branch` (without its worktree) or `transcriptOnly`.
     var left: String?
+    var createdAt: Double?
+    var closedAt: Double?
+    var commits: Int?
+    /// Commits the checkout's branch does not have.
+    var unmerged: Int?
+    var uncommitted: Bool?
 }
 
 /// A session found by what was said in it, or the last ones active.

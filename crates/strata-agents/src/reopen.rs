@@ -181,7 +181,9 @@ impl AgentService {
                 .map(|w| {
                     (
                         w.clone(),
-                        link::project_for(Path::new(&w.path), &inner.projects),
+                        // A worktree that is gone no longer says whose it was.
+                        link::project_for(Path::new(&w.path), &inner.projects)
+                            .or_else(|| link::project_for(Path::new(&w.repo), &inner.projects)),
                     )
                 })
                 .filter(|(_, p)| project.is_none() || *p == project)

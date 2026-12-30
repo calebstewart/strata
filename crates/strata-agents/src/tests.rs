@@ -9349,6 +9349,13 @@ async fn closed_sessions_survive_a_restart_and_filter_by_project() {
     assert_eq!(all.sessions[0].title, "second");
     assert_eq!(service.closed_sessions(Some(7)).await.unwrap().total, 2);
     assert_eq!(service.closed_sessions(Some(8)).await.unwrap().total, 0);
+
+    // One whose worktree was removed by hand is still its project's.
+    std::fs::remove_dir_all(&a.worktree).unwrap();
+    let list = service.closed_sessions(Some(7)).await.unwrap();
+    assert_eq!(list.total, 2);
+    assert_eq!(list.sessions[1].agent, a.agent);
+    assert_eq!(list.sessions[1].left, reopen::Left::Branch);
 }
 
 #[tokio::test]

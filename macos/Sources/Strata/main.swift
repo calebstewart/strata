@@ -88,7 +88,10 @@ let statusLine =
 let designs = ShownDesigns()
 let designWindows = DesignWindows(backend: daemon, designs: designs, theme: config.theme)
 let sessionFocus = SessionFocus(backend: daemon)
-let agentWindows = AgentWindows(backend: daemon, theme: config.theme, designs: designs) { project in
+let reviews = Reviews()
+let agentWindows = AgentWindows(
+    backend: daemon, theme: config.theme, designs: designs, reviews: reviews
+) { project in
     do {
         try await daemon.show(project: project)
     } catch {
@@ -107,7 +110,7 @@ agentWindows.onLook = {
 }
 agentWindows.onDesign = designWindows.focus
 
-let inbox = InboxModel(backend: daemon, theme: config.theme)
+let inbox = InboxModel(backend: daemon, theme: config.theme, reviews: reviews)
 let inboxPanel = InboxPanel(model: inbox, theme: config.theme)
 inbox.onOpenChange = { open in
     if open, let screen = focusedScreen(aerospace) {
@@ -120,6 +123,10 @@ agentWindows.onNoProject = { inbox.toggle() }
 inbox.onOpenProject = { try await daemon.show(project: $0) }
 inbox.onOpenSession = { project, agent in
     Task { await agentWindows.open(project: project, agent: agent) }
+}
+
+inbox.onOpenChanges = { project, agent in
+    Task { await agentWindows.open(project: project, agent: agent, changes: true) }
 }
 
 palette.onOpenChange = { open in
