@@ -412,3 +412,17 @@ fn opens_on_the_monitor_asked_for() {
     assert_eq!(t.shown(), ["2", "*a"]);
     assert!(t.s.open_on("M3", "a", false).is_err());
 }
+
+#[test]
+fn a_terminal_opens_where_the_focus_is() {
+    let t = setup();
+    let a = t.repo("a");
+    t.s.open_terminal_here().unwrap();
+    t.s.open_path(&a, false).unwrap();
+    t.s.open_terminal_here().unwrap();
+    std::fs::remove_dir_all(&a).unwrap();
+    t.s.open_terminal_here().unwrap();
+    let started = t.terminals.0.lock().unwrap();
+    let dirs: Vec<_> = started.iter().map(|(_, dir)| dir.as_path()).collect();
+    assert_eq!(dirs, [t.dir.path(), a.as_path(), t.dir.path()]);
+}

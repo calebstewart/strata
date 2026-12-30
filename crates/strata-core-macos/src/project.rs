@@ -371,6 +371,27 @@ impl ProjectService {
         })
     }
 
+    /// Opens a terminal in the directory of the project that has the focus,
+    /// else in Home's.
+    pub fn open_terminal_here(&self) -> Result<(), RpcError> {
+        let project = {
+            let mut inner = self.lock();
+            // Also without AeroSpace: in the last project known.
+            let _ = self.read(&mut inner);
+            self.resolve(&inner, None).ok()
+        };
+        let there = project.filter(|p| Path::new(&p.path).is_dir());
+        let project = match there {
+            Some(project) => project,
+            None => self
+                .rows()?
+                .into_iter()
+                .find(ProjectRow::is_home)
+                .ok_or_else(|| RpcError::internal("there is no Home"))?,
+        };
+        self.open_terminal(Path::new(&project.path), &[])
+    }
+
     /// Opens a terminal in `dir`, running `command` if there is one.
     fn open_terminal(&self, dir: &Path, command: &[String]) -> Result<(), RpcError> {
         let text = dir.to_string_lossy();
@@ -770,6 +791,9 @@ pub fn register(registry: &mut Registry, s: &Arc<ProjectService>) {
     method(registry, s, "window.list", |s, _: NoParams| s.windows());
     method(registry, s, "window.focus", |s, p: FocusParams| {
         s.focus_window(&p.address)
+    });
+    method(registry, s, "terminal.open", |s, _: NoParams| {
+        s.open_terminal_here()
     });
     // For AeroSpace's callbacks: something changed, read it again.
     method(registry, s, "wm.changed", |s, _: NoParams| {

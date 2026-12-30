@@ -920,7 +920,7 @@ strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601
 
 | Option | Default | |
 |---|---|---|
-| `aerospace.enable` | AeroSpace's `enable` | Write strata's callback and binds into `programs.aerospace.settings`. Your own settings and keys win |
+| `aerospace.enable` | `true` | Run AeroSpace at login, with strata's settings and binds in `programs.aerospace.settings`. Your own settings and keys win. Off, AeroSpace is yours to run and configure, and strata's keys are not bound |
 | `aerospace.package` | `programs.aerospace.package` | The `aerospace` command the daemon runs |
 | `binds.<name>.aerospace` | | The AeroSpace command, for a bind of your own. `key` is spelled as AeroSpace does (`tab`, `leftSquareBracket`) |
 | `binds.<name>.app` | | What the key shows or hides in Strata.app (`"palette"` or `"clipboard"`), instead of an AeroSpace command |
@@ -930,7 +930,25 @@ strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601
 | `macos.hideDock` | `true` | Have the Dock hide until the pointer reaches its edge. Applies from the next login, or after `killall Dock` |
 | `macos.terminalCommand` | from `terminal.package` | Opens a project's first terminal; `{dir}` is its directory. `null`, the default for Ghostty, asks the running Ghostty for a window, and macOS asks once whether strata may control it |
 
-The binds so far are `previous-project`, on `Mod+Tab`, `palette`, on `Mod+Space`, and `clipboard`, on `Mod+V`.
+The keys, each a bind of the name given. `keymap.enable = false` drops them all.
+
+| Keys | | Binds |
+|---|---|---|
+| `Mod+Space`, `Mod+V` | The palette, the clipboard's history | `palette`, `clipboard` |
+| `Mod+H` `J` `K` `L` | Focus the window that way, on the next monitor at the edge | `focus-left`, `-down`, `-up`, `-right` |
+| `Mod+Shift+H` `J` `K` `L` | Move the window that way | `move-column-left`, `move-window-down`, `move-window-up`, `move-column-right` |
+| `Mod+1` … `0` | The first to tenth numbered workspace on this monitor; projects do not count | `workspace-1` … `-10` |
+| `Mod+Shift+1` … `0` | Move the window there | `move-to-workspace-1` … `-10` |
+| `Mod+Tab` | The project this monitor showed before | `previous-project` |
+| `Mod+O`, `Mod+Shift+O` | Send the project, or the window, to the next monitor | `move-project-to-monitor`, `move-window-to-monitor` |
+| `Mod+Enter` | A terminal in the project's directory | `terminal` |
+| `Mod+Q`, `Mod+Shift+F`, `Mod+Shift+Space` | Close, fill the monitor, float | `close-window`, `fullscreen`, `toggle-floating` |
+| `Mod+-`, `Mod+=` | Narrower, wider (shorter, taller when stacked) | `column-narrower`, `column-wider` |
+| `Mod+/`, `Mod+,` | Tiles, or an accordion; again turns it the other way | `layout-tiles`, `layout-accordion` |
+| `Mod+Shift+R`, `P`, `W` | Copy a picture of a region, the screen, a window | `screenshot-region`, `-screen`, `-window` |
+| `Mod+Shift+;` | Service mode: `R` flattens the layout, `F` floats, `Backspace` closes all other windows, `Esc` reads the config again | `service-mode` |
+
+strata's other settings for AeroSpace: workspaces 1 to 5 on the main monitor and 6 to 10 on the second; no gaps but the status line's; the mouse follows the focus to another monitor; and an app hidden with `Cmd+H` comes back. It also has macOS keep separate spaces for each monitor, which applies from the next login, and turns off showing the desktop at a click on it.
 
 Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with the main mode of your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it.
 

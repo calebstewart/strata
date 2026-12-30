@@ -70,12 +70,7 @@ in
       let
         made =
           module:
-          home {
-            imports = [
-              { programs.aerospace.enable = true; }
-              module
-            ];
-          };
+          home module;
         config = module: lib.last (made module).config.launchd.agents.strata-app.config.ProgramArguments;
         default = made { };
         rebound = config {
@@ -157,71 +152,99 @@ in
         touch $out
       '';
 
-    # What strata adds to AeroSpace's config, beside a user's own.
+    # AeroSpace as strata sets it up, and a user's own settings beside that.
     hm-darwin-aerospace =
       let
         settings = module: (home module).config.programs.aerospace.settings;
-        added = settings { programs.aerospace.enable = true; };
+        made = home { };
+        default = made.config.programs.aerospace.settings;
+        keys = default.mode.main.binding;
         kept = settings {
-          programs.aerospace = {
-            enable = true;
-            settings = {
-              gaps.inner.horizontal = 5;
-              exec-on-workspace-change = [ "mine" ];
-              mode.main.binding = {
-                alt-tab = "workspace-back-and-forth";
-                alt-h = "focus-monitor left";
-              };
+          programs.aerospace.settings = {
+            gaps.inner.horizontal = 5;
+            gaps.outer.top = 8;
+            exec-on-workspace-change = [ "mine" ];
+            workspace-to-monitor-force-assignment."6" = "main";
+            mode.main.binding.alt-h = "focus-monitor left";
+          };
+          programs.strata.binds = {
+            previous-project.mods = [
+              "SHIFT"
+              "ALT"
+            ];
+            mine = {
+              key = "tab";
+              aerospace = "close";
             };
-          };
-          programs.strata.binds.previous-project.mods = [
-            "SHIFT"
-            "ALT"
-          ];
-          programs.strata.binds.mine = {
-            key = "tab";
-            aerospace = "close";
+            close-window.enable = false;
           };
         };
-        unlined = settings {
-          programs.aerospace.enable = true;
-          programs.strata.macos.statusLine.enable = false;
-        };
-        off = settings {
-          programs.aerospace.enable = true;
-          programs.strata.aerospace.enable = false;
-        };
+        unlined = settings { programs.strata.macos.statusLine.enable = false; };
+        keyless = settings { programs.strata.keymap.enable = false; };
+        off = home { programs.strata.aerospace.enable = false; };
+        refused = home { programs.aerospace.enable = false; };
         previous = "exec-and-forget ${strata}/bin/strata project previous";
+        spaces = module: (home module).config.targets.darwin.defaults."com.apple.spaces".spans-displays;
+
+        # The script of the number keys, with a stand-in for AeroSpace.
+        numbered = home {
+          programs.strata.aerospace.package = pkgs.writeShellScriptBin "aerospace" ''
+            if [ "$1" = list-workspaces ]; then
+              printf '%s\n' 10 6 7 notes strata 2nd
+            else
+              echo "$@"
+            fi
+          '';
+        };
+        press =
+          key:
+          lib.removePrefix "exec-and-forget "
+            numbered.config.programs.aerospace.settings.mode.main.binding.${key};
       in
+      assert made.config.launchd.agents.aerospace.enable;
       assert
-        added == {
-          exec-on-workspace-change = [
-            "${strata}/bin/strata"
-            "call"
-            "wm.changed"
-          ];
-          gaps.outer.top = 3;
-          mode.main.binding.alt-tab = previous;
-        };
-      assert unlined == removeAttrs added [ "gaps" ];
+        default.exec-on-workspace-change == [
+          "${strata}/bin/strata"
+          "call"
+          "wm.changed"
+        ];
+      assert default.gaps.outer.top == 3;
+      assert default.workspace-to-monitor-force-assignment."5" == "main";
       assert
-        (settings {
-          programs.aerospace.enable = true;
-          programs.aerospace.settings.gaps.outer.top = 8;
-        }).gaps.outer.top == 8;
+        default.workspace-to-monitor-force-assignment."10" == [
+          "secondary"
+          "main"
+        ];
+      assert keys.alt-tab == previous;
+      assert keys.alt-shift-l == "move --boundaries all-monitors-outer-frame right";
       assert
-        kept == {
-          gaps.inner.horizontal = 5;
-          gaps.outer.top = 3;
-          exec-on-workspace-change = [ "mine" ];
-          mode.main.binding = {
-            alt-h = "focus-monitor left";
-            alt-tab = "workspace-back-and-forth";
-            alt-shift-tab = previous;
-          };
-        };
-      assert off == { };
-      (home { programs.aerospace.enable = true; }).activationPackage;
+        default.mode.service.binding.r == [
+          "flatten-workspace-tree"
+          "mode main"
+        ];
+      assert !(unlined ? gaps);
+      assert kept.gaps.inner.horizontal == 5 && kept.gaps.outer.top == 8;
+      assert kept.exec-on-workspace-change == [ "mine" ];
+      assert kept.workspace-to-monitor-force-assignment."6" == "main";
+      assert kept.workspace-to-monitor-force-assignment."1" == "main";
+      assert kept.mode.main.binding.alt-h == "focus-monitor left";
+      assert kept.mode.main.binding.alt-tab == "close";
+      assert kept.mode.main.binding.alt-shift-tab == previous;
+      assert !(kept.mode.main.binding ? alt-q);
+      assert keyless.mode == { main.binding = { }; };
+      assert !off.config.programs.aerospace.enable;
+      assert (builtins.tryEval off.activationPackage.drvPath).success;
+      assert !(builtins.tryEval refused.activationPackage.drvPath).success;
+      assert !spaces { };
+      assert spaces { targets.darwin.defaults."com.apple.spaces".spans-displays = true; };
+      pkgs.runCommand "hm-darwin-aerospace" { } ''
+        test -e ${made.activationPackage}
+        test "$(${press "alt-1"})" = "workspace 6"
+        test "$(${press "alt-3"})" = "workspace 10"
+        test "$(${press "alt-shift-2"})" = "move-node-to-workspace 7"
+        test -z "$(${press "alt-4"})"
+        touch $out
+      '';
   };
 
   devShells.default = pkgs.mkShell {

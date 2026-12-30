@@ -1725,6 +1725,10 @@ What differs:
 - A window's `address` is AeroSpace's window id, and its `class` is the app's bundle identifier.
 - Home's `open` is true while it has windows.
 
+### `terminal.open`
+
+No params. Opens a terminal in the directory of the project on the focused workspace, else in Home's. Returns `null`. `Mod+Enter` runs it, as `strata call terminal.open`.
+
 ### `wm.changed`
 
 No params. Reads AeroSpace again and publishes the result. Returns `null`. AeroSpace's callbacks run it, as `strata call wm.changed`; changes it is not called for are seen within 5 seconds.
