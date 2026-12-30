@@ -34,6 +34,10 @@ Tick **Let *app* share this again without asking** in the footer, and its next s
 
 While any share runs, no toast appears, not even a critical one, so nothing private pops up in front of a call. Notifications still reach the centre and light the status line, and toasts come back when the share stops.
 
+## On macOS
+
+The three keys copy a picture of a region, the screen or a window, with macOS's own capture. Paste it into an agent's reply box with `Cmd+V`. There is no toast, and sharing the screen is macOS's own. See [Screenshots](../../docs/macos.md#screenshots) in the macOS guide.
+
 ## In the documentation
 
 - [Screenshots](../../docs/usage.md#screenshots): the keys, every button on the toast, and app screenshots.

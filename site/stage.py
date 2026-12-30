@@ -11,7 +11,8 @@ README.md, docs/*.md and site/features/*.md, as site/pages.toml lists them:
 - site/features/*.md become the Features section (content/features/):
   short, hand-written pages that show one feature and link into the docs;
 - each page gets front matter (title, order, its source file, and a docs
-  page's sidebar group or a feature's summary, key and card figure); its
+  page's sidebar group or a feature's summary, keys, card figure and
+  whether macOS has it, which must agree with its "On macOS" section); its
   own `# Title` line is dropped, as the template prints the title;
 - every heading gets an explicit id, slugged as GitHub does, so the anchors
   the docs already link to (written for GitHub) work on the site too;
@@ -37,6 +38,8 @@ import tomllib
 from pathlib import Path
 
 LINK = re.compile(r"(\]\()([^)\s]+)(\))")
+# A code span ends at as many backticks as it began with.
+CODE_OR_LINK = re.compile(r"(?P<code>(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`))|(?P<open>\]\()(?P<target>[^)\s]+)\)")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 
@@ -176,12 +179,12 @@ def stage_page(source, page, front, text, anchors, sections, site, repo, rev):
             line = f"{line.rstrip()} {{#{slug}}}"
         elif not fenced:
             # Not inside inline code: `[x](y)` there is text, not a link.
-            parts = re.split(r"(`[^`]*`)", line)
-            parts = [
-                p if p.startswith("`") else LINK.sub(lambda m: m.group(1) + rewrite_link(m.group(2), source, anchors, sections, repo, rev) + m.group(3), p)
-                for p in parts
-            ]
-            line = "".join(parts)
+            line = CODE_OR_LINK.sub(
+                lambda m: m.group(0)
+                if m.group("code")
+                else m.group("open") + rewrite_link(m.group("target"), source, anchors, sections, repo, rev) + ")",
+                line,
+            )
         out.append(line)
     front = "\n".join(["+++", f"title = {toml_str(page['title'])}", *front, "+++"])
     return front + "\n" + "\n".join(out).strip("\n") + "\n"
@@ -262,6 +265,14 @@ def stage(repo, out, rev):
             ],
         )
     for weight, page in enumerate(features, start=1):
+        if page.get("macos") not in ("yes", "partly", "no"):
+            raise StageError(f"site/features/{page['source']}: `macos` must be yes, partly or no")
+        has_section = "on-macos" in anchors[f"site/features/{page['source']}"]
+        if has_section != (page["macos"] != "no"):
+            raise StageError(
+                f"site/features/{page['source']}: `macos` is {page['macos']}, "
+                f"but there is {'an' if has_section else 'no'} \"On macOS\" section"
+            )
         if not page.get("figure"):
             raise StageError(f"site/features/{page['source']}: a feature needs a figure, its first is its card's")
         write(
@@ -272,6 +283,10 @@ def stage(repo, out, rev):
                 f"description = {toml_str(page['summary'])}",
                 "[extra]",
                 f"key = {toml_str(page.get('key', ''))}",
+                f"macos = {toml_str(page['macos'])}",
+                f"macos_key = {toml_str(page.get('macos_key', ''))}",
+                # Another key on macOS, or none there: each is shown with its system.
+                f"split_keys = {'true' if 'macos_key' in page else 'false'}",
                 f"figure = {toml_str(illustration(site, page['figure'][0]['name']))}",
                 f"source = {toml_str('site/features/' + page['source'])}",
             ],
@@ -281,13 +296,18 @@ def stage(repo, out, rev):
     (content / "documentation" / "_index.md").write_text(
         "+++\n" 'title = "Documentation"\n' 'sort_by = "weight"\n' 'template = "documentation.html"\n' "+++\n"
     )
+    index = "site/features/_index.md"
+    anchors[index] = set()  # it has no headings of its own
     (content / "features" / "_index.md").write_text(
         "+++\n"
         'title = "Features"\n'
         'sort_by = "weight"\n'
         'template = "features.html"\n'
         'page_template = "feature.html"\n'
-        "+++\n" + (site / "features" / "_index.md").read_text()
+        "+++\n" + LINK.sub(
+            lambda m: m.group(1) + rewrite_link(m.group(2), index, anchors, sections, repo, rev) + m.group(3),
+            (repo / index).read_text(),
+        )
     )
     intro = readme_intro((repo / "README.md").read_text())
     (content / "_index.md").write_text(

@@ -13,9 +13,15 @@ A space slides over the current project on the focused monitor. `Esc` closes it 
 
 ## A scratch terminal per project
 
-``Mod+` `` drops a terminal over the project, the way the palette opens: a glass box near the top of the screen over a dimmed desktop. Press it again, or click outside it, to hide it.
+`` Mod+` `` drops a terminal over the project, the way the palette opens: a glass box near the top of the screen over a dimmed desktop. Press it again, or click outside it, to hide it.
 
 Hiding it doesn't close it. The shell, its history and anything running in it are still there next time. Each project has its own, started in the project's root, and outside a project (or over comms and research) one shared scratch opens in your home directory. `Esc` goes to the terminal, so vim and fzf work as usual, and `exit` closes it for good.
+
+## On macOS
+
+Comms, research, media and your own spaces have the same keys. A space takes the project's place on the monitor instead of sliding over it, and its key again goes back; `Esc` doesn't. Research is Google Chrome with your own profiles, and comms has no apps until you name them.
+
+There is no scratch terminal: `` Option+` `` is the overlay's key there. See [Spaces](../../docs/macos.md#spaces) in the macOS guide.
 
 ## In the documentation
 

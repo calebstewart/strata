@@ -5,20 +5,37 @@
 {% block body_class %}landing{% endblock body_class %}
 {% block main %}
 <section class="hero">
-  <div class="eb">A Hyprland desktop · NixOS + home-manager</div>
+  <div class="eb">For Hyprland on Linux, and for macOS</div>
   <h1>Terminals, a browser and <em>agents</em>, organised into projects.</h1>
   <div class="intro">{{ section.content | safe }}</div>
-  <div class="ctas">
-    <a class="cta pri" href="#install">Install with the flake</a>
-    <a class="cta sec" href="{{ get_url(path='@/features/_index.md') }}">See the features</a>
-    <a class="cta sec" href="{{ get_url(path='@/documentation/_index.md') }}">Documentation</a>
-  </div>
 </section>
 
-<figure class="shot ill">
-  {% include "illustrations/desktop.html" %}
-  <span class="ill-tag">Illustration</span>
-</figure>
+<section class="plats" aria-label="Systems">
+  <div class="plat">
+    <div class="plat-fig ill">{% include "illustrations/desktop.html" %}<span class="ill-tag">Illustration</span></div>
+    <div class="plat-in">
+      <h2>Linux</h2>
+      <p><strong>A whole Hyprland desktop.</strong> Projects, agents and the palette, with notifications, a lock screen, screen sharing, Wi-Fi, Bluetooth and power.</p>
+      <p class="req">NixOS with home-manager · Hyprland 0.57 or newer</p>
+      <div class="ctas">
+        <a class="cta pri" href="{{ get_url(path='@/documentation/install.md') }}#linux">Install on Linux</a>
+        <a class="cta sec" href="{{ get_url(path='@/features/_index.md') }}">See the features</a>
+      </div>
+    </div>
+  </div>
+  <div class="plat">
+    <div class="plat-fig ill">{% include "illustrations/mac-desktop.html" %}<span class="ill-tag">Illustration</span></div>
+    <div class="plat-in">
+      <h2>macOS <a class="early" href="{{ get_url(path='@/documentation/install.md') }}#early">Early</a></h2>
+      <p><strong>Projects and agents over the Mac's own desktop.</strong> The palette, agent windows, inbox, review and design mode, with AeroSpace tiling the windows. The rest stays macOS's.</p>
+      <p class="req">Apple silicon · macOS 26 or later · Nix with home-manager</p>
+      <div class="ctas">
+        <a class="cta pri" href="{{ get_url(path='@/documentation/install.md') }}#macos">Install on macOS</a>
+        <a class="cta sec" href="{{ get_url(path='@/documentation/macos.md') }}">Using it on a Mac</a>
+      </div>
+    </div>
+  </div>
+</section>
 
 <section class="feats">
   <a class="feat" href="{{ get_url(path='@/features/projects.md') }}">
@@ -36,7 +53,7 @@
     </div>
     <div class="eb">Every pixel is content</div>
     <h3>A 3px status line</h3>
-    <p>No bar, no gaps, no title bars. Colour only: a slot per project, cyan for unread, a pulsing mauve when an agent needs you. Hold <code>Mod</code> for the overlay.</p>
+    <p>No bar, no gaps, no title bars. Colour only: a slot per project, a pulsing mauve when an agent needs you. Hold a key for the overlay, which has the details.</p>
   </a>
   <a class="feat" href="{{ get_url(path='@/features/hosted-agents.md') }}">
     <div class="viz ill" aria-hidden="true"><div class="agents">
@@ -48,13 +65,14 @@
     <p>Hosted Claude Code sessions in worktrees of their own. You look at one when it's blocked, finished or failed, then review, merge, rebase or discard.</p>
   </a>
 </section>
-<p class="feats-more"><a href="{{ get_url(path='@/features/_index.md') }}">All twelve features, from projects and the palette to the lock screen and screen sharing →</a></p>
+{%- set features = get_section(path="features/_index.md") %}
+<p class="feats-more"><a href="{{ get_url(path='@/features/_index.md') }}">All {{ features.pages | length }} features, and which system has each →</a></p>
 
 <section class="inst" id="install">
   <div>
     <h2>Install with the flake</h2>
-    <p>One home-manager module: daemon, CLI, Quickshell UI, lock screen, idle chain and keymap. Any base16 palette, Catppuccin Mocha by default.</p>
-    <p><a href="{{ get_url(path='@/documentation/usage.md') }}#first-run">First run →</a><br><a href="{{ get_url(path='@/documentation/configuration.md') }}">Every option →</a></p>
+    <p>One home-manager module for both systems. On Linux it brings the whole desktop; on macOS the daemon, Strata.app, AeroSpace and its keys. Any base16 palette, Catppuccin Mocha by default.</p>
+    <p><a href="{{ get_url(path='@/documentation/install.md') }}#linux">Linux, step by step →</a><br><a href="{{ get_url(path='@/documentation/install.md') }}#macos">macOS, step by step →</a><br><a href="{{ get_url(path='@/documentation/configuration.md') }}">Every option →</a></p>
   </div>
 <pre class="code"><span class="c"># flake.nix</span>
 inputs.strata = {
@@ -64,10 +82,16 @@ inputs.strata = {
 
 <span class="c"># home.nix</span>
 imports = [ inputs.strata.homeModules.default ];
-wayland.windowManager.hyprland.configType = <span class="s">"lua"</span>;
 programs.strata.enable = <span class="n">true</span>;
 
-<span class="c"># Optional: agents. strata's hooks and agent host turn on with Claude Code.</span>
+<span class="c"># Linux only: strata needs Hyprland's Lua config.</span>
+wayland.windowManager.hyprland.configType = <span class="s">"lua"</span>;
+
+<span class="c"># macOS only: strata installs no terminal there. The default is Alacritty.</span>
+programs.strata.terminal.package = pkgs.ghostty-bin;
+home.packages = [ pkgs.ghostty-bin ];
+
+<span class="c"># Optional: agents. The agent host turns on with Claude Code.</span>
 programs.claude-code.enable = <span class="n">true</span>;</pre>
 </section>
 {% endblock main %}

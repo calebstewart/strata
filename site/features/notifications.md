@@ -42,6 +42,12 @@ A notification that toasts plays a sound from your sound theme, through PipeWire
 
 Some sounds answer what you just did instead: a shutter when you take a screenshot, and a sound when you plug in or unplug. Focus mode doesn't silence these, and they never cut off a notification's sound. Each can be switched off or swapped for another sound in the theme.
 
+## On macOS
+
+Only strata's agents are here. One that needs you or fails sends an ordinary macOS notification, with **Allow** on it when the request is a short one, and a click opens its session. macOS's own Focus and settings apply to it.
+
+Other apps' notifications stay in Notification Centre. macOS lets no app take them over, so there are no toasts, drawer, focus mode or app rules of strata's own. See [Agents on macOS](../../docs/agents.md#on-macos).
+
 ## In the documentation
 
 - [Notifications](../../docs/usage.md#notifications): toasts, the centre's keys, focus mode, app rules and the CLI.

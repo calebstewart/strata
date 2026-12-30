@@ -7,7 +7,10 @@
 # [[feature]]: a file in site/features/, a page of the Features section,
 # with its title, the key that reaches it (if any), a summary for the Features
 # index, and its illustrations; the first is also its card on the index.
-# Features appear in this order.
+# Features appear in this order. `macos` says whether it is on macOS too:
+# "yes", "partly" or "no". Unless it is "no", the page needs an "On macOS"
+# section. `macos_key` is the key there if it is another one, "" if it has
+# none.
 #
 # A figure goes after the first paragraph under the heading named in
 # `after` (its text as written, without the #s), or after the list that
@@ -15,15 +18,21 @@
 # templates/illustrations/. The build fails if the heading is missing.
 
 [[page]]
+source = "install.md"
+title = "Install"
+group = "Start"
+description = "Linux and macOS: what you need, the flake, the first run, and what macOS asks."
+
+[[page]]
 source = "usage.md"
-title = "Using strata"
+title = "Using strata on Linux"
 group = "Guide"
-description = "First run, keys, the layout, the status line and overlay, palette, notifications, projects, spaces, lock and the CLI."
+description = "Keys, the layout, the status line and overlay, palette, notifications, projects, spaces, lock and the CLI."
 
 [[page.figure]]
 after = "Status line and overlay"
 name = "overlay"
-caption = "Holding Mod: the shade with the tab strip, the clock, system tiles, agents and the notification summary."
+caption = "Holding Super: the shade with the tab strip, the clock, system tiles, agents and the notification summary."
 
 [[page.figure]]
 after = "Palette"
@@ -41,6 +50,32 @@ name = "statusline"
 caption = "The status line, with its labels down: a slot per project in its colour, the active one bright, then unread, an agent that needs you, and battery."
 
 [[page]]
+source = "macos.md"
+title = "Using strata on macOS"
+group = "Guide"
+description = "Keys, projects, the status line and the notch, overlay, palette, clipboard, spaces, keep awake, the CLI and logs."
+
+[[page.figure]]
+after = "Using strata on macOS"
+name = "mac-desktop"
+caption = "A project on a Mac: its agent window beside a terminal, under the status line and the strip beside the notch."
+
+[[page.figure]]
+after = "Names on hover"
+name = "mac-strip"
+caption = "The strip beside the notch at rest and with the pointer on it, and the same names on a display without a notch."
+
+[[page.figure]]
+after = "Overlay"
+name = "mac-overlay"
+caption = "Holding Option+`: the names beside the notch, the clock, keep awake held by an agent, spend, the battery and the agents."
+
+[[page.figure]]
+after = "Palette"
+name = "mac-palette"
+caption = "Searching for str: a project, a session that needs you, a window, actions for agents and a power action."
+
+[[page]]
 source = "agents.md"
 title = "Agents"
 group = "Guide"
@@ -55,7 +90,7 @@ caption = "A project's agent window: the project tab and two sessions, the statu
 source = "configuration.md"
 title = "Configuration"
 group = "Guide"
-description = "Every programs.strata option of the home-manager module."
+description = "Every programs.strata option of the home-manager module, and which ones macOS reads."
 
 [[page.figure]]
 after = "Look"
@@ -120,6 +155,7 @@ description = "Being a place a screenshot or recording is sent to, from an app, 
 
 [[feature]]
 source = "projects.md"
+macos = "yes"
 title = "Projects"
 key = "Mod+Tab"
 summary = "A git repository with its own workspace, terminals and agents. The 3px status line is the tab bar: one coloured slot per project."
@@ -134,8 +170,14 @@ after = "The status line is the tab bar"
 name = "statusline-anatomy"
 caption = "The same line with nothing hovered, drawn taller than its 3px, and what each segment means."
 
+[[feature.figure]]
+after = "On macOS"
+name = "mac-strip"
+caption = "The strip beside the notch at rest and with the pointer on it, and the same names on a display without a notch."
+
 [[feature]]
 source = "layout.md"
+macos = "no"
 title = "Layout"
 key = "Mod+H/J/K/L"
 summary = "Windows placed by kind: the agent window on the left, designs and terminals in a column beside it. On a laptop, one at a time, with a badge counting the rest."
@@ -147,6 +189,7 @@ caption = "A laptop with layout.sideVisible = 1: the agent window, the terminal 
 
 [[feature]]
 source = "palette.md"
+macos = "yes"
 title = "Command palette"
 key = "Mod+Space"
 summary = "One search over projects, windows, apps and system actions, ranked by what you pick. It also starts agents."
@@ -161,21 +204,35 @@ after = "Start an agent from it"
 name = "palette-spawn"
 caption = "\"New agent in strata\": the input holds the prompt, and the footer shows the branch it will get."
 
+[[feature.figure]]
+after = "On macOS"
+name = "mac-palette"
+caption = "The palette on a Mac: a project, a session that needs you, a window, actions for agents and a power action."
+
 [[feature]]
 source = "overlay.md"
+macos = "yes"
 title = "System overlay"
-key = "hold Mod"
-summary = "Hold Mod and a shade pulls down: the clock, volume, brightness, Wi-Fi, Bluetooth, agent spend, what is playing, agents and notifications."
+key = "hold Super"
+macos_key = "hold Option+`"
+summary = "Hold a key and a shade pulls down: the clock, volume, brightness, Wi-Fi, Bluetooth, agent spend, what is playing, agents and notifications."
 
 [[feature.figure]]
 after = "System overlay"
 name = "overlay"
-caption = "Holding Mod: the shade with the tab strip, the clock, system tiles, agents and the notification summary."
+caption = "Holding Super: the shade with the tab strip, the clock, system tiles, agents and the notification summary."
+
+[[feature.figure]]
+after = "On macOS"
+name = "mac-overlay"
+caption = "Holding Option+`: the names beside the notch, the clock, keep awake held by an agent, spend, the battery and the agents."
 
 [[feature]]
 source = "notifications.md"
+macos = "partly"
 title = "Notifications"
 key = "Mod+N"
+macos_key = ""
 summary = "strata is the notification server: glass toasts, a notification centre grouped by app, and focus mode per project."
 
 [[feature.figure]]
@@ -190,6 +247,7 @@ caption = "The notification centre down the right edge: grouped by app, an agent
 
 [[feature]]
 source = "hosted-agents.md"
+macos = "yes"
 title = "Hosted agents"
 key = "Mod+A"
 summary = "Claude Code sessions that strata runs in worktrees of their own. Talk an idea through at intake, answer from the inbox, review and merge."
@@ -197,17 +255,17 @@ summary = "Claude Code sessions that strata runs in worktrees of their own. Talk
 [[feature.figure]]
 after = "Hosted agents"
 name = "agent-window"
-caption = "A project's agent window: the project tab and two sessions, the status strip, and a permission request answered inline."
+caption = "A project's agent window: the project tab and two sessions, the status strip, and a permission request answered inline. Shown on Linux."
 
 [[feature.figure]]
 after = "Talk it through first: project intake"
 name = "intake"
-caption = "The project tab: the orchestrator's proposal card, editable before anything is created."
+caption = "The project tab: the orchestrator's proposal card, editable before anything is created. Shown on Linux."
 
 [[feature.figure]]
 after = "The inbox"
 name = "inbox"
-caption = "The inbox: every project's hosted agents, what needs you first, answered from the keyboard."
+caption = "The inbox: every project's hosted agents, what needs you first, answered from the keyboard. Shown on Linux."
 
 [[feature.figure]]
 after = "From your phone"
@@ -219,18 +277,25 @@ after = "From your phone"
 name = "phone"
 caption = "A request on the phone: the bot's card in the session's own channel, with Allow because the whole command fits. Discord's look, drawn loosely."
 
+[[feature.figure]]
+after = "On macOS"
+name = "mac-desktop"
+caption = "A project on a Mac: its agent window beside a terminal, under the status line and the strip beside the notch."
+
 [[feature]]
 source = "design-mode.md"
+macos = "yes"
 title = "Design mode"
 summary = "An agent shows you an HTML design beside its window. Pin notes to what should change; they go with your next prompt."
 
 [[feature.figure]]
 after = "Design mode"
 name = "design-mode"
-caption = "A design beside its agent window: two notes pinned, one being written, and the unsent note above the reply box."
+caption = "A design beside its agent window: two notes pinned, one being written, and the unsent note above the reply box. Shown on Linux."
 
 [[feature]]
 source = "screenshots.md"
+macos = "partly"
 title = "Screenshots and sharing"
 key = "Mod+Shift+R"
 summary = "A screenshot waits on a toast to go to an agent, a file or the clipboard. Share a whole project on a call, and toasts hold off while you do."
@@ -247,8 +312,10 @@ caption = "The palette as the share picker: a monitor, a whole project, a window
 
 [[feature]]
 source = "spaces.md"
+macos = "yes"
 title = "Spaces"
 key = "Mod+C · Mod+R · Mod+`"
+macos_key = "Mod+C · Mod+R"
 summary = "Comms, research and a scratch terminal, each one key away, over any project. The same key puts them away."
 
 [[feature.figure]]
@@ -258,6 +325,7 @@ caption = "The scratch terminal over its project: a glass box where the palette 
 
 [[feature]]
 source = "clipboard.md"
+macos = "yes"
 title = "Clipboard history"
 key = "Mod+V"
 summary = "What you copied since you unlocked, with a preview. Password managers' copies are never kept, and nothing reaches the disk."
@@ -265,12 +333,14 @@ summary = "What you copied since you unlocked, with a preview. Password managers
 [[feature.figure]]
 after = "Clipboard history"
 name = "clipboard"
-caption = "Mod+V: text, an image and copied files, newest first, with the selected clip previewed under the list."
+caption = "Mod+V: text, an image and copied files, newest first, with the selected clip previewed under the list. Shown on Linux."
 
 [[feature]]
 source = "lock.md"
+macos = "partly"
 title = "Lock and keep awake"
 key = "Mod+Backspace"
+macos_key = ""
 summary = "A lock screen that fails closed and shows counts, never content. Keep awake holds off the idle chain, and names the app that is holding it up."
 
 [[feature.figure]]
@@ -285,6 +355,7 @@ caption = "The Keep awake tile held by an app, outlined because its button can't
 
 [[feature]]
 source = "power.md"
+macos = "no"
 title = "Battery and power"
 summary = "Power profiles, a charge limit with one full charge for a trip, a pill when you plug in, and warnings before the battery runs out."
 
@@ -295,6 +366,7 @@ caption = "The Power mode and Charge limit tiles with the limit's list open, and
 
 [[feature]]
 source = "updates.md"
+macos = "no"
 title = "NixOS updates"
 summary = "An overlay tile that checks, builds and applies your flake's updates, with nixos-update-manager. Review the changes, then switch now or on the next boot."
 
@@ -305,6 +377,7 @@ caption = "nixos-update-manager's Updates tile: a built update with its list ope
 
 [[feature]]
 source = "apps.md"
+macos = "no"
 title = "Apps fit in"
 summary = "Apps take your palette, ask for the camera or global keys on one card, pick files in the palette, and the status line shows when they use your camera, mic or screen."
 

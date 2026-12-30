@@ -2,6 +2,8 @@
 
 strata pairs with [nixos-update-manager](https://calebstew.art/nixos-update-manager/), a separate daemon that checks your NixOS flake for updates, builds them in the background and applies them when you say so. In strata it isn't a tray icon. It's a tile in the [overlay](overlay.md): hold Super to see whether you're up to date, how many packages an update changes, and how far its build has got.
 
+Linux only: it updates NixOS.
+
 ## One tile, from check to switch
 
 The tile follows an update from start to finish: "Checking…", then "142 packages" with what it will fetch and build, "Building 44%", and "Built · ready to apply". When nixos-update-manager reports how far a build has got, the tile also fills with the accent from left to right, so you can see the progress at a glance. Its list holds only what you can do at that moment. You can review the changes, build the update, or apply it: system and home now, home now and the system on the next boot, or one half alone. "Check for updates" is always last, with the time of the last check. If a build fails, the tile says "Failed" and its list offers the failure report and "Troubleshoot with Claude".

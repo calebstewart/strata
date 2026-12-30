@@ -1730,7 +1730,8 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 - `palette.rank`, `palette.record`, `palette.frecency`
 - `timer.start`, `timer.cancel`, `timer.answer`
 - `awake.set`, `awake.get`
-- every `agent.*` method in this document
+- every `agent.*`, `project.intake.*`, `project.idea.*`, `project.issue.*`, `design.*` and `review.note.*` method in this document
+- `project.issues`, `project.pulls`, `projects.githubCounts`
 
 What differs:
 

@@ -2,6 +2,8 @@
 
 On a laptop, the [overlay](overlay.md) has a Power mode tile and a Charge limit tile, plugging in shows how the battery is doing, and strata warns you before the battery runs out. A machine with no battery shows none of it.
 
+Linux only. On a Mac, the [overlay](../../docs/macos.md#overlay) shows the battery, and the rest is in System Settings.
+
 ## Power mode
 
 The Power mode tile shows the profile in use: Power saver, Balanced or Performance. Its button turns Power saver on, and off again to the profile you had before. Click the rest of the tile to pick one. It says when Performance is slowed down ("lap detected") or when an app is holding a profile. The palette has the same profiles. This needs power-profiles-daemon.

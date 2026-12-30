@@ -1,5 +1,7 @@
 # Agents
 
+This page covers both systems. Where it names a key or a surface it means the Linux desktop; [On macOS](#on-macos) has what differs on a Mac.
+
 strata works with Claude Code in two ways:
 
 - **Terminal agents.** You run `claude` in a terminal, and strata watches it through hooks. strata shows the agent's state but never answers its prompts.
@@ -458,12 +460,25 @@ When something an agent runs uses too much memory, the kernel kills the largest 
 
 ## On macOS
 
-[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting and prompting one, answering its requests, merging, a pull request, a hand-off. Strata.app has the [agent window](#agent-window) to start, follow, prompt and answer them in, and the [inbox](#inbox) of every project's agents. Turn them on with `programs.strata.agents.host.enable`.
+[Hosted agents](#hosted-agents) work as on Linux, from Strata.app and from the `strata` command: the [agent window](#agent-window), the [inbox](#inbox), [project intake](#project-intake), [review](#diff-review) with notes on lines, [pull requests](#pull-requests) and [design mode](#design-mode). They are on with `programs.claude-code.enable`, or with `programs.strata.agents.host.enable`. The rest of strata on a Mac is in [its own guide](macos.md).
+
+| Key | Does |
+|---|---|
+| `Mod+Shift+A` | The project's agent window: open, focus or close it |
+| `Mod+A` | The inbox |
+| `Cmd+N` | New agent |
+| `Cmd+1`…`9`, `Ctrl+Tab` | Switch tabs; `Cmd+1` is the project's own |
+| `Cmd+.` | Stop the agent |
+| `Cmd+W` | Close its tab: stops it, and its worktree stays |
+| `Shift+Tab` | Change the permission mode |
+| `Cmd+Enter` | Start a proposal, approve a design or plan, save a note |
+| `Cmd+V` | Paste, or attach an image or files copied in the Finder |
+| `Cmd`+click | Open a web address |
 
 The agent window has Linux's layout, status strip and conversation, and is an ordinary window that AeroSpace tiles. Strata has a Dock icon while one is open. What it does differently:
 
 - `Mod+Shift+A` opens the inbox on a workspace of no project too, not only in Home.
-- The keys are the Mac's: `Cmd+N` starts an agent, `Cmd+.` stops one, `Cmd+W` closes its tab (stopping it; its worktree stays), `Cmd+1`…`9` and `Ctrl+Tab` switch tabs, and `Cmd`+click opens a web address. `Esc`, `F2` and `Ctrl+U` are as on Linux. The red button, or the key again, closes the window, which keeps what you typed until Strata restarts.
+- The keys above are the Mac's. `Esc`, `F2` and `Ctrl+U` are as on Linux. The red button, or the key again, closes the window, which keeps what you typed until Strata restarts.
 - `Cmd+1` is the project's own tab, with its [intake conversation](#project-intake). In a proposal's card, `Cmd+Enter` (or `Ctrl+Enter`) starts it and `Cmd+Shift+Enter` starts it in the background; `Esc` in a field you edited goes back to the reply box, and once more closes the card.
 - A newer proposal never replaces a card you have edited. The card says that there is one, and starts nothing until you choose **Show the newer one** or **Keep mine**. `Esc` leaves that choice to you; **Close**, on a session's card, closes the one you edited and shows the newer one.
 - Scrolling up to the oldest message loads earlier ones, up to 2,000.

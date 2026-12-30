@@ -2,6 +2,8 @@
 
 strata places a project's windows by what they are. The agent window takes the main area on the left, and the project's designs, terminals and other windows share a column beside it. A new window lands where you expect it, and nothing you are working in moves to make room.
 
+Linux only. On a Mac, AeroSpace tiles the windows, with [much the same keys](../../docs/macos.md#keys).
+
 ## A place for each kind
 
 The side column keeps designs first, then terminals, then everything else. A new window joins the end of its kind's group, and `Mod+Shift+J` and `Mod+Shift+K` reorder the column to taste. `Mod+-` and `Mod+=` give the agent window more or less of the width, and `Mod+Shift+H` swaps the focused side window into the main area, and back.

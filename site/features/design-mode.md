@@ -26,6 +26,10 @@ Agents are asked to make a design a working document: the goal, each decision wi
 
 A design runs in its own viewer process, never inside the shell. The page can't read any local file, not even one beside it, so a design is one self-contained file. Remote loads are blocked until you press **Allow** in the design's header. The page can't write notes of its own, and `.strata/` is excluded from git, so designs never turn up in a review.
 
+## On macOS
+
+Design mode works the same way. The design opens in a window of its own on its project's workspace, and is as locked down: it reads no local file and loads nothing remote until you allow it. `Cmd+Enter` approves the design. See [Designs on macOS](../../docs/agents.md#designs-on-macos).
+
 ## In the documentation
 
 - [Design mode](../../docs/agents.md#design-mode): opening, finding a design again, notes, revisions.

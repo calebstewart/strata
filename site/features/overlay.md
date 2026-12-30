@@ -1,6 +1,6 @@
 # System overlay
 
-Hold `Super` and a shade pulls down from the status line on the focused monitor, at once. Let go and it's gone. Everything a bar would show is here, but only while you ask for it.
+Hold a key and a shade pulls down from the status line on the focused monitor, at once. The key is `Super` on Linux and `` Option+` `` [on macOS](#on-macos). Let go and it's gone. Everything a bar would show is here, but only while you ask for it.
 
 ## What's on it
 
@@ -38,6 +38,16 @@ The volume, mute, mic-mute and brightness keys, and `Shift` with the volume keys
 ## What it leaves to a settings app
 
 The shade has no text input, so what needs typing happens in the [palette](palette.md#join-a-wi-fi-network). The Wi-Fi list shows every network nearby: a saved or open one joins with a click, one with a password opens the palette to ask for it, and the last row, "Other network…", takes a hidden one's name. To pair a new Bluetooth device, the Bluetooth list's last row opens the [palette](palette.md#pair-a-bluetooth-device). A tile whose service is down reads `--`, and a device that isn't there (no backlight, no Bluetooth adapter) has no tile.
+
+## On macOS
+
+Hold `` Option+` `` and a smaller shade comes down, over full-screen apps too. It has the clock, keep awake, a running timer, what agents spent, the battery and the agents, those that need you first. Wi-Fi, Bluetooth, sound and brightness stay in Control Centre.
+
+- **The key is an ordinary shortcut**, since macOS tells an app about a modifier held alone only with an extra permission.
+- **It never takes the keyboard**, and leaves by itself after 20 seconds without a click.
+- **Click** a project to show it, an agent to open its session, or Keep awake to switch it.
+
+See [Overlay](../../docs/macos.md#overlay) in the macOS guide.
 
 ## In the documentation
 

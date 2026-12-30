@@ -44,6 +44,12 @@ A command marked with "…" opens a view of the app's own: a list it fills, such
 
 Reboot, power off and log out ask for a second `Enter`. Lock and suspend happen at once. `Esc` or a click outside closes the palette.
 
+## On macOS
+
+The same key and the same ranking, over projects, windows, apps, agents and power actions. Agents start from it, and it has project intake, closed sessions, conversation search, designs, timers, keep awake and the clipboard's history. Restart, Shut down and Log out ask for a second `Enter`.
+
+It has no Wi-Fi or Bluetooth, which stay in Control Centre, and no apps' own actions or commands. Handing a session off to a terminal is in the `strata` command. See [Palette](../../docs/macos.md#palette) in the macOS guide.
+
 ## In the documentation
 
 - [Palette](../../docs/usage.md#palette): what it searches and how it ranks.

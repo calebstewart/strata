@@ -24,6 +24,12 @@ Apps can hold the machine up too: a file copy, a download, a video. The tile the
 
 Reboot, power off and log out ask your apps before they go. If one wants to finish, the palette's row says so, for example "Chromium asked to finish first: 2 downloads", and a second `Enter` goes ahead anyway.
 
+## On macOS
+
+Keep awake is in the palette, the overlay and `strata awake`, and agents that work keep the Mac up on their own. The palette locks the Mac too.
+
+The lock screen and the idle settings are macOS's. strata doesn't name the other apps that keep the Mac awake. See [Keep awake](../../docs/macos.md#keep-awake) in the macOS guide.
+
 ## In the documentation
 
 - [Lock and idle](../../docs/usage.md#lock-and-idle): the lock screen, the idle chain and keep awake.
