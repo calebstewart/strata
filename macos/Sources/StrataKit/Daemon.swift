@@ -285,6 +285,8 @@ nonisolated struct Update: Decodable {
         case "timers": parts.timers = try params.decode([RunningTimer].self, forKey: .value)
         case "ringing": parts.ringing = try params.decode([RungTimer].self, forKey: .value)
         case "agents": parts.agents = try params.decode([Agent].self, forKey: .value)
+        case "agentRequests":
+            parts.agentRequests = try params.decode([Item.Request].self, forKey: .value)
         case "awake": parts.awake = try params.decode(Awake.self, forKey: .value)
         default: break
         }

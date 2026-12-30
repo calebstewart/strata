@@ -455,11 +455,11 @@ When something an agent runs uses too much memory, the kernel kills the largest 
 
 ## On macOS
 
-[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting and prompting one, answering its requests, merging, a pull request, a hand-off. Strata.app has the [agent window](#agent-window) to start, follow, prompt and answer them in. Turn them on with `programs.strata.agents.host.enable`.
+[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting and prompting one, answering its requests, merging, a pull request, a hand-off. Strata.app has the [agent window](#agent-window) to start, follow, prompt and answer them in, and the [inbox](#inbox) of every project's agents. Turn them on with `programs.strata.agents.host.enable`.
 
 The agent window has Linux's layout, status strip and conversation, and is an ordinary window that AeroSpace tiles. Strata has a Dock icon while one is open. What it does differently:
 
-- `Mod+Shift+A` does nothing in Home or on a workspace of no project: there is no inbox yet. `strata agent show <id>` opens a session in its window.
+- `Mod+Shift+A` opens the inbox on a workspace of no project too, not only in Home.
 - The keys are the Mac's: `Cmd+N` starts an agent, `Cmd+.` stops one, `Cmd+W` closes its tab (stopping it; its worktree stays), `Cmd+1`…`9` and `Ctrl+Tab` switch tabs, and `Cmd`+click opens a web address. `Esc`, `F2` and `Ctrl+U` are as on Linux. The red button, or the key again, closes the window, which keeps what you typed until Strata restarts.
 - `Cmd+1` is the first session. The project's own tab, with its intake conversation, is not there.
 - It opens on a session that needs you, else on the one last active.
@@ -468,6 +468,13 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - A plan is read as text on its card, and can be approved once all of it is there. `Cmd+Enter` (or `Ctrl+Enter`) approves it, and Enter keeps planning.
 - There is no design viewer, so a request to show a design can only be dismissed.
 - Not there yet: Changes, Delete…, the list of closed sessions, changing the model or mode, suggested replies, and in the reply box `/`, `@` and attachments. A prompt sent mid-turn is counted under the box, not listed.
+
+The inbox has Linux's keys, but for review, merge, rebase, pull request, dismiss and discard, which are not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits. A request of an [intake conversation](#project-intake), which has no tab, is answered here or, when it needs more, with `strata agent answer`.
+
+An agent that needs you or fails sends a macOS notification, unless you are looking at its session. Clicking it opens the session, and it goes once the agent no longer waits.
+
+- **Allow** is on the notification only for a short, one-line `Bash`, `Read`, `WebFetch` or `WebSearch` call without a `%`, which macOS may leave out. macOS shows the buttons while the pointer is on the notification.
+- macOS asks once whether Strata may send notifications. Change it, or make them stay until you answer (**Persistent**), in System Settings › Notifications › Strata. Focus and Do Not Disturb hold them back as any app's.
 
 What else differs from Linux:
 

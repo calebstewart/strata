@@ -9,6 +9,7 @@
   # Not the newest: from 27 on, SwiftUI's @State is a macro whose compiler
   # plugin comes only with Apple's own tools.
   apple-sdk_26,
+  rcodesign,
 }:
 swiftPackages.stdenv.mkDerivation {
   pname = "strata-app";
@@ -30,6 +31,7 @@ swiftPackages.stdenv.mkDerivation {
   nativeBuildInputs = [
     swift
     swiftpm
+    rcodesign
   ];
   buildInputs = [ apple-sdk_26 ];
 
@@ -65,6 +67,13 @@ swiftPackages.stdenv.mkDerivation {
     install -Dm644 Info.plist $contents/Info.plist
     install -Dm644 ../assets/strata.svg $contents/Resources/strata.svg
     runHook postInstall
+  '';
+
+  # The linker signs only the program, and macOS lets an app send
+  # notifications only once its bundle is signed. Last: changing the program
+  # breaks its signature.
+  postFixup = ''
+    rcodesign sign $out/Applications/Strata.app
   '';
 
   meta = {

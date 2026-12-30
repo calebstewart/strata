@@ -76,6 +76,7 @@ in
             palette.enable = false;
             clipboard.enable = false;
             agent-window.enable = false;
+            inbox.enable = false;
             mine = {
               key = "d";
               app = "palette";
@@ -142,6 +143,7 @@ in
         jq -e '.binds == [
           {"app": "agents", "key": "a", "mods": ["ALT", "SHIFT"]},
           {"app": "clipboard", "key": "v", "mods": ["ALT"]},
+          {"app": "inbox", "key": "a", "mods": ["ALT"]},
           {"app": "palette", "key": "space", "mods": ["ALT"]}
         ]' ${config { }}
         jq -e '.clipboard | .enabled and .maxEntries == 100 and (.excludeApps | index("com.apple.Passwords") != null)' ${config { }}

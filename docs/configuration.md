@@ -925,8 +925,8 @@ strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601
 | `aerospace.enable` | `true` | Run AeroSpace at login, with strata's settings and binds in `programs.aerospace.settings`. Your own settings and keys win. Off, AeroSpace is yours to run and configure, and strata's keys are not bound |
 | `aerospace.package` | `programs.aerospace.package` | The `aerospace` command the daemon runs |
 | `binds.<name>.aerospace` | | The AeroSpace command, for a bind of your own. `key` is spelled as AeroSpace does (`tab`, `leftSquareBracket`) |
-| `binds.<name>.app` | | What the key shows or hides in Strata.app (`"palette"`, `"clipboard"` or `"agents"`), instead of an AeroSpace command |
-| `macos.app.enable` | `true` | Run Strata.app, which draws the palette, the agent windows, the status line and the cards of timers that rang, and keeps the clipboard's history |
+| `binds.<name>.app` | | What the key shows or hides in Strata.app (`"palette"`, `"clipboard"`, `"agents"` or `"inbox"`), instead of an AeroSpace command |
+| `macos.app.enable` | `true` | Run Strata.app, which draws the palette, the agent windows and their inbox, the status line and the cards of timers that rang, and keeps the clipboard's history |
 | `macos.statusLine.enable` | `true` | Draw the status line. AeroSpace's `gaps.outer.top` is then 3, unless you set it: anything less puts windows under the line |
 | `macos.hideMenuBar` | `true` | Hide macOS's menu bar completely |
 | `macos.hideDock` | `true` | Have the Dock hide until the pointer reaches its edge. Applies from the next login, or after `killall Dock` |
