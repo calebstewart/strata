@@ -226,6 +226,8 @@ The status line is the 3px line along the top of each monitor:
 
 **Hover** the line for a moment and a strip of labels slides down: project names, the battery, with the power profile when it is not Balanced and "held at limit" while the charge limit stops charging, what the unread and agent segments mean, and what is in use by whom ("Microphone: Discord"). Click a project's slot or label to switch to it.
 
+On macOS the overlay is smaller and has another key: see [The overlay on macOS](configuration.md#the-overlay-on-macos).
+
 **Hold `Super`** (the [overlay key](configuration.md#overlay)) and a shade pulls down on the focused monitor, at once. Super still reaches apps and other binds while held, so a Super chord shows the shade for as long as Super is down; [`overlay.holdDelay`](configuration.md#overlay) makes it wait instead. It has the following. Which sliders and tiles it shows, and their order, can be [chosen](configuration.md#overlay); by default it shows all of them but VPN.
 
 - **The clock and date**, with today's and tomorrow's events under them once you [add a calendar](#calendar).

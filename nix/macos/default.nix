@@ -77,6 +77,7 @@ in
             clipboard.enable = false;
             agent-window.enable = false;
             inbox.enable = false;
+            overlay.enable = false;
             mine = {
               key = "d";
               app = "palette";
@@ -88,6 +89,7 @@ in
             statusLine.enable = false;
             hideMenuBar = false;
           };
+          programs.strata.overlay.holdDelay = 300;
         };
         dock = module: (home module).config.targets.darwin.defaults."com.apple.dock".autohide;
         refused = module: !(builtins.tryEval (made module).activationPackage.drvPath).success;
@@ -144,8 +146,11 @@ in
           {"app": "agents", "key": "a", "mods": ["ALT", "SHIFT"]},
           {"app": "clipboard", "key": "v", "mods": ["ALT"]},
           {"app": "inbox", "key": "a", "mods": ["ALT"]},
+          {"app": "overlay", "key": "backtick", "mods": ["ALT"]},
           {"app": "palette", "key": "space", "mods": ["ALT"]}
         ]' ${config { }}
+        jq -e '.overlayHoldDelay == 0' ${config { }}
+        jq -e '.overlayHoldDelay == 300' ${plain}
         jq -e '.clipboard | .enabled and .maxEntries == 100 and (.excludeApps | index("com.apple.Passwords") != null)' ${config { }}
         jq -e '.statusLine and .hideMenuBar and (.theme.attention | length == 6)' ${config { }}
         jq -e '(.statusLine or .hideMenuBar) | not' ${plain}
