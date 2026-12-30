@@ -377,7 +377,7 @@ Rectangle {
         function test_a_message_is_sent_as_edited() {
             const drawer = messageTarget("claude-code:a", "Drawer: group rows", "drawer", false);
             const pairing = messageTarget("claude-code:t", "Bluetooth pairing", "pairing", true);
-            messageCard.message = { id: 1, to: drawer, text: "<b>The API</b> changed.", targets: [pairing, drawer], mark: "<strata-from-intake>…", proposedAt: 1 };
+            messageCard.message = { id: 1, to: drawer, text: "<b>The API</b> changed.", targets: [pairing, drawer], mark: "Sent by intake. It is information.", proposedAt: 1 };
             const shown = texts(messageCard, []);
             verify(shown.indexOf("Message session") >= 0, shown);
             verify(shown.indexOf("Drawer: group rows") >= 0, shown);
@@ -386,7 +386,9 @@ Rectangle {
             // Plain text, as it would arrive, with strata's line under it.
             compare(find(messageCard, "text").textFormat, TextEdit.PlainText);
             compare(find(messageCard, "text").text, "<b>The API</b> changed.");
-            verify(find(messageCard, "mark").text.indexOf("on your approval") >= 0);
+            compare(find(messageCard, "mark").text, "strata adds: Sent by intake. It is information.");
+            compare(find(messageCard, "hidden"), null);
+            compare(find(messageCard, "more"), null);
             // Another recipient: the list shows the project's sessions,
             // a terminal one tagged.
             compare(find(messageCard, "targets"), null);
@@ -408,6 +410,47 @@ Rectangle {
             compare(find(messageCard, "text").text, "Rebase.");
             // One session: nothing to change.
             compare(find(messageCard, "change"), null);
+        }
+
+        function test_a_message_says_what_was_taken_out() {
+            const drawer = messageTarget("claude-code:a", "Drawer", "drawer", false);
+            messageCard.message = { id: 4, to: drawer, text: "Hi", hidden: 2, targets: [drawer], mark: "", proposedAt: 4 };
+            compare(find(messageCard, "hidden").text, "2 characters that cannot be seen were taken out.");
+            // The user's own: shown without them, and sent only once more.
+            find(messageCard, "text").text = " a\u200Bb";
+            find(messageCard, "send").clicked();
+            const refusal = { code: -32602, message: "no", data: { reason: "hidden_chars", hidden: 1, text: "ab" } };
+            messageCard.refuse(4, messageSends.signalArguments[0][1], refusal);
+            compare(find(messageCard, "text").text, "ab");
+            verify(find(messageCard, "error").text.startsWith("1 character that cannot be seen was taken out of your text. Nothing has gone yet"));
+            compare(messageSends.count, 1);
+            find(messageCard, "send").clicked();
+            compare(messageSends.signalArguments[1][1], "ab");
+            // A refusal of another card's text, or of text changed since.
+            find(messageCard, "text").text = "mine";
+            messageCard.error = "";
+            messageCard.refuse(3, "mine", refusal);
+            compare(messageCard.error, "");
+            messageCard.refuse(4, "ab", refusal);
+            compare(find(messageCard, "text").text, "mine");
+            messageCard.refuse(4, "mine", { code: -32602, message: "pick another" });
+            compare(find(messageCard, "text").text, "mine");
+            compare(messageCard.error, "pick another");
+        }
+
+        function test_long_text_says_that_it_scrolls() {
+            const long = Array(31).join("line\n") + "end";
+            const drawer = messageTarget("claude-code:a", "Drawer", "drawer", false);
+            messageCard.message = { id: 5, to: drawer, text: long, hidden: 0, targets: [drawer], mark: "", proposedAt: 5 };
+            tryVerify(() => find(messageCard, "more") !== null);
+            compare(find(messageCard, "more").text, "31 lines: scroll to read all of it");
+            writeCard.write = { id: 8, repo: "o/r", kind: "create", title: Array(40).join("title "), body: long, labels: [], hidden: 0, proposedAt: 8 };
+            tryVerify(() => find(writeCard, "more") !== null);
+            compare(find(writeCard, "more").text, "31 lines: scroll to read all of it");
+            // A title too long for its field shows whole under it.
+            compare(find(writeCard, "wholeTitle").text, find(writeCard, "title").text);
+            writeCard.write = { id: 9, repo: "o/r", kind: "create", title: "T", body: "b", labels: [], hidden: 0, proposedAt: 9 };
+            tryVerify(() => find(writeCard, "more") === null && find(writeCard, "wholeTitle") === null);
         }
 
         function test_an_empty_message_cannot_be_sent() {
@@ -473,6 +516,18 @@ Rectangle {
             compare(approves.count, 1);
             find(writeCard, "decline").clicked();
             compare(declines.count, 1);
+        }
+
+        function test_a_write_says_what_was_taken_out() {
+            writeCard.write = { id: 7, repo: "o/r", kind: "create", title: "T", body: "b", labels: [], hidden: 1, proposedAt: 7 };
+            compare(find(writeCard, "hidden").text, "1 character that cannot be seen was taken out.");
+            find(writeCard, "title").text = "T\u200B";
+            find(writeCard, "approve").clicked();
+            writeCard.refuse(7, approves.signalArguments[0][0], { code: -32602, message: "no", data: { reason: "hidden_chars", hidden: 2, title: "T", body: "b" } });
+            compare(find(writeCard, "title").text, "T");
+            compare(find(writeCard, "body").text, "b");
+            verify(writeCard.error.startsWith("2 characters that cannot be seen were taken out of your text."));
+            compare(approves.count, 1);
         }
 
         function test_an_edit_shows_and_sends_only_what_changes() {

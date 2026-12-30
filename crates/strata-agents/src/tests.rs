@@ -12500,6 +12500,7 @@ async fn github_writes_wait_for_the_users_approve() {
     assert_eq!(card["repo"], "o/r");
     assert_eq!(card["title"], "Drawer: group rows");
     assert_eq!(card["body"], "Goal: group.");
+    assert_eq!(card["hidden"], 2);
     // The repository's own name for the label.
     assert_eq!(card["labels"], json!(["ui"]));
     let id = card["id"].as_u64().unwrap();
@@ -12556,6 +12557,19 @@ async fn github_writes_wait_for_the_users_approve() {
         .await
         .unwrap_err();
     assert!(err.message.contains("no label \"bug\""), "{}", err.message);
+    assert!(writes(&seen).is_empty());
+    // What cannot be seen is refused, with what is left to look at.
+    let err = registry
+        .call(
+            "project.intake.github.approve",
+            json!({"project": 1, "id": id, "title": "Dra\u{200B}wer", "body": "b\u{202E}\u{3164}"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.data,
+        Some(json!({"reason": "hidden_chars", "hidden": 3, "title": "Drawer", "body": "b"}))
+    );
     assert!(writes(&seen).is_empty());
 
     // The user approves, with the card as edited: one write.
@@ -14813,16 +14827,33 @@ async fn intake_messages_wait_for_the_users_send() {
     assert_eq!(receipt["status"], "sent");
     assert_eq!(receipt["agent"], lock.agent);
 
-    // Unedited, the summary goes as the orchestrator wrote it, to the
-    // session's own name (never a ref, which could pick another).
+    // Unedited, it goes to the session's own name (never a ref, which could
+    // pick another), and without the summary, which no card showed. What
+    // cannot be seen is off the card, which says so, and does not go.
     let call = send_message(
         &registry,
         &session,
         &format!("{drawer_name} [ab12]"),
-        "Rebase.",
+        "Reb\u{200B}ase.\u{E0041}",
         "t3",
     );
     let card = message_card(&f).await;
+    assert_eq!(card["text"], "Rebase.");
+    assert_eq!(card["hidden"], 2);
+    // Nor does what the user put in: they see what is left first.
+    let err = registry
+        .call(
+            "project.intake.message.send",
+            json!({"project": 1, "id": card["id"], "to": drawer.agent, "text": "Re\u{200B}base."}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.data,
+        Some(json!({"reason": "hidden_chars", "hidden": 1, "text": "Rebase."}))
+    );
+    assert!(!call.is_finished());
+    assert_eq!(intake_part(&f)[0]["message"], card);
     registry
         .call(
             "project.intake.message.send",
@@ -14834,7 +14865,8 @@ async fn intake_messages_wait_for_the_users_send() {
     assert_eq!(answer["edited"], false);
     assert_eq!(answer["note"], Value::Null);
     assert_eq!(answer["input"]["to"], json!(drawer_name));
-    assert_eq!(answer["input"]["summary"], "Heads-up");
+    let input = answer["input"].as_object().unwrap();
+    assert_eq!(input.keys().collect::<Vec<_>>(), ["message", "to"]);
     assert_eq!(
         intake_message::split(answer["input"]["message"].as_str().unwrap()),
         ("Rebase.".to_owned(), true)

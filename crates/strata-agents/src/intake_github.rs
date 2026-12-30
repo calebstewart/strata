@@ -46,6 +46,7 @@ use strata_ipc::RpcError;
 use super::design::quote;
 use super::github::{self, Closed, IssueFields, IssueNow, ItemRef};
 use super::intake::HostIntakeParams;
+use super::messages::text;
 use super::receipts;
 use super::{now_ms, AgentService};
 use strata_base::rpc::{Peer, Registry};
@@ -90,6 +91,9 @@ pub struct GithubWrite {
     pub repo: String,
     #[serde(flatten)]
     pub action: Action,
+    /// How many characters that cannot be seen were taken out of the title
+    /// and body it has: the card says so.
+    pub hidden: usize,
     /// Unix milliseconds.
     pub proposed_at: i64,
 }
@@ -281,10 +285,23 @@ impl AgentService {
                 Ok((c.repo().to_string(), action))
             })
             .await?;
+        // Of what the card shows: a field that would not change is not on it.
+        let (title, body) = match &action {
+            Action::Create { .. } => (true, true),
+            Action::Update { title, body, .. } => (title.is_some(), body.is_some()),
+            Action::CloseDuplicate { .. } => (false, false),
+        };
+        let hidden = [(title, &p.title), (body, &p.body)]
+            .into_iter()
+            .filter(|(shown, _)| *shown)
+            .filter_map(|(_, raw)| raw.as_deref())
+            .map(|raw| text::visible(raw).hidden)
+            .sum();
         let write = GithubWrite {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             repo,
             action,
+            hidden,
             proposed_at: now_ms(),
         };
         let mut inner = self.lock();
@@ -361,6 +378,20 @@ impl AgentService {
             project,
             agent: agent.clone(),
         };
+        // What cannot be seen is not dropped unsaid either: the user looks
+        // at what is left first.
+        let mut hidden = 0;
+        let mut cleaned = serde_json::Map::new();
+        for (name, raw) in [("title", &p.title), ("body", &p.body)] {
+            if let Some(raw) = raw {
+                let seen = text::visible(raw);
+                hidden += seen.hidden;
+                cleaned.insert(name.into(), seen.text.into());
+            }
+        }
+        if hidden > 0 {
+            return Err(text::hidden_error(hidden, cleaned));
+        }
         // The card as edited, checked as the orchestrator's was.
         let title = p.title.as_deref().map(github::issue_title).transpose()?;
         let body = p.body.as_deref().map(github::issue_body).transpose()?;
@@ -737,6 +768,7 @@ mod tests {
         let write = GithubWrite {
             id: 3,
             repo: "o/r".into(),
+            hidden: 0,
             action: Action::CloseDuplicate {
                 target: issue().item,
                 original: ItemRef {

@@ -19,6 +19,9 @@ public nonisolated struct GithubWrite: Decodable, Equatable, Sendable {
     /// `owner/name`
     var repo: String
     var kind: String
+    /// Characters nobody could see that the daemon took out of the title and
+    /// body. One from before it did does not say.
+    var hidden: Int?
     var proposedAt: Double
     /// A new issue's, or an edit's where it changes them.
     var title: String?
@@ -97,6 +100,8 @@ public nonisolated struct IntakeMessage: Decodable, Equatable, Sendable {
     var id: Int
     var to: Target
     var text: String
+    /// As a change's.
+    var hidden: Int?
     /// Every session it could go to.
     var targets: [Target]
     /// What strata adds after the text.
@@ -166,29 +171,22 @@ extension Daemon: IntakeCardBackend {
 // MARK: The card
 
 nonisolated extension String {
-    /// The text without what takes no space or turns its direction, which
-    /// would be sent unseen. An emoji keeps what joins it.
-    var visible: String {
-        var out = String.UnicodeScalarView()
-        let (joiner, picture): (Unicode.Scalar, Unicode.Scalar) = ("\u{200D}", "\u{FE0F}")
-        for character in self {
-            let isEmoji = character.unicodeScalars.contains { $0.properties.isEmoji && $0.value > 0xFF }
-            for scalar in character.unicodeScalars {
-                let isHidden =
-                    switch scalar.properties.generalCategory {
-                    case .control: scalar != "\n" && scalar != "\t"
-                    case .format: true
-                    default: scalar.properties.isDefaultIgnorableCodePoint
-                    }
-                // Not a row of them, which would say something unseen too.
-                let joins =
-                    isEmoji && out.last != joiner
-                    && (scalar == joiner || scalar == picture && out.last != picture)
-                if !isHidden || joins { out.append(scalar) }
+    /// It has characters that take no space, or turn its direction. Which of
+    /// them belong there only the daemon knows.
+    var mayHideText: Bool {
+        unicodeScalars.contains {
+            switch $0.properties.generalCategory {
+            case .control: $0 != "\n" && $0 != "\t"
+            case .format: true
+            default: $0.properties.isDefaultIgnorableCodePoint
             }
         }
-        return String(out)
     }
+}
+
+/// "1 character that cannot be seen was"
+nonisolated func unseen(_ count: Int) -> String {
+    count == 1 ? "1 character that cannot be seen was" : "\(count) characters that cannot be seen were"
 }
 
 /// What intake asks to do in the user's name.
@@ -216,8 +214,9 @@ final class AskModel {
     private(set) var labels: [String]
     /// The session the message goes to.
     private(set) var recipient: String
-    /// Characters nobody could see that were taken out.
-    let hidden: Int
+    /// Characters nobody could see that were taken out, if the daemon does
+    /// that.
+    let hidden: Int?
     private let loaded: (title: String, text: String)
 
     /// It is on its way.
@@ -245,17 +244,16 @@ final class AskModel {
             given = (write.title ?? "", write.body ?? "")
             labels = write.labels ?? []
             recipient = ""
+            hidden = write.hidden
         case .message(let message):
             given = ("", message.text)
             labels = []
             recipient = message.to.agent
+            hidden = message.hidden
         }
-        loaded = (given.title.visible, given.text.visible)
-        hidden =
-            given.title.unicodeScalars.count - loaded.title.unicodeScalars.count
-            + given.text.unicodeScalars.count - loaded.text.unicodeScalars.count
-        title = loaded.title
-        text = loaded.text
+        loaded = given
+        title = given.title
+        text = given.text
     }
 
     var write: GithubWrite? { if case .write(let write) = ask { write } else { nil } }
@@ -296,24 +294,18 @@ final class AskModel {
 
     private static func trim(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// Takes out what was pasted and cannot be seen, and says so. Whether
-    /// there was any: the user looks at what is left before it goes.
-    private func takeOutHidden() -> Bool {
-        func count(_ text: String) -> Int { text.unicodeScalars.count }
-        let seen = (title: title.visible, text: text.visible)
-        let hidden = count(title) - count(seen.title) + count(text) - count(seen.text)
-        guard hidden > 0 else { return false }
-        (title, text) = seen
+    /// A daemon that does not look for what cannot be seen would send it.
+    private func refuseUnchecked() -> Bool {
+        guard hidden == nil, title.mayHideText || text.mayHideText else { return false }
         error =
-            (hidden == 1 ? "1 character that cannot be seen was" : "\(hidden) characters that cannot be seen were")
-            + " taken out of your text. Nothing has gone yet: look at it, and try again."
-        arrived = .now
+            "The text has characters that may not be seen, and the strata that runs is too old to take them out. "
+            + "Restart it, or take them out. Nothing has gone."
         return true
     }
 
     /// The card as it is, to send, unless it may not be now.
     func begin(in project: Int) -> Answer? {
-        guard isReady, isSettled, !takeOutHidden() else { return nil }
+        guard isReady, isSettled, !refuseUnchecked() else { return nil }
         isApproving = true
         error = nil
         switch ask {
@@ -340,6 +332,17 @@ final class AskModel {
     }
 
     func failed(_ error: any Error) {
+        if isApproving, let data = (error as? CallError)?.data, data.reason == "hidden_chars" {
+            // The fields could not be edited meanwhile. The user looks at
+            // what is left before it goes.
+            if hasTitle, let title = data.title { self.title = title }
+            if hasText, let text = data.text ?? data.body { self.text = text }
+            (isApproving, isUncertain) = (false, false)
+            self.error =
+                unseen(data.hidden ?? 0) + " taken out of your text. Nothing has gone yet: look at it, and try again."
+            arrived = .now
+            return
+        }
         isUncertain = isApproving && error as? CallError == .disconnected
         (isApproving, isDeclining) = (false, false)
         self.error =

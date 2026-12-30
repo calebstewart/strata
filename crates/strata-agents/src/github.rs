@@ -1351,11 +1351,14 @@ enum Write {
     Patch,
 }
 
-/// An issue's title as it is posted: one line, cleaned as titles are, at
-/// most [`MAX_ISSUE_TITLE`] characters (a longer one is refused, not cut).
+/// An issue's title as it is posted: one line without control, escape,
+/// bidirectional or invisible characters ([`text::visible`]), at most
+/// [`MAX_ISSUE_TITLE`] characters (a longer one is refused, not cut).
 pub fn issue_title(raw: &str) -> Result<String, RpcError> {
-    let title = title::clean_line(raw, usize::MAX)
-        .ok_or_else(|| RpcError::invalid_params("the title is empty"))?;
+    let title = one_line(&text::visible(&text::clean(&text::plain_lines(raw))).text);
+    if title.is_empty() {
+        return Err(RpcError::invalid_params("the title is empty"));
+    }
     if title.chars().count() > MAX_ISSUE_TITLE {
         return Err(RpcError::invalid_params(format!(
             "the title is longer than GitHub takes ({MAX_ISSUE_TITLE} characters)"
@@ -1364,14 +1367,16 @@ pub fn issue_title(raw: &str) -> Result<String, RpcError> {
     Ok(title)
 }
 
-/// An issue's body as it is posted: cleaned as briefs are (line breaks and
-/// tabs kept; control, escape, bidirectional and invisible characters
-/// gone), trimmed, not empty, at most [`MAX_ISSUE_BODY`] characters.
+/// `s` with each run of white space one space.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// An issue's body as it is posted: line breaks and tabs kept; control,
+/// escape, bidirectional and invisible characters ([`text::visible`]) gone;
+/// trimmed, not empty, at most [`MAX_ISSUE_BODY`] characters.
 pub fn issue_body(raw: &str) -> Result<String, RpcError> {
-    let body: String = text::clean(raw)
-        .chars()
-        .filter(|&c| !title::is_invisible(c))
-        .collect();
+    let body = text::visible(&text::clean(&text::plain_lines(raw))).text;
     let body = body.trim();
     if body.is_empty() {
         return Err(RpcError::invalid_params("the body is empty"));
@@ -1738,13 +1743,18 @@ pub fn duplicate_comment(original: u64) -> String {
     format!("Duplicate of #{original}")
 }
 
-/// Labels' names as GitHub has them, those cleaning leaves as they are.
+/// Labels' names as GitHub has them, those a card shows as they are: one
+/// line, with nothing in them that cannot be seen.
 fn raw_labels(list: &Value) -> Vec<String> {
     list.as_array()
         .into_iter()
         .flatten()
         .filter_map(|l| l["name"].as_str())
-        .filter(|n| title::clean_line(n, MAX_LABEL_CHARS).as_deref() == Some(*n))
+        .filter(|n| {
+            !n.is_empty()
+                && n.chars().count() <= MAX_LABEL_CHARS
+                && one_line(&text::visible(n).text) == *n
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -2677,6 +2687,20 @@ mod tests {
             "Drawer: group rows"
         );
         assert!(issue_title(" \n").is_err());
+        // Not what an older, shorter list of invisible characters let by:
+        // tags, fillers, selectors. Emoji and scripts keep theirs.
+        assert_eq!(issue_title("a\u{E0041}b\u{3164}\u{FE0F}").unwrap(), "ab");
+        assert_eq!(issue_body("a\u{E0041}b\u{E0100}\r\nc").unwrap(), "ab\nc");
+        let real = "\u{1F469}\u{200D}\u{1F4BB} می\u{200C}خواهم";
+        assert_eq!(issue_title(real).unwrap(), real);
+        assert_eq!(issue_body(real).unwrap(), real);
+        assert_eq!(
+            raw_labels(
+                &json!([{"name": "ui"}, {"name": "ui\u{E0041}"}, {"name": "a  b"},
+                               {"name": "\u{1F469}\u{200D}\u{1F4BB} dev"}])
+            ),
+            ["ui", "\u{1F469}\u{200D}\u{1F4BB} dev"]
+        );
         assert!(issue_title(&"t".repeat(MAX_ISSUE_TITLE + 1)).is_err());
         assert_eq!(
             issue_body("  Goal: x\u{200B}.\n\n\tFirst\u{1b}[31m ").unwrap(),

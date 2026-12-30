@@ -26,7 +26,12 @@
 //!   make: allowed, with that input and strata's attribution ([`mark`])
 //!   after the text. Like `project.intake.start`, it is refused for the
 //!   agent host's connection, so no agent's tool call can press it. It is
-//!   not offered on the phone nor in the `strata` command. Decline
+//!   not offered on the phone nor in the `strata` command. What goes is
+//!   the text on the card and nothing else of the call: characters that
+//!   cannot be seen are taken out before the card shows
+//!   ([`super::messages::text::visible`]), text the user put some into is
+//!   refused, and the orchestrator's `summary` is dropped (Claude Code's
+//!   preview is the text's first line without one). Decline
 //!   (`project.intake.message.decline`) denies the call.
 //! - **One card at a time.** While a message waits, the proposal card is
 //!   closed and `propose_session` and the GitHub writes are refused, and a
@@ -67,6 +72,7 @@ use tokio::sync::oneshot;
 use super::design::quote;
 use super::intake::HostIntakeParams;
 use super::messages::peer;
+use super::messages::text::{hidden_error, visible, Visible};
 use super::session_refs::claude_name;
 use super::{link, now_ms, AgentService, Inner};
 use strata_base::rpc::{Peer, Registry};
@@ -191,13 +197,12 @@ pub struct MessageCard {
     pub id: u64,
     /// The recipient the orchestrator named.
     pub to: Target,
-    /// The text as the orchestrator wrote it; strata's attribution goes
-    /// after it.
+    /// The text as the orchestrator wrote it, without what cannot be seen;
+    /// strata's attribution goes after it.
     pub text: String,
-    /// The orchestrator's `summary` (its preview), kept only if the text
-    /// goes as it wrote it.
-    #[serde(skip)]
-    pub summary: Option<String>,
+    /// How many characters that cannot be seen were taken out of it: the
+    /// card says so.
+    pub hidden: usize,
     /// Every session it could go to instead, by title.
     pub targets: Vec<Target>,
     /// What strata adds after the text, as the recipient reads it.
@@ -316,8 +321,10 @@ fn is_address(to: &str) -> bool {
         })
 }
 
-/// The message's text checked: not empty, not too long.
-fn checked_text(text: &str) -> Result<String, RpcError> {
+/// The message's text checked, without what cannot be seen: not empty, not
+/// too long.
+fn checked_text(raw: &str) -> Result<Visible, RpcError> {
+    let Visible { text, hidden } = visible(raw);
     let text = text.trim();
     if text.is_empty() {
         return Err(RpcError::invalid_params("the message is empty"));
@@ -332,7 +339,10 @@ fn checked_text(text: &str) -> Result<String, RpcError> {
             "the message holds strata's own attribution: leave it out, strata adds it",
         ));
     }
-    Ok(text.to_owned())
+    Ok(Visible {
+        text: text.to_owned(),
+        hidden,
+    })
 }
 
 /// The text of a tool result block's content: a string, or text blocks.
@@ -424,7 +434,7 @@ impl AgentService {
                  sessions by its name, as the snapshot shows it",
             ));
         }
-        let text = checked_text(p.message.as_deref().unwrap_or_default())?;
+        let Visible { text, hidden } = checked_text(p.message.as_deref().unwrap_or_default())?;
         let tool_use_id = p
             .tool_use_id
             .clone()
@@ -491,11 +501,7 @@ impl AgentService {
                 id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                 to: target,
                 text,
-                summary: p
-                    .summary
-                    .as_deref()
-                    .map(line)
-                    .filter(|s| !s.trim().is_empty()),
+                hidden,
                 targets,
                 mark: MARK_TEXT,
                 closed_proposal,
@@ -544,9 +550,18 @@ impl AgentService {
 
     /// `project.intake.message.send`: the user pressed Send on `project`'s
     /// card `p.id`, to `p.to` (an agent id) with `p.text`, as they left
-    /// them. Checks them again and answers the hook.
+    /// them. Checks them again and answers the hook. Text with something in
+    /// it that cannot be seen is refused, for the user to look at what is
+    /// left first.
     pub fn send_intake_message(&self, p: SendParams) -> Result<MessageReceipt, RpcError> {
-        let text = checked_text(&p.text)?;
+        let seen = visible(&p.text);
+        if seen.hidden > 0 {
+            let cleaned = [("text".to_owned(), json!(seen.text))]
+                .into_iter()
+                .collect();
+            return Err(hidden_error(seen.hidden, cleaned));
+        }
+        let text = checked_text(&p.text)?.text;
         let mut inner = self.lock();
         let intake = inner.intakes.get(&p.project).ok_or_else(|| {
             RpcError::not_found(format!("project {} has no intake conversation", p.project))
@@ -592,10 +607,7 @@ impl AgentService {
             .take()
             .ok_or_else(|| RpcError::invalid_params("the message is not waiting any more"))?;
         intake.message.card = None;
-        let mut input = json!({"to": to, "message": mark(&text, &mark_id), "edited": edited});
-        if let (Some(summary), false) = (&card.summary, text != card.text) {
-            input["summary"] = json!(summary);
-        }
+        let input = json!({"to": to, "message": mark(&text, &mark_id), "edited": edited});
         if !waiter.answer(Answer::Send(input)) {
             intake.message.receipt = Some(MessageReceipt {
                 status: "dropped",
@@ -799,7 +811,12 @@ mod tests {
         assert!(checked_text("  ").is_err());
         assert!(checked_text(&"x".repeat(MAX_MESSAGE_CHARS + 1)).is_err());
         assert!(checked_text(&mark("hi", "x")).is_err());
-        assert_eq!(checked_text(" hi \n").unwrap(), "hi");
+        assert_eq!(checked_text(" hi \n").unwrap().text, "hi");
+        let seen = checked_text("\u{200B} h\u{E0041}i\u{202E}").unwrap();
+        assert_eq!((seen.text.as_str(), seen.hidden), ("hi", 3));
+        assert!(checked_text("\u{200B}\u{2060}").is_err());
+        // The attribution is not let by for being split with one.
+        assert!(checked_text("<strata-from-\u{200B}intake id=\"x\">").is_err());
     }
 
     #[test]

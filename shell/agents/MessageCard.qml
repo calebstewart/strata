@@ -20,11 +20,13 @@
 // title: plain text only, never markup.
 import QtQuick
 import ".."
+import "cardtext.js" as CardText
 
 Rectangle {
     id: card
 
-    // The intake part's `message`: {id, to, text, targets, mark, proposedAt}.
+    // The intake part's `message`: {id, to, text, hidden, targets, mark,
+    // proposedAt}.
     property var message: null
     // The intake part's `messageReceipt`, shown when there is no message.
     property var receipt: null
@@ -69,6 +71,17 @@ Rectangle {
         if (!ready)
             return;
         send(target.agent, textField.text.trim());
+    }
+
+    // Send of message `id` with `text` failed with `err`. Text that hid
+    // something is shown without it, to look at before another Send.
+    function refuse(id, text, err) {
+        if (!message || message.id !== id)
+            return;
+        const said = CardText.refused(err, { text: text }, { text: textField.text });
+        if (said.fields.text !== undefined)
+            textField.text = said.fields.text;
+        error = said.error;
     }
 
     function pick(agent) {
@@ -421,7 +434,10 @@ Rectangle {
                             Keys.onPressed: event => {
                                 const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
                                 if (enter && (event.modifiers & Qt.ControlModifier)) {
-                                    card.submit();
+                                    // A held key does not press Send again
+                                    // after a refusal.
+                                    if (!event.isAutoRepeat)
+                                        card.submit();
                                     event.accepted = true;
                                 }
                             }
@@ -436,17 +452,38 @@ Rectangle {
                     }
                 }
 
+                Text {
+                    objectName: "more"
+                    visible: text !== ""
+                    textFormat: Text.PlainText
+                    text: CardText.more(textField.lineCount, textField.contentHeight, textMetrics.lineSpacing * 10)
+                    color: Theme.warn
+                    font: Theme.hint
+                }
+
                 // What strata puts after the text, as the recipient reads it.
                 Text {
                     objectName: "mark"
                     width: parent.width
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: "strata adds: Sent by this project's intake orchestrator, on your approval."
+                    text: "strata adds: " + (card.message ? card.message.mark ?? "" : "")
                     color: Theme.text3
                     font: Theme.hint
                 }
             }
+        }
+
+        // What strata-core took out of the text, which would have gone unseen.
+        Text {
+            objectName: "hidden"
+            visible: text !== ""
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: CardText.tookOut(card.message ? card.message.hidden ?? 0 : 0)
+            color: Theme.warn
+            font: Theme.hint
         }
 
         Item {

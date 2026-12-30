@@ -387,19 +387,23 @@ class SendHookTest(unittest.IsolatedAsyncioTestCase):
     async def test_send_allows_the_input_as_the_user_left_it(self) -> None:
         self.core.answer = {
             "decision": "allow",
-            "input": {"to": "Lock footer", "message": "Edited.\n\n<strata-from-intake>…</strata-from-intake>"},
+            "input": {
+                "to": "Lock footer",
+                "message": "Edited.\n\n<strata-from-intake>…</strata-from-intake>",
+                "summary": "Not shown",
+            },
             "edited": True,
         }
-        out = await self.run_hook({"to": "Drawer", "message": "Hi", "summary": "Heads-up", "extra": 1})
+        out = await self.run_hook({"to": "Drawer", "message": "Hi", "summary": "Heads-up", "notify_when_idle": True})
         self.assertEqual(
             self.core.calls,
-            [("send_message", {"to": "Drawer", "message": "Hi", "tool_use_id": "toolu_1", "summary": "Heads-up"})],
+            [("send_message", {"to": "Drawer", "message": "Hi", "tool_use_id": "toolu_1"})],
         )
         self.assertEqual(out["permissionDecision"], "allow")
-        # The orchestrator's summary went with its own words.
+        # Only what the card showed: no summary, no other parameter.
         self.assertEqual(
             out["updatedInput"],
-            {"extra": 1, "to": "Lock footer", "message": "Edited.\n\n<strata-from-intake>…</strata-from-intake>"},
+            {"to": "Lock footer", "message": "Edited.\n\n<strata-from-intake>…</strata-from-intake>"},
         )
         self.assertIn("edited", out["additionalContext"])
         # Unedited and with nothing to note: no context.
