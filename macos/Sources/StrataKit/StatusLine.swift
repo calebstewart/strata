@@ -95,6 +95,12 @@ public final class StatusLine {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.place() }
         }
+        // Also when an app enters or leaves full screen.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.place() }
+        }
         place()
     }
 
@@ -117,9 +123,16 @@ public final class StatusLine {
         while panels.count < screens.count {
             panels.append(StatusPanel(theme: theme, open: open))
         }
+        let fullScreen = SkyLight.fullScreenDisplays()
         for (panel, screen) in zip(panels, screens) {
             panel.ignoresMouseEvents = !takesClicks
-            panel.show(on: screen)
+            panel.place(on: screen)
+            // Not over a video. No collection behaviour keeps a panel of an
+            // app without a Dock icon out of a full-screen space.
+            let covered =
+                fullScreen.contains(SkyLight.everyDisplay)
+                || screen.displayIdentifier.map(fullScreen.contains) ?? false
+            if covered { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
         }
         draw()
     }
@@ -148,7 +161,7 @@ private final class StatusPanel: NSPanel {
         // even while it cannot be seen.
         level = .statusBar
         collectionBehavior = [
-            .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
+            .canJoinAllSpaces, .stationary, .ignoresCycle,
         ]
         animationBehavior = .none
         backgroundColor = NSColor(Color(hex: theme.surface))
@@ -161,7 +174,7 @@ private final class StatusPanel: NSPanel {
     /// macOS keeps other windows below the menu bar.
     override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
 
-    func show(on screen: NSScreen) {
+    func place(on screen: NSScreen) {
         line.monitor = screen.localizedName
         let area = screen.frame
         setFrame(
@@ -169,7 +182,6 @@ private final class StatusPanel: NSPanel {
                 x: area.minX, y: area.maxY - StatusLine.height, width: area.width,
                 height: StatusLine.height),
             display: true)
-        orderFrontRegardless()
     }
 }
 
