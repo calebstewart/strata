@@ -301,6 +301,7 @@ nonisolated struct Update: Decodable {
         case "intake": parts.intake = try params.decode([Intake].self, forKey: .value)
         case "awake": parts.awake = try params.decode(Awake.self, forKey: .value)
         case "designs": parts.designs = try params.decode([String: Design].self, forKey: .value)
+        case "reviewNotes": parts.reviewNotes = try params.decode([String: [ReviewNote]].self, forKey: .value)
         case "spend": parts.spend = try params.decode(Spend.self, forKey: .value)
         case "limits": parts.limits = try params.decode(Limits.self, forKey: .value)
         default: break

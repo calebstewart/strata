@@ -10,6 +10,8 @@ struct PullRequestCard: View {
     let ask: PullRequestAsk
     /// What it says while the text is written.
     var question: String?
+    /// The notes that the agent did not get.
+    var unsent = UnsentNotes()
     let theme: Theme
 
     var body: some View {
@@ -27,14 +29,14 @@ struct PullRequestCard: View {
                         line("It has no text.", hint, theme.text3)
                     }
                 }
-                line(shown.draft.hint, hint, theme.text3)
+                line(shown.draft.hint(unsent: unsent.hints), hint, theme.text3)
             } else {
                 if let question { line(question, label.weight(.semibold), theme.warn) }
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     line("Writing the pull request…", label, theme.text3)
                 }
-                line("Esc to cancel", hint, theme.text3)
+                line((unsent.hints + ["Esc to cancel"]).joined(separator: " · "), hint, theme.text3)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

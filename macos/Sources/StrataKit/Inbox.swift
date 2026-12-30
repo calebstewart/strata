@@ -261,7 +261,7 @@ public final class InboxModel {
             review.pullRequest.cancel()
             if key == .escape { return true }
         }
-        if key != .letter("x") { review.forgetAsk() }
+        if key != .letter("x"), !review.isAskingAgain(key) { review.forgetAsk() }
         switch key {
         case .escape: close()
         case .down, .letter("j"): move(1)
