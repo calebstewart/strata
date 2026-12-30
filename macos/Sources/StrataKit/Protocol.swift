@@ -138,6 +138,9 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
 
     var id: String?
     var projectId: Int?
+    var projectName: String?
+    /// The directory it works in, by name.
+    var name: String?
     var title: String?
     var state: String
     var detail: String?

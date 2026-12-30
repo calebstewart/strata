@@ -17,14 +17,17 @@ public struct PaletteView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            TextField(
-                "", text: $model.query,
-                prompt: Text(prompt).foregroundStyle(Color(hex: theme.text3))
-            )
-            .textFieldStyle(.plain)
-            .font(.system(size: 18))
-            .foregroundStyle(Color(hex: theme.foreground))
-            .focused($typing)
+            HStack(spacing: 12) {
+                if model.mode == .conversations { ScopeChip(scope: model.scope, theme: theme) }
+                TextField(
+                    "", text: $model.query,
+                    prompt: Text(prompt).foregroundStyle(Color(hex: theme.text3))
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 18))
+                .foregroundStyle(Color(hex: theme.foreground))
+                .focused($typing)
+            }
             .padding(.horizontal, 20)
             .frame(height: 56)
 
@@ -43,6 +46,12 @@ public struct PaletteView: View {
             if let clip = model.preview {
                 ClipPreview(clip: clip, theme: theme).id(clip.id)
             }
+            if model.mode == .conversations {
+                HitPreview(hit: model.hit, keys: model.keys, theme: theme)
+            }
+            if let agent = model.newAgent {
+                NewAgentInfo(agent: agent, theme: theme)
+            }
         }
         .frame(width: Self.width)
         .background(Color(hex: theme.surface).opacity(0.78))
@@ -56,11 +65,14 @@ public struct PaletteView: View {
         switch model.mode {
         case .search: "Search projects, windows, apps and actions"
         case .clipboard: "Search the clipboard's history"
+        case .conversations:
+            "Search what was said in \(model.scope.isAll ? "any session" : model.scope.name)…"
+        case .newAgent: model.newAgent?.field == .name ? "The branch's name" : "What should it do?"
         }
     }
 
     /// Fewer over a preview.
-    private var visibleRows: Int { model.mode == .clipboard ? 8 : Self.visibleRows }
+    private var visibleRows: Int { model.mode == .search ? Self.visibleRows : 8 }
 
     private var list: some View {
         ScrollViewReader { scroll in
@@ -157,9 +169,21 @@ struct PaletteRow: View {
         case .timer(let timer): symbol(timer.isAlarm ? "alarm" : "timer")
         case .cancelTimer(let timer): symbol(timer.isAlarm ? "alarm" : "timer")
         case .awake(let which): symbol(which == .off ? "moon.zzz" : "cup.and.saucer")
+        case .session(let session): dot(theme.color(session.tone))
+        case .newAgent: symbol("plus")
+        case .reopen: symbol("arrow.counterclockwise")
+        case .conversations: symbol("text.magnifyingglass")
+        case .hit(let hit, let tone):
+            dot(
+                tone.map(theme.color)
+                    ?? Color(hex: theme.text3).opacity(hit.state == "closed" ? 1 : 0.4))
         case .path:
             Image(systemName: "plus").foregroundStyle(Color(hex: theme.text2))
         }
+    }
+
+    private func dot(_ color: Color) -> some View {
+        Circle().fill(color).frame(width: 8, height: 8)
     }
 
     private func symbol(_ name: String) -> some View {

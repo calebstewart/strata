@@ -470,6 +470,7 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - The model and permission mode open the Mac's own menus, and Bypass asks in a sheet. `Shift+Tab` changes the mode as on Linux, also for a new agent.
 - `Cmd+V` attaches an image, or files copied in the Finder. `Cmd+Shift+S` (or `Ctrl+Shift+S`) scales down the images that are too big.
 - `Cmd+Up` goes from the reply box to the queued prompts, since macOS often takes `Ctrl+Up` for Mission Control. `Option+Up` and `Option+Down` move one.
+- A closed session is reopened from the palette, with "Reopen" or "Search conversations…".
 - Not there yet: Changes, Delete…, the list of closed sessions and suggested replies. A reference to a session is plain text in the conversation.
 
 The inbox has Linux's keys, but for review, merge, rebase, pull request, dismiss and discard, which are not there yet. A row shows the whole input of a request, and `y` and `a` work only when it fits. A request of an [intake conversation](#project-intake), which has no tab, is answered here or, when it needs more, with `strata agent answer`.

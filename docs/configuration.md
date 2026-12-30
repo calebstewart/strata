@@ -925,7 +925,7 @@ strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601
 | `aerospace.enable` | `true` | Run AeroSpace at login, with strata's settings and binds in `programs.aerospace.settings`. Your own settings and keys win. Off, AeroSpace is yours to run and configure, and strata's keys are not bound |
 | `aerospace.package` | `programs.aerospace.package` | The `aerospace` command the daemon runs |
 | `binds.<name>.aerospace` | | The AeroSpace command, for a bind of your own. `key` is spelled as AeroSpace does (`tab`, `leftSquareBracket`) |
-| `binds.<name>.app` | | What the key shows or hides in Strata.app (`"palette"`, `"clipboard"`, `"agents"` or `"inbox"`), instead of an AeroSpace command |
+| `binds.<name>.app` | | What the key shows or hides in Strata.app (`"palette"`, `"clipboard"`, `"agents"`, `"inbox"` or `"conversations"`), instead of an AeroSpace command |
 | `macos.app.enable` | `true` | Run Strata.app, which draws the palette, the agent windows and their inbox, the status line and the cards of timers that rang, and keeps the clipboard's history |
 | `macos.statusLine.enable` | `true` | Draw the status line. AeroSpace's `gaps.outer.top` is then 3, unless you set it: anything less puts windows under the line |
 | `macos.hideMenuBar` | `true` | Hide macOS's menu bar completely |
@@ -977,6 +977,8 @@ Your own `on-window-detected` callbacks come first, and AeroSpace runs only the 
 Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with the main mode of your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it.
 
 The palette searches projects, windows, apps and power actions, ranked as on Linux by match and by what you pick often. `Enter` opens the selected one, `↓` `↑`, `Ctrl+N` `Ctrl+P` or `Ctrl+J` `Ctrl+K` move, and `Esc` or a click outside closes. An absolute path (`/…` or `~/…`) opens as a project. Apps come from `/Applications`, `~/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications` and the folders directly in them, and the Finder; one that is running comes to the front instead of starting again. Without the daemon, only apps and actions that do not need it are listed.
+
+Agents are in it as on Linux: "Go to" each session, with its project and state, "New agent in" each project (type the prompt, `Tab` for the branch's name), "Reopen" for each closed session, and ["Search conversations…"](usage.md#searching-conversations). Parked ideas, project intake, designs and handing off are not there yet. To give the search a key, set a bind's `app` to `conversations`.
 
 The power actions are Lock, Sleep, Restart, Shut down and Log out, with showing or hiding the menu bar beside them. Until something is typed they come last, however often you use them, so that `Enter` alone never locks the Mac. Restart, Shut down and Log out take a second `Enter`; typing or moving takes the first one back. macOS then asks every app to quit, and one with unsaved work can call it off. The first time, macOS asks whether Strata may control loginwindow. If the palette closed meanwhile, allowing it starts nothing: choose the action again. It may ask again after an update of strata, as it knows the app only by its exact build. If you refused, allow it under System Settings › Privacy & Security › Automation.
 

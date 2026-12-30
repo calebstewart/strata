@@ -28,6 +28,7 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
         view.sizingOptions = []
         contentView = view
         delegate = self
+        model.onReplace = { [weak self] in self?.replaceText() }
     }
 
     public override var canBecomeKey: Bool { true }
@@ -50,9 +51,27 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
             if case .forget = command, model.mode != .clipboard { return super.sendEvent(event) }
             // Holding Enter down would confirm what it chose.
             if case .choose = command, event.isARepeat { return }
+            if case .tab = command {
+                guard model.mode == .conversations || model.mode == .newAgent else {
+                    return super.sendEvent(event)
+                }
+                if event.isARepeat { return }
+            }
             return perform(command)
         }
         super.sendEvent(event)
+    }
+
+    /// SwiftUI gives the field its new text only after a while. A key before
+    /// that would go into what it had, and undoing what was typed into that
+    /// is a crash.
+    private func replaceText() {
+        guard let field = firstResponder as? NSTextView else { return }
+        field.breakUndoCoalescing()
+        field.undoManager?.removeAllActions()
+        guard field.string != model.query else { return }
+        field.string = model.query
+        field.setSelectedRange(NSRange(location: field.string.utf16.count, length: 0))
     }
 
     /// An input method is composing: its keys are not the palette's.
@@ -61,7 +80,7 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
     }
 
     private enum Command {
-        case close, choose, forget
+        case close, choose, forget, tab
         case move(PaletteModel.Move)
 
         init?(_ event: NSEvent) {
@@ -77,6 +96,7 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
                 self = .move(.down)
             case (.carriageReturn, _), (.enter, _): self = .choose
             case (_, "\u{1B}"): self = .close
+            case (.tab, _), (.backTab, _): self = .tab
             case (.delete, _) where event.modifierFlags.contains(.shift),
                 (.deleteForward, _) where event.modifierFlags.contains(.shift),
                 (.backspace, _) where event.modifierFlags.contains(.shift):
@@ -90,6 +110,7 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
         switch command {
         case .close: model.leave()
         case .forget: model.forget()
+        case .tab: model.tab()
         case .choose: Task { await model.choose() }
         case .move(let move): model.move(move)
         }

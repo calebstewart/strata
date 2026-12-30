@@ -38,6 +38,34 @@ final class FakeBackend: PaletteBackend {
     func cancel(timer id: Int) async throws { cancelled.append(id) }
     var awake: [AwakeSwitch] = []
     func keepAwake(_ which: AwakeSwitch) async throws { awake.append(which) }
+    var closed: [ClosedSession] = []
+    func closedSessions() async throws -> [ClosedSession] { closed }
+    /// By query and project.
+    var hits: [String: [Hit]] = [:]
+    var searched: [String] = []
+    func conversations(_ query: String, in project: Int?) async throws -> [Hit] {
+        let key = "\(query)@\(project.map(String.init) ?? "all")"
+        searched.append(key)
+        if let delay = delays[query] { try await Task.sleep(for: delay) }
+        if let failure { throw failure }
+        return hits[key] ?? []
+    }
+    var reopened: [String] = []
+    var reopenDelay: Duration?
+    func reopen(agent: String) async throws -> Int? {
+        if let reopenDelay { try await Task.sleep(for: reopenDelay) }
+        if let failure { throw failure }
+        reopened.append(agent)
+        return 2
+    }
+    var spawned: [String] = []
+    var spawnDelay: Duration?
+    func spawn(in directory: String, prompt: String, name: String?) async throws -> String {
+        spawned.append("\(directory) \(prompt) \(name ?? "-")")
+        if let spawnDelay { try await Task.sleep(for: spawnDelay) }
+        if let failure { throw failure }
+        return "new"
+    }
     func open(project id: Int) async throws {
         if let openDelay { try await Task.sleep(for: openDelay) }
         if let failure { throw failure }
