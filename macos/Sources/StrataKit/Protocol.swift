@@ -142,6 +142,7 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
     var handedOffAt: Double?
     var cwd: String?
     var worktree: String?
+    var branch: String?
     /// The project's intake conversation, which is no session.
     var intake: Bool?
     var model: String?

@@ -9,6 +9,8 @@ struct AgentView: View {
     let onReply: (ReplyTextView) -> Void
     /// The window's own buttons are in the first row, except in full screen.
     let buttons: WindowButtons
+    /// The reply box has the keyboard.
+    @State private var isReplying = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,7 +22,12 @@ struct AgentView: View {
                     onStop: model.interrupt, onResume: model.resumeAtReset)
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Composer(model: model, theme: theme, onReply: onReply)
+                .overlay(alignment: .bottom) {
+                    if isReplying, !model.isReadOnly, model.completion.isOpen {
+                        CompletionList(completion: model.completion, theme: theme, onPick: model.onFocus)
+                    }
+                }
+            Composer(model: model, theme: theme, isFocused: $isReplying, onReply: onReply)
         }
         .background(Color(hex: theme.background))
         .ignoresSafeArea()
@@ -491,9 +498,9 @@ private struct StatusStrip: View {
 private struct Composer: View {
     @Bindable var model: AgentModel
     let theme: Theme
+    @Binding var isFocused: Bool
     let onReply: (ReplyTextView) -> Void
     @State private var height: CGFloat = 17
-    @State private var isFocused = false
 
     private static let mostLines: CGFloat = 8
 
@@ -521,8 +528,13 @@ private struct Composer: View {
             text: $model.draft, height: $height, tab: model.selected, isReadOnly: model.isReadOnly,
             style: RowStyle(theme), onSubmit: { Task { await model.send() } },
             onApprove: { if let plan = model.plan { Task { await model.answer(plan, approve: true) } } },
-            onEscape: model.interrupt, onCycleMode: model.cycleMode, onFocusChange: { isFocused = $0 },
-            onReady: onReply
+            onEscape: model.interrupt, onCycleMode: model.cycleMode, onKey: model.press,
+            onType: model.completion.type, branches: model.completion.branches,
+            onFocusChange: { isFocused = $0 },
+            onReady: { view in
+                model.completion.onEdit = { [weak view] in view?.apply($0) }
+                onReply(view)
+            }
         )
         .overlay(alignment: .topLeading) {
             if model.draft.isEmpty {
@@ -575,26 +587,46 @@ private struct Composer: View {
     }
 
     private var hints: some View {
-        HStack(spacing: 16) {
-            if !model.isReadOnly {
-                key("Enter", sends)
-                if let plan = model.plan {
-                    key("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan")
+        let status = Text(message.text).foregroundStyle(Color(hex: message.color)).truncationMode(.tail)
+        // Beside other windows there is not room for all the keys, and a
+        // message goes before them.
+        return ViewThatFits(in: .horizontal) {
+            ForEach([8, 4, 2, 0], id: \.self) { count in
+                HStack(spacing: 16) {
+                    ForEach(keys.prefix(count), id: \.0) { key($0.0, $0.1) }
+                    Spacer(minLength: 0)
+                    if count == 0 { status } else { status.fixedSize() }
                 }
-                key("Shift+Enter", "new line")
-                key("Shift+Tab", "mode")
-                if model.isBusy { key("Esc", "stop turn") }
             }
-            Spacer(minLength: 0)
-            Text(model.error ?? model.note ?? status)
-                .foregroundStyle(Color(hex: model.error == nil ? theme.text3 : theme.error))
-                .truncationMode(.tail)
-                .help(model.error ?? "")
         }
+        .help(model.error ?? "")
         .font(hint)
         .lineLimit(1)
         .padding(.horizontal, 4)
         .frame(height: 16)
+    }
+
+    private var message: (text: String, color: String) {
+        if let error = model.error { return (error, theme.error) }
+        if let note = model.note { return (note, theme.text3) }
+        if let branch = model.completion.unresolved {
+            return ("no session on “\(branch)” in this project", theme.warn)
+        }
+        return (status, theme.text3)
+    }
+
+    /// The ones to keep first come first.
+    private var keys: [(String, String)] {
+        guard !model.isReadOnly else { return [] }
+        var keys = [("Enter", sends)]
+        if let plan = model.plan {
+            keys.append(("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan"))
+        }
+        if model.isBusy { keys.append(("Esc", "stop turn")) }
+        return keys + [
+            ("Shift+Enter", "new line"), ("/", "commands"),
+            ("@", model.completion.sessions.isEmpty ? "files" : "files, sessions"), ("Shift+Tab", "mode"),
+        ]
     }
 
     /// What Enter does.

@@ -17,6 +17,12 @@ struct ReplyBox: NSViewRepresentable {
     var onEscape: () -> Void
     /// Shift+Tab.
     var onCycleMode: () -> Void = {}
+    /// Asked first about the keys of what is beside the box.
+    var onKey: (_ key: ReplyKey, _ isRepeat: Bool) -> Bool = { _, _ in false }
+    /// The text or the caret in it changed.
+    var onType: (_ text: String, _ caret: Int) -> Void = { _, _ in }
+    /// Sessions that a reference can name.
+    var branches: Set<String> = []
     var onFocusChange: (Bool) -> Void
     /// Gives the window its text view, to focus.
     var onReady: (ReplyTextView) -> Void
@@ -27,7 +33,23 @@ struct ReplyBox: NSViewRepresentable {
         /// Its own, or it would hold the title field's edits too.
         let undo = UndoManager()
 
+        /// The view is being given its text: what follows waits until that
+        /// is over.
+        var isUpdating = false
+
         init(_ box: ReplyBox) { self.box = box }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let view = notification.object as? ReplyTextView, !isUpdating else { return }
+            report(view)
+        }
+
+        func report(_ view: ReplyTextView) {
+            // What an input method composes is not typed yet.
+            guard !view.hasMarkedText() else { return }
+            let selection = view.selectedRange()
+            box.onType(view.string, selection.length == 0 ? selection.location : NSMaxRange(selection))
+        }
 
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
@@ -35,6 +57,7 @@ struct ReplyBox: NSViewRepresentable {
             guard let view = notification.object as? ReplyTextView else { return }
             box.text = view.string
             view.highlight()
+            report(view)
             measure(view)
         }
 
@@ -78,13 +101,28 @@ struct ReplyBox: NSViewRepresentable {
         view.onApprove = onApprove
         view.onEscape = onEscape
         view.onCycleMode = onCycleMode
+        view.onKey = onKey
         view.onFocusChange = onFocusChange
         view.isEditable = !isReadOnly
+        let isRenamed = view.branches != branches
+        view.branches = branches
         if view.string != text {
+            context.coordinator.isUpdating = true
+            defer { context.coordinator.isUpdating = false }
             view.string = text
             view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
             view.highlight()
             context.coordinator.measure(view)
+            reportLater(view, context)
+        } else {
+            if isRenamed { view.highlight() }
+            if isOther { reportLater(view, context) }
+        }
+    }
+
+    private func reportLater(_ view: ReplyTextView, _ context: Context) {
+        Task { [weak view, coordinator = context.coordinator] in
+            if let view { coordinator.report(view) }
         }
     }
 }
@@ -94,6 +132,8 @@ final class ReplyTextView: NSTextView {
     var onApprove: () -> Void = {}
     var onEscape: () -> Void = {}
     var onCycleMode: () -> Void = {}
+    var onKey: (ReplyKey, Bool) -> Bool = { _, _ in false }
+    var branches: Set<String> = []
     var onFocusChange: (Bool) -> Void = { _ in }
     var onResize: () -> Void = {}
     private var style: RowStyle?
@@ -140,6 +180,7 @@ final class ReplyTextView: NSTextView {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         // An input method's keys are its own.
         guard !hasMarkedText() else { return super.keyDown(with: event) }
+        if let key = ReplyKey(event), onKey(key, event.isARepeat) { return }
         switch (event.specialKey, event.charactersIgnoringModifiers) {
         case (.carriageReturn, _) where flags.isEmpty, (.enter, _) where flags.isEmpty:
             // Holding it down would send the next prompt too.
@@ -172,6 +213,15 @@ final class ReplyTextView: NSTextView {
         return resigned
     }
 
+    /// Makes one change that undo takes back whole.
+    func apply(_ edit: TextEdit) {
+        guard isEditable, NSMaxRange(edit.range) <= (string as NSString).length else { return }
+        breakUndoCoalescing()
+        insertText(edit.text, replacementRange: edit.range)
+        breakUndoCoalescing()
+        setSelectedRange(NSRange(location: min(edit.caret, (string as NSString).length), length: 0))
+    }
+
     /// Colours markdown, which stays as typed.
     func highlight() {
         guard let storage = textStorage, let style else { return }
@@ -184,6 +234,20 @@ final class ReplyTextView: NSTextView {
             case .strong, .heading: storage.addAttribute(.font, value: style.strong, range: mark.range)
             case .sign: storage.addAttribute(.foregroundColor, value: style.text3, range: mark.range)
             }
+        }
+        if let command = storage.string.prefixMatch(of: /\/\S*/) {
+            storage.addAttribute(
+                .foregroundColor, value: style.attention,
+                range: NSRange(command.range, in: storage.string))
+        }
+        for reference in Reference.find(in: storage.string) {
+            storage.addAttributes(
+                branches.contains(reference.branch)
+                    ? [.foregroundColor: style.accent, .backgroundColor: style.surfaceHigh]
+                    : [
+                        .underlineStyle: NSUnderlineStyle([.thick, .patternDot]).rawValue,
+                        .underlineColor: style.warn,
+                    ], range: reference.range)
         }
         storage.endEditing()
         typingAttributes = [.font: style.body, .foregroundColor: style.foreground]

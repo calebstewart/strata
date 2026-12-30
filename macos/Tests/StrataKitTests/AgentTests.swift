@@ -315,6 +315,10 @@ final class FakeAgents: AgentBackend {
     var starts: [AgentStart] = []
     var applied = "session"
     var onMode: () -> Void = {}
+    var slashes = SlashCommands(commands: [])
+    var tree = WorktreeFiles(files: [])
+    var closed: [EndedSession] = []
+    var places: [Place] = []
 
     private func call(_ name: String) throws {
         calls.append(name)
@@ -366,6 +370,15 @@ final class FakeAgents: AgentBackend {
         try call("mode \(agent) \(mode)" + (confirmed ? " confirmed" : ""))
         return Applied(mode: mode, applied: applied)
     }
+    func commands(at place: Place) async throws -> SlashCommands {
+        places.append(place)
+        return slashes
+    }
+    func files(at place: Place) async throws -> WorktreeFiles {
+        places.append(place)
+        return tree
+    }
+    func ended(in project: Int) async throws -> [EndedSession] { closed }
     func setDefault(model: String, of project: Int) async throws { try call("default \(project) \(model)") }
     func setDefault(mode: String, of project: Int) async throws { try call("default \(project) \(mode)") }
     func deliver(held key: String, to agent: String) async throws -> String {

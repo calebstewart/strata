@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 
 /// What an agent window asks of the daemon.
-public protocol AgentBackend: ModeBackend {
+public protocol AgentBackend: ModeBackend, MentionBackend {
     func follow(agent: String) async throws
     func unfollow(agent: String) async throws
     func history(of agent: String, limit: Int) async throws -> History
@@ -312,6 +312,8 @@ public final class AgentModel {
     /// Asks for a model's full id, starting from the one there is.
     @ObservationIgnored var onOtherModel: (String) async -> String? = { _ in nil }
 
+    let completion: CompletionModel
+
     /// The reply box should take the keyboard.
     @ObservationIgnored var onFocus: () -> Void = {}
     @ObservationIgnored private let backend: any AgentBackend
@@ -333,6 +335,9 @@ public final class AgentModel {
         projectMode = project.defaultPermissionMode
         self.backend = backend
         self.theme = theme
+        completion = CompletionModel(backend: backend, project: project.id)
+        completion.titleOf = { [weak self] id in self?.sessions.first { $0.id == id }?.title }
+        completion.show(.project(project.id))
     }
 
     var agent: Agent? {
@@ -404,7 +409,10 @@ public final class AgentModel {
     func update(_ agents: [Agent]) {
         let mine = agents.filter { $0.projectId == project && $0.isSession && $0.id != nil }
         let before = sessions
-        if mine != before { sessions = mine }
+        if mine != before {
+            sessions = mine
+            completion.update(mine)
+        }
         for id in conversations.keys where !mine.contains(where: { $0.id == id }) {
             conversations[id] = nil
             asking[id] = nil
@@ -423,12 +431,15 @@ public final class AgentModel {
                 ?? mine.max { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) }
             if let id = first?.id { select(.agent(id)) }
         }
+        // The session shown was handed off, say.
+        showCompletion()
         restoreUnsent()
     }
 
     func update(connected: Bool) {
         isConnected = connected
         if connected {
+            completion.loadEnded()
             for conversation in conversations.values { conversation.follow() }
         }
     }
@@ -476,7 +487,21 @@ public final class AgentModel {
         if selected != tab {
             selected = tab
         }
+        showCompletion()
         onFocus()
+    }
+
+    private func showCompletion() {
+        switch selected {
+        case .new: completion.show(.project(project))
+        case .agent(let id): completion.show(agent?.isHosted == true ? .agent(id) : nil)
+        }
+    }
+
+    /// A key the reply box asks about. Whether it is not to type it.
+    func press(_ key: ReplyKey, isRepeat: Bool) -> Bool {
+        guard !isReadOnly else { return false }
+        return completion.press(key, isRepeat: isRepeat)
     }
 
     /// Shows a session, once the daemon lists it.

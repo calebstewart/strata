@@ -145,3 +145,159 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
         #expect(backend.calls.isEmpty)
     }
 }
+
+@Suite struct MentionTests {
+    private func names(_ matches: [Match]) -> [String] {
+        matches.map {
+            switch $0 {
+            case .command(let command): "/" + command.name
+            case .session(let session): "s:" + session.branch
+            case .file(let path): path
+            }
+        }
+    }
+
+    @Test func theCaretSaysWhatIsTyped() {
+        #expect(Typed.find(in: "/com x", caret: 2) == .command("com"))
+        #expect(Typed.find(in: "/com x", caret: 6) == nil)
+        #expect(Typed.find(in: "a /com", caret: 6) == nil)
+        #expect(Typed.find(in: "see @sr/f.x now", caret: 7) == .mention(NSRange(location: 4, length: 7), "sr"))
+        #expect(Typed.find(in: "a\n@\"my", caret: 6) == .mention(NSRange(location: 2, length: 4), "my"))
+        #expect(Typed.find(in: "mail@x", caret: 6) == nil)
+        // In UTF-16 units, as the text box counts.
+        #expect(Typed.find(in: "👍 @x", caret: 5) == .mention(NSRange(location: 3, length: 2), "x"))
+    }
+
+    @Test func aPickTakesThePlaceOfWhatWasTyped() throws {
+        func text(_ match: Match, _ typed: String, _ caret: Int) throws -> String {
+            let found = try #require(Typed.find(in: typed, caret: caret))
+            let edit = try #require(match.completing(found, in: typed))
+            let result = NSMutableString(string: typed)
+            result.replaceCharacters(in: edit.range, with: edit.text)
+            result.insert("|", at: edit.caret)
+            return result as String
+        }
+        #expect(try text(.file("a/b.c"), "see @b", 6) == "see @a/b.c |")
+        #expect(try text(.file("a/b.c"), "see @bx now", 6) == "see @a/b.c |now")
+        #expect(try text(.file("my notes"), "@\"m", 3) == "@\"my notes\" |")
+        let session = SessionRef(agent: "a", title: "t", branch: "fix-it", state: "idle")
+        #expect(try text(.session(session), "@f", 2) == "@session:fix-it |")
+        #expect(try text(.command(SlashCommand(name: "compact")), "/co", 3) == "/compact |")
+    }
+
+    @Test func filesByNameThenPath() {
+        let index = FileIndex(
+            WorktreeFiles(files: ["src/tile/other", "a/untile.c", "src/overlay/Tile.qml", "t/i/l/e", "tile", "x"]))
+        #expect(index.matches("tile") == ["tile", "src/overlay/Tile.qml", "a/untile.c", "src/tile/other", "t/i/l/e"])
+        #expect(index.matches("zz").isEmpty)
+        #expect(index.matches("").count == 6)
+    }
+
+    @Test func sessionsComeBeforeFiles() throws {
+        let now = Date()
+        let ms = now.timeIntervalSince1970 * 1000
+        let open = try ["one", "two", "me", "three", "four", "five"].enumerated().map {
+            try hosted($1, "idle", #","branch":"b-\#($1)","since":\#($0)"#)
+        }
+        let ended = [
+            EndedSession(agent: "x", title: "Gone", branch: "gone", closedAt: ms - 1000),
+            EndedSession(agent: "y", title: "Old", branch: "old-gone", closedAt: ms - 40 * 24 * 3600 * 1000),
+            // An open one has the branch again.
+            EndedSession(agent: "z", title: "Again", branch: "b-one", closedAt: ms),
+        ]
+        let all = SessionRef.all(open: open, ended: ended, but: "me", now: now)
+        #expect(all.map(\.branch) == ["b-five", "b-four", "b-three", "b-two", "b-one", "gone", "old-gone"])
+        let files = FileIndex(WorktreeFiles(files: ["gone.txt"]))
+        func found(_ query: String) -> [String] { names(Match.mentions(query, sessions: all, files: files)) }
+        #expect(found("") == ["s:b-five", "s:b-four", "s:b-three", "s:b-two", "gone.txt"])
+        // Closed ones once something is typed, or when asked for.
+        #expect(found("gon") == ["s:gone", "gone.txt"])
+        #expect(found("tone") == ["s:b-one"])
+        #expect(found("session:gn") == ["s:gone"])
+        #expect(found("session:") == ["s:b-five", "s:b-four", "s:b-three", "s:b-two"])
+        #expect(all[5].status(now: now) == "ended · now")
+    }
+
+    @Test func referencesAreFound() {
+        func found(_ text: String) -> [String] { Reference.find(in: text).map(\.branch) }
+        #expect(found("ask @session:a/b. (@session:c) x@session:d @session:") == ["a/b", "c"])
+        #expect(found("/compact @session:a").isEmpty)
+        #expect(found("!ls @session:a").isEmpty)
+        #expect(found("`@session:a` @session:b") == ["b"])
+    }
+}
+
+@Suite struct CompletionTests {
+    private let backend = FakeAgents()
+    private let model: AgentModel
+    private let view = ReplyTextView.make(style: RowStyle(Theme()))
+
+    init() {
+        model = AgentModel(
+            project: Project(id: 2, name: "p", path: "/p"), backend: backend, theme: Theme())
+        let completion = model.completion
+        view.onKey = model.press
+        completion.onEdit = { [view] in
+            view.apply($0)
+            completion.type(view.string, caret: view.selectedRange().location)
+        }
+    }
+
+    private func type(_ text: String) {
+        view.insertText(text, replacementRange: view.selectedRange())
+        model.completion.type(view.string, caret: view.selectedRange().location)
+    }
+
+    @Test func aFileIsPickedByKey() async throws {
+        backend.tree = WorktreeFiles(files: ["src/one", "src/two"])
+        model.update([try hosted("a")])
+        type("see @")
+        await until { model.completion.isOpen }
+        #expect(backend.places == [.agent("a")])
+        view.keyDown(with: key(String(UnicodeScalar(NSDownArrowFunctionKey)!)))
+        view.keyDown(with: key("\r"))
+        #expect(view.string == "see @src/two ")
+        #expect(!model.completion.isOpen)
+        #expect(backend.calls.isEmpty)
+        type("@")
+        // Listed again for each one.
+        await until { backend.places.count == 2 }
+        #expect(backend.places.count == 2)
+        view.keyDown(with: key("\u{1B}"))
+        #expect(!model.completion.isOpen)
+        type("o")
+        #expect(model.completion.isOpen)
+    }
+
+    @Test func anotherTabsListIsNotShown() async throws {
+        backend.slashes = SlashCommands(agent: "b", commands: [SlashCommand(name: "one")])
+        model.update([try hosted("a"), try hosted("b")])
+        model.select(.agent("a"))
+        type("/")
+        model.select(.agent("b"))
+        await until { !backend.places.isEmpty }
+        await settle()
+        #expect(model.completion.commands.isEmpty)
+        #expect(!model.completion.isOpen)
+        model.select(.agent("a"))
+        type("")
+        #expect(model.completion.isOpen)
+        await until { !model.completion.commands.isEmpty }
+        #expect(model.completion.lender == "Tb")
+    }
+
+    @Test func aReferenceToNoSessionIsNamed() async throws {
+        backend.closed = [EndedSession(agent: "c", title: "C", branch: "closed", closedAt: 1)]
+        model.update([try hosted("a"), try hosted("b", "idle", #","branch":"fix""#)])
+        model.select(.agent("a"))
+        await until { model.completion.sessions.count == 2 }
+        type("ask @session:fix or @session:clos")
+        #expect(model.completion.unresolved == "clos")
+        type("ed")
+        #expect(model.completion.unresolved == nil)
+        view.branches = model.completion.branches
+        view.highlight()
+        let color = view.textStorage?.attribute(.foregroundColor, at: 5, effectiveRange: nil) as? NSColor
+        #expect(color == NSColor(hex: Theme().accent))
+    }
+}
