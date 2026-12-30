@@ -57,7 +57,7 @@ public struct Conversation {
             return row { $0.kind == .toolCall && $0.toolUseId == call }
         case .requestClosed:
             guard let request = item.requestId else { return .none }
-            outcomes[request.text] = item.outcome ?? ""
+            outcomes[request.text] = Self.outcome(item)
             return row { $0.request?.id == request }
         case .peerHeldClosed:
             guard let key = item.key else { return .none }
@@ -72,6 +72,25 @@ public struct Conversation {
 
     private func row(where matches: (Item) -> Bool) -> Change {
         rows.last(where: matches).map { .row($0.id) } ?? .none
+    }
+
+    /// Whether the row waits for the user: it is drawn as a card.
+    func isWaiting(_ item: Item) -> Bool {
+        (item.request != nil || item.held != nil) && !isClosed(item)
+            && !expanded.contains(item.id + ":away")
+    }
+
+    func isClosed(_ item: Item) -> Bool {
+        let key = item.request?.id.text ?? item.held.map { "held:" + $0.key }
+        return key.map { outcomes[$0] != nil } ?? false
+    }
+
+    private static func outcome(_ item: Item) -> String {
+        let words = [
+            "stopped": "stopped with the turn", "keptPlanning": "kept planning",
+        ]
+        let outcome = item.outcome ?? "answered"
+        return (words[outcome] ?? outcome) + (item.via == "phone" ? " from the phone" : "")
     }
 
     /// Puts the items before the first row there, from a longer history.

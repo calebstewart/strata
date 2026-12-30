@@ -86,7 +86,7 @@ private func until(_ done: () -> Bool) async -> Bool {
         daemon.connect()
         #expect(await until { monitor == "M" })
         #expect(names == ["first"])
-        await #expect(throws: CallError(message: "no project 9")) {
+        await #expect(throws: CallError(message: "no project 9", code: -32001)) {
             try await daemon.open(project: 9)
         }
 

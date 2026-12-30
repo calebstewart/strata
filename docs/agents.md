@@ -455,7 +455,7 @@ When something an agent runs uses too much memory, the kernel kills the largest 
 
 ## On macOS
 
-[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting and prompting one, answering its requests, merging, a pull request, a hand-off. Strata.app has the [agent window](#agent-window) to start, follow and prompt them in. Turn them on with `programs.strata.agents.host.enable`.
+[Hosted agents](#hosted-agents) work from the `strata` command ([#601](https://github.com/calebstewart/strata/issues/601)): starting and prompting one, answering its requests, merging, a pull request, a hand-off. Strata.app has the [agent window](#agent-window) to start, follow, prompt and answer them in. Turn them on with `programs.strata.agents.host.enable`.
 
 The agent window has Linux's layout, status strip and conversation, and is an ordinary window that AeroSpace tiles. Strata has a Dock icon while one is open. What it does differently:
 
@@ -464,7 +464,9 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - `Cmd+1` is the first session. The project's own tab, with its intake conversation, is not there.
 - It opens on a session that needs you, else on the one last active.
 - Scrolling up to the oldest message loads earlier ones, up to 2,000.
-- A request shows where the agent asked it, but is answered with `strata agent answer` for now. A held message shows too, and cannot be delivered from the window yet.
+- A request is answered on its card, as on Linux, and the card shows the tool's whole input, not only the command or path. The reply box answers a question that asks one thing.
+- A plan is read as text on its card, and can be approved once all of it is there. `Cmd+Enter` (or `Ctrl+Enter`) approves it, and Enter keeps planning.
+- There is no design viewer, so a request to show a design can only be dismissed.
 - Not there yet: Changes, Delete…, the list of closed sessions, changing the model or mode, suggested replies, and in the reply box `/`, `@` and attachments. A prompt sent mid-turn is counted under the box, not listed.
 
 What else differs from Linux:

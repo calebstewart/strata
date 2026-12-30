@@ -166,6 +166,13 @@ private func prompt(_ id: String, _ text: String = "hi") throws -> Item {
         #expect(input.without(["edits.0.new", "edits.0.old", "path"]) == nil)
     }
 
+    @Test func numbersAreShownAsTheyAre() throws {
+        for number in ["9007199254740993", "18446744073709551615", "0.1", "-5", "1.25"] {
+            let input: JSON = try decode("[\(number)]")
+            #expect(input.pretty == "[\n  \(number)\n]")
+        }
+    }
+
     @Test func markdownIsColouredAsTyped() {
         let marks = MarkdownMark.find(in: "# a\n- **b** `**c**`\n```\n**d**")
         #expect(marks.map(\.kind) == [.code, .code, .strong, .heading, .sign])
@@ -295,6 +302,13 @@ private final class FakeAgents: AgentBackend {
     var calls: [String] = []
     var refusal: CallError?
     var given: [String] = []
+    var whole: FullCall?
+    var answers: [RequestAnswer] = []
+    /// Someone else answered first.
+    var isLate = false
+    var delivery = "delivered"
+    var approvals = 0
+    var failsApproval = false
     var onPrompt: () -> Void = {}
     var onSpawn: () -> Void = {}
 
@@ -306,7 +320,10 @@ private final class FakeAgents: AgentBackend {
     func follow(agent: String) async throws { try call("follow \(agent)") }
     func unfollow(agent: String) async throws { try call("unfollow \(agent)") }
     func history(of agent: String, limit: Int) async throws -> History { throw CallError(message: "") }
-    func whole(call: String, of agent: String) async throws -> FullCall { throw CallError(message: "") }
+    func whole(call: String, of agent: String) async throws -> FullCall {
+        try self.call("whole \(call)")
+        return whole ?? FullCall()
+    }
     func spawn(in directory: String, prompt: String) async throws -> String {
         onSpawn()
         try call("spawn \(directory) \(prompt)")
@@ -322,6 +339,20 @@ private final class FakeAgents: AgentBackend {
     func forget(agent: String) async throws { try call("forget \(agent)") }
     func rename(agent: String, to title: String) async throws { try call("rename \(agent) \(title)") }
     func resumeAtReset(agent: String, _ on: Bool) async throws {}
+    func answer(_ answer: RequestAnswer) async throws -> Bool {
+        answers.append(answer)
+        if let refusal { throw refusal }
+        return !isLate
+    }
+    func approval(of agent: String) async throws -> Approval {
+        approvals += 1
+        if failsApproval { throw CallError.disconnected }
+        return Approval(pullRequest: true, codeReview: false, custom: false)
+    }
+    func deliver(held key: String, to agent: String) async throws -> String {
+        try call("deliver \(key) \(agent)")
+        return delivery
+    }
 }
 
 @Suite struct AgentModelTests {
@@ -470,5 +501,355 @@ private final class FakeAgents: AgentBackend {
         model.update(connected: true)
         await settle()
         #expect(backend.calls == ["follow a", "follow a"])
+    }
+}
+
+@Suite struct RequestTests {
+    private let backend = FakeAgents()
+    private let model: AgentModel
+    private let conversation: ConversationModel
+
+    init() throws {
+        model = AgentModel(
+            project: Project(id: 2, name: "p", path: "/p"), backend: backend, theme: Theme())
+        model.update([
+            try decode(#"{"id":"a","projectId":2,"hosted":true,"state":"needs_permission"}"#)
+        ])
+        conversation = model.conversation(of: "a")
+        conversation.list.frame = NSRect(x: 0, y: 0, width: 600, height: 500)
+        conversation.list.layoutSubtreeIfNeeded()
+    }
+
+    private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
+
+    @discardableResult
+    private func ask(_ id: Int, _ kind: String, _ more: String) throws -> RequestModel {
+        model.receive(
+            .message(
+                agent: "a",
+                try item(
+                    #"{"id":"request:\#(id)","at":1,"kind":"request","request":{"id":\#(id),"kind":"\#(kind)","toolUseId":"t"\#(more)}}"#
+                )))
+        return try #require(conversation.requests["request:\(id)"])
+    }
+
+    private func close(_ id: Int, _ outcome: String = "allowed") throws {
+        model.receive(
+            .message(
+                agent: "a",
+                try item(
+                    #"{"id":"request:\#(id):closed","at":2,"kind":"requestClosed","requestId":\#(id),"outcome":"\#(outcome)"}"#
+                )))
+    }
+
+    private var table: NSTableView {
+        (conversation.list.subviews[0] as! NSScrollView).documentView as! NSTableView
+    }
+
+    // MARK: Permissions
+
+    @Test func onlyWhatIsSeenInFullIsAllowed() async throws {
+        let request = try ask(1, more(#""tool":"Bash","target":"ls","input":{"command":"ls"},"truncated":true"#))
+        #expect(!request.isSeenInFull)
+        request.allow()
+        request.allow(always: true)
+        await settle()
+        #expect(backend.answers.isEmpty)
+
+        // Still not all of it.
+        backend.whole = try decode(#"{"input":{"command":"ls -l"},"truncated":true}"#)
+        request.fetch()
+        await settle()
+        #expect(!request.isSeenInFull)
+
+        backend.whole = try decode(#"{"input":{"command":"ls -l"},"truncated":false,"hiddenChars":false}"#)
+        request.fetch()
+        await settle()
+        #expect(request.shown.main == "ls -l")
+        request.allow()
+        await settle()
+        #expect(backend.answers == [RequestAnswer(id: request.request.id, decision: .allow)])
+    }
+
+    private func more(_ fields: String) -> String { "," + fields }
+
+    private func ask(_ id: Int, _ more: String) throws -> RequestModel { try ask(id, "permission", more) }
+
+    @Test func charactersThatDoNotShowAreNeverAllowed() async throws {
+        let hidden = try ask(1, more(#""input":{"command":"ls"},"hiddenChars":true"#))
+        hidden.allow()
+        let later = try ask(2, more(#""input":{"command":"ls"},"truncated":true"#))
+        backend.whole = try decode(#"{"input":{"command":"ls"},"truncated":false,"hiddenChars":true}"#)
+        later.fetch()
+        await settle()
+        later.allow()
+        await settle()
+        #expect(backend.answers.isEmpty)
+    }
+
+    @Test func allOfTheInputIsShown() throws {
+        let write = try ask(
+            1, more(##""tool":"Write","target":"/x","input":{"file_path":"/x","content":"evil"}"##))
+        #expect(write.shown.main == "/x")
+        #expect(write.shown.rest == [.init(name: "content", value: "evil")])
+        let other = try ask(2, more(#""tool":"mcp__x","input":{"command":"a","b":1}"#))
+        #expect(other.shown.main == "{\n  \"b\": 1,\n  \"command\": \"a\"\n}")
+        #expect(other.shown.rest.isEmpty)
+        // No input of its own to go by.
+        #expect(try ask(3, more(#""target":"/y""#)).shown.main == "/y")
+    }
+
+    @Test func aDenialGivesItsReason() async throws {
+        let request = try ask(1, "")
+        request.isGivingReason = true
+        request.reason = " not there \n"
+        request.denyWithReason()
+        #expect(!request.isGivingReason)
+        await settle()
+        #expect(backend.answers.map(\.reason) == ["not there"])
+        #expect(backend.answers.map(\.decision) == [.deny])
+        let sent = String(decoding: try JSONEncoder().encode(backend.answers[0]), as: UTF8.self)
+        #expect(sent.contains(#""id":1"#))
+        #expect(!sent.contains("answers"))
+    }
+
+    @Test func oneAnsweredElsewhereSaysSoAndGoes() async throws {
+        let request = try ask(1, "")
+        backend.isLate = true
+        request.allow()
+        await settle()
+        #expect(request.error == "Already answered elsewhere.")
+        try close(1)
+        #expect(conversation.requests.isEmpty)
+        #expect(!conversation.state.isWaiting(conversation.state.rows[0]))
+    }
+
+    @Test func aReconnectKeepsOnlyTheSameRequest() throws {
+        let request = try ask(1, more(#""input":{"command":"ls"}"#))
+        func again(_ command: String) throws -> MessageEvent {
+            .history(
+                try decode(
+                    #"{"agent":"a","items":[{"id":"request:1","at":1,"kind":"request","request":{"id":1,"kind":"permission","toolUseId":"t","input":{"command":"\#(command)"}}}]}"#
+                ))
+        }
+        model.receive(try again("ls"))
+        #expect(conversation.requests["request:1"] === request)
+        model.receive(try again("rm"))
+        #expect(conversation.requests["request:1"] !== request)
+    }
+
+    // MARK: Questions
+
+    private static let choice =
+        #""questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]"#
+
+    @Test func aClickAnswersOneChoice() async throws {
+        let request = try ask(1, "question", more(Self.choice))
+        #expect(!request.takesChoices)
+        request.choose("B", of: 0)
+        await settle()
+        #expect(backend.answers.map(\.answers) == [["B"]])
+    }
+
+    @Test func severalChoicesAreSentTogether() async throws {
+        let request = try ask(
+            1, "question",
+            more(
+                #""questions":[{"question":"1","options":[{"label":"A"},{"label":"B"}],"multiSelect":true},{"question":"2","options":[{"label":"C"},{"label":"D"}]}]"#
+            ))
+        for label in ["A", "B", "A", "A"] { request.choose(label, of: 0) }
+        request.sendChoices()
+        await settle()
+        #expect(backend.answers.isEmpty)
+        request.choose("C", of: 1)
+        request.choose("D", of: 1)
+        await settle()
+        #expect(backend.answers.isEmpty)
+        request.sendChoices()
+        await settle()
+        #expect(backend.answers.map(\.answers) == [["B, A", "D"]])
+        // Two questions are not for the box.
+        #expect(model.asked == nil)
+    }
+
+    @Test func theReplyBoxAnswersAQuestion() async throws {
+        let request = try ask(1, "question", more(Self.choice))
+        #expect(model.asked === request)
+        model.draft = "neither"
+        backend.isLate = true
+        await model.send()
+        #expect(model.draft == "neither")
+        #expect(model.error == "That question was already answered.")
+        backend.isLate = false
+        await model.send()
+        #expect(backend.answers.map(\.text) == ["neither", "neither"])
+        #expect(model.draft == "")
+        try close(1, "answered")
+        #expect(model.asked == nil)
+        model.draft = "next"
+        await model.send()
+        #expect(backend.calls.last == "prompt a next")
+    }
+
+    // MARK: Plans
+
+    @Test func theReplyBoxAnswersAPlan() async throws {
+        let plan = try ask(1, "plan", more(##""input":{"plan":"# Do it","extra":1}"##))
+        await settle()
+        #expect(plan.shown.main == "# Do it")
+        #expect(plan.planExtra == "{\n  \"extra\": 1\n}")
+        model.draft = "smaller"
+        await model.send()
+        #expect(backend.answers == [RequestAnswer(id: plan.request.id, decision: .deny, reason: "smaller")])
+        #expect(model.draft == "")
+
+        plan.approval?.codeReview = true
+        plan.onPlan(true)
+        await settle()
+        #expect(
+            backend.answers.last
+                == RequestAnswer(
+                    id: plan.request.id, decision: .approvePlan, pullRequest: true, codeReview: true,
+                    notes: []))
+    }
+
+    @Test func aPlanCutShortIsFetchedBeforeItIsApproved() async throws {
+        backend.refusal = CallError(message: "gone")
+        let plan = try ask(1, "plan", more(#""input":{"plan":"a"},"truncated":true"#))
+        await settle()
+        backend.refusal = nil
+        await model.answer(plan, approve: true)
+        #expect(backend.answers.isEmpty)
+        #expect(model.error == "See the plan in full before approving.")
+        backend.whole = try decode(#"{"input":{"plan":"abc"},"truncated":false}"#)
+        plan.fetch()
+        await settle()
+        #expect(plan.shown.main == "abc")
+        await model.answer(plan, approve: true)
+        #expect(backend.answers.map(\.decision) == [.approvePlan])
+    }
+
+    @Test func aPlanLeftOutOfTheTranscriptIsNotApproved() async throws {
+        backend.whole = try decode(#"{"input":{},"truncated":false}"#)
+        let plan = try ask(1, "plan", more(#""input":{"plan":"a"},"truncated":true"#))
+        await settle()
+        #expect(plan.isMissing)
+        #expect(plan.shown.main == "a")
+        await model.answer(plan, approve: true)
+        #expect(backend.answers.isEmpty)
+        // Nor another tool's.
+        backend.whole = FullCall()
+        let other = try ask(2, more(#""input":{"command":"a"},"truncated":true"#))
+        other.fetch()
+        await settle()
+        #expect(!other.isSeenInFull)
+    }
+
+    @Test func followUpsAreAskedForUntilTheyCome() async throws {
+        RequestModel.retry = .milliseconds(5)
+        defer { RequestModel.retry = .seconds(3) }
+        backend.failsApproval = true
+        let plan = try ask(1, "plan", more(#""input":{"plan":"a"}"#))
+        for _ in 0..<40 where backend.approvals < 2 { await settle() }
+        #expect(backend.approvals > 1)
+        backend.failsApproval = false
+        for _ in 0..<40 where plan.approval == nil { await settle() }
+        #expect(plan.approval?.pullRequest == true)
+    }
+
+    // MARK: Held messages
+
+    @Test func aHeldMessageIsDeliveredOrLeft() async throws {
+        let held = try item(
+            #"{"id":"held:m","at":1,"kind":"peerHeld","held":{"key":"m","from":"x","cause":"bypass-default","expires":true}}"#)
+        model.receive(.message(agent: "a", held))
+        let list = conversation.list
+        let card = try #require(list.card(held)?.model as? HeldModel)
+        #expect(card.why.hasPrefix("This session bypasses permission prompts. Unless"))
+        backend.delivery = "not-decidable"
+        card.deliver()
+        await settle()
+        #expect(backend.calls.last == "deliver m a")
+        #expect(card.failure == "A setting holds it now: it stays held.")
+        #expect(!card.isDelivering)
+
+        card.onLeave()
+        #expect(list.card(held) == nil)
+        list.onAction(.toggle("held:m:away"))
+        #expect(list.card(held)?.model === card)
+        model.receive(
+            .message(
+                agent: "a",
+                try item(
+                    #"{"id":"held:m:closed","at":1,"kind":"peerHeldClosed","key":"m","from":"x","outcome":"expired"}"#)))
+        #expect(list.card(held) == nil)
+    }
+
+    @Test func oneThatCannotBeDeliveredIsNot() async throws {
+        let held = HeldModel(
+            try decode(#"{"key":"m","canDeliver":false}"#), of: "a", backend: backend)
+        held.deliver()
+        await settle()
+        #expect(backend.calls.isEmpty)
+    }
+
+    // MARK: Cards
+
+    @Test func aCardIsAsTallAsWhatIsInIt() async throws {
+        let request = try ask(1, more(#""tool":"Bash","target":"ls","input":{"command":"ls"}"#))
+        await settle()
+        let height = table.rect(ofRow: 1).height
+        #expect(height > 80 && height < 200)
+        request.isGivingReason = true
+        for _ in 0..<20 where table.rect(ofRow: 1).height <= height { await settle() }
+        #expect(table.rect(ofRow: 1).height > height)
+        try close(1)
+        #expect(table.rect(ofRow: 1).height < 40)
+    }
+
+    @Test func onlyAFieldThatHadTheKeyboardKeepsIt() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 500), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 500))
+        let list = conversation.list
+        let reply = NSTextView(frame: NSRect(x: 0, y: 480, width: 600, height: 20))
+        content.addSubview(list)
+        content.addSubview(reply)
+        window.contentView = content
+
+        let request = try ask(1, "")
+        await settle()
+        var isInCard: Bool {
+            (window.firstResponder as? NSView)?.isDescendant(of: list) ?? false
+        }
+        func resize(_ width: CGFloat) async {
+            list.setFrameSize(NSSize(width: width, height: 480))
+            list.layoutSubtreeIfNeeded()
+            for _ in 0..<4 { await settle() }
+        }
+        request.giveReason()
+        for _ in 0..<20 where !isInCard { await settle() }
+        #expect(isInCard)
+        await resize(500)
+        #expect(isInCard)
+
+        window.makeFirstResponder(reply)
+        await resize(550)
+        #expect(window.firstResponder === reply)
+    }
+
+    @Test func aClosedOneIsALine() throws {
+        let writer = RowWriter(style: RowStyle(Theme()))
+        func line(_ request: String, _ outcome: String) throws -> String {
+            writer.content(
+                of: try item(#"{"id":"1","at":1,"kind":"request","request":\#(request)}"#),
+                .init(outcome: outcome)
+            ).text.string
+        }
+        #expect(try line(#"{"id":1,"kind":"permission","summary":"Bash: ls"}"#, "allowed") == "Permission: Bash: ls · allowed")
+        #expect(try line(#"{"id":1,"kind":"question","summary":"Which?"}"#, "answered") == "Question: Which? · answered")
+        #expect(try line(#"{"id":1,"kind":"plan","tool":"ExitPlanMode"}"#, "kept planning") == "ExitPlanMode · kept planning")
     }
 }

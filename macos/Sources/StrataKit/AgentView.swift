@@ -515,6 +515,9 @@ private struct Composer: View {
 
     private static let mostLines: CGFloat = 8
 
+    /// Mauve while it answers what the agent asked.
+    private var tone: String { model.asked == nil ? theme.accent : theme.attention }
+
     private var stops: Bool { model.isBusy && !model.isReadOnly && isEmpty }
     private var isEmpty: Bool {
         model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -535,6 +538,7 @@ private struct Composer: View {
         ReplyBox(
             text: $model.draft, height: $height, tab: model.selected, isReadOnly: model.isReadOnly,
             style: RowStyle(theme), onSubmit: { Task { await model.send() } },
+            onApprove: { if let plan = model.plan { Task { await model.answer(plan, approve: true) } } },
             onEscape: model.interrupt, onFocusChange: { isFocused = $0 }, onReady: onReply
         )
         .overlay(alignment: .topLeading) {
@@ -550,7 +554,7 @@ private struct Composer: View {
         .overlay(alignment: .bottomTrailing) { button.padding(8) }
         .overlay {
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color(hex: isFocused ? theme.accent : theme.surfaceHigh))
+                .strokeBorder(Color(hex: isFocused ? tone : theme.surfaceHigh))
         }
     }
 
@@ -567,26 +571,33 @@ private struct Composer: View {
                 )
                 .frame(width: 28, height: 28)
                 .background(
-                    Color(hex: isActive && !stops ? theme.accent : theme.surfaceHigh),
+                    Color(hex: isActive && !stops ? tone : theme.surfaceHigh),
                     in: .rect(cornerRadius: 8))
         }
         .buttonStyle(.plain)
         .disabled(!isActive)
         .opacity(isActive ? 1 : 0.6)
-        .accessibilityLabel(stops ? "Stop turn" : "Send")
+        .accessibilityLabel(stops ? "Stop turn" : sends.capitalized)
     }
 
     private var placeholder: String {
         guard let agent = model.agent else {
             return model.selected == .new ? "What should the new agent do?" : ""
         }
-        return agent.isHosted ? "Reply…" : "Continues in a terminal."
+        guard agent.isHosted else { return "Continues in a terminal." }
+        guard let asked = model.asked else { return "Reply…" }
+        return asked.kind == .question
+            ? "Answer the question…"
+            : asked.isOwnDesign ? "What should change in the design?" : "What should change in the plan?"
     }
 
     private var hints: some View {
         HStack(spacing: 16) {
             if !model.isReadOnly {
-                key("Enter", model.selected == .new ? "start" : "send")
+                key("Enter", sends)
+                if let plan = model.plan {
+                    key("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan")
+                }
                 key("Shift+Enter", "new line")
                 if model.isBusy { key("Esc", "stop turn") }
             }
@@ -600,6 +611,14 @@ private struct Composer: View {
         .lineLimit(1)
         .padding(.horizontal, 4)
         .frame(height: 16)
+    }
+
+    /// What Enter does.
+    private var sends: String {
+        if model.selected == .new { return "start" }
+        guard let asked = model.asked else { return "send" }
+        return asked.kind == .question
+            ? "answer" : asked.isOwnDesign ? "keep designing" : "keep planning"
     }
 
     private var status: String {

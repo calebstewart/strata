@@ -18,14 +18,49 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
     }
 
     nonisolated struct Request: Decodable, Equatable, Sendable {
+        nonisolated struct Question: Decodable, Equatable, Sendable {
+            nonisolated struct Option: Decodable, Equatable, Sendable {
+                var label: String
+                var description: String?
+            }
+
+            var question: String?
+            var header: String?
+            var options: [Option]?
+            var multiSelect: Bool?
+        }
+
         var id: Number
         var kind: String?
         var summary: String?
+        var toolUseId: String?
+        var tool: String?
+        var input: JSON?
+        /// The tool runs with more than `input` shows.
+        var truncated: Bool?
+        /// `input` has characters that do not show.
+        var hiddenChars: Bool?
+        /// The command, path or address it acts on.
+        var target: String?
+        var title: String?
+        var description: String?
+        var blockedPath: String?
+        var decisionReason: String?
+        var questions: [Question]?
+        /// A helper agent in the session asks.
+        var subagent: Bool?
+        var canAlwaysAllow: Bool?
+        /// The plan is the design the agent has open.
+        var ownDesign: Bool?
     }
 
     nonisolated struct Held: Decodable, Equatable, Sendable {
         var key: String
         var from: String?
+        var cause: String?
+        /// Claude Code drops it after a while.
+        var expires: Bool?
+        var canDeliver: Bool?
     }
 
     nonisolated struct Attachment: Decodable, Equatable, Sendable {
@@ -33,8 +68,13 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
     }
 
     /// A number or a string, by where it comes from.
-    nonisolated struct Number: Decodable, Hashable, Sendable {
+    nonisolated struct Number: Codable, Hashable, Sendable {
         var text: String
+
+        func encode(to encoder: any Encoder) throws {
+            var value = encoder.singleValueContainer()
+            if let number = Int(text) { try value.encode(number) } else { try value.encode(text) }
+        }
 
         init(from decoder: any Decoder) throws {
             let value = try decoder.singleValueContainer()
@@ -125,7 +165,8 @@ nonisolated struct Block: Decodable, Equatable, Sendable {
 nonisolated enum JSON: Decodable, Equatable, Sendable {
     case null
     case bool(Bool)
-    case number(Double)
+    /// Exact: a `Double` would show another number for a long one.
+    case number(Decimal)
     case string(String)
     case array([JSON])
     case object([String: JSON])
@@ -136,7 +177,7 @@ nonisolated enum JSON: Decodable, Equatable, Sendable {
             self = .null
         } else if let bool = try? value.decode(Bool.self) {
             self = .bool(bool)
-        } else if let number = try? value.decode(Double.self) {
+        } else if let number = try? value.decode(Decimal.self) {
             self = .number(number)
         } else if let string = try? value.decode(String.self) {
             self = .string(string)
@@ -199,7 +240,7 @@ nonisolated enum JSON: Decodable, Equatable, Sendable {
         case .null: return "null"
         case .bool(let value): return value ? "true" : "false"
         case .number(let value):
-            return Int(exactly: value).map(String.init) ?? String(value)
+            return "\(value)"
         case .string(let text): return Self.quoted(text)
         case .array(let items):
             if items.isEmpty { return "[]" }
@@ -266,6 +307,7 @@ public nonisolated struct FullCall: Decodable, Equatable, Sendable {
     var output: String?
     var isError: Bool?
     var truncated: Bool?
+    var hiddenChars: Bool?
     var code: [Item.Code]?
     var spans: [Span]?
 }
