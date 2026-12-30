@@ -332,6 +332,7 @@ final class FakeAgents: AgentBackend {
     var onStart: () async -> Void = {}
     var onDismiss: () -> Void = {}
     var fromIntake: Set<String> = []
+    let github = FakeIssues()
 
     private func call(_ name: String) throws {
         calls.append(name)

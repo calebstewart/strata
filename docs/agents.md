@@ -470,7 +470,9 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - `Cmd+V` attaches an image, or files copied in the Finder. `Cmd+Shift+S` (or `Ctrl+Shift+S`) scales down the images that are too big.
 - `Cmd+Up` goes from the reply box to the queued prompts, since macOS often takes `Ctrl+Up` for Mission Control. `Option+Up` and `Option+Down` move one.
 - A closed session is reopened from the palette, with "Reopen" or "Search conversations…".
-- Not there yet: Changes, Delete…, the list of closed sessions and suggested replies, and in project intake the list of GitHub issues. A reference to a session is plain text in the conversation, and so is the line that says a proposal was started.
+- Not there yet: Changes, Delete…, the list of closed sessions and suggested replies. A reference to a session is plain text in the conversation, and so is the line that says a proposal was started.
+- [Open issues](#project-intake) are listed on the project's tab as on Linux. A card you edited is kept when you open another issue's, or start a conversation: its row says **edited**, and a click on that brings it back. A line above the list has those whose issue is no longer listed. **Start** on a row does nothing for half a second after the rows move, and shows an edited card instead of starting it.
+- strata reads GitHub with `gh`'s token: `programs.gh.package`'s if home-manager has it, else the `gh` your login shell (`zsh -l`) finds. A `GH_TOKEN` or `GITHUB_TOKEN` counts only if that shell sets it, so not one from `~/.zshrc`.
 - Project intake cannot show a GitHub change or a message to a session that the orchestrator proposes, so you cannot approve either yet ([#635](https://github.com/calebstewart/strata/issues/635)). A message leaves its turn waiting for your answer, which looks like a turn that never ends: `Esc` or **Stop turn** ends it, and nothing is sent.
 - Ending an intake conversation (Park, Close, Start, or resuming an idea in the window) first puts the prompts that still wait in it back in the reply box.
 
