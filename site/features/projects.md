@@ -39,9 +39,9 @@ Projects get their colours in order, and a colour is freed when its project clos
 
 ## On macOS
 
-A project has an AeroSpace workspace of its own, and the same keys go between them. The status line is there too, on every monitor: a slot per project, then cyan for work to review, red for a failed agent and mauve for one that needs you.
+A project has an AeroSpace workspace of its own, and the same keys go between them. The status line is there too, on every monitor: a slot per project, then cyan for work to review, red for a failed agent, mauve for one that needs you, and the battery on a Mac that has one.
 
-On a display with a notch, macOS puts no windows beside the camera housing. strata uses that strip for the project's name and the time, and the project names fade in there when the pointer rests on it.
+On a display with a notch, macOS puts no windows beside the camera housing. strata uses that strip for the project's name, the battery's charge and the time, and the project names fade in there when the pointer rests on it.
 
 - **An empty project opens a terminal**, not its agent window.
 - **Terminals aren't restored** after a restart.

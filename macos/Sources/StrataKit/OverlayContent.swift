@@ -11,7 +11,7 @@ nonisolated struct OverlayContent: Equatable {
         /// Cut short where it does not fit, and what follows it is not.
         var name: String
         var tail = ""
-        /// How many windows a project has.
+        /// How many windows a project has, or how long the battery lasts.
         var hint: String?
 
         var id: StatusSegment.Key { segment.key }
@@ -109,7 +109,7 @@ nonisolated struct OverlayContent: Equatable {
         isConnected = source.isConnected
         // Without the daemon nothing else is known to be so.
         if isConnected {
-            tabs = Self.tabs(source, on: monitor)
+            tabs = Self.tabs(source, on: monitor, battery: battery)
             chips = Self.chips(source.agents, now: now)
         }
         tiles = [
@@ -122,10 +122,12 @@ nonisolated struct OverlayContent: Equatable {
 
     // MARK: the status line
 
-    static func tabs(_ source: Source, on name: String) -> [Tab] {
+    static func tabs(_ source: Source, on name: String, battery: Battery? = nil) -> [Tab] {
         // Both name a monitor as macOS does, equal ones with a number.
         let monitor = source.monitors.first { $0.name == name }
-        return StatusSegment.all(projects: source.projects, monitor: monitor, agents: source.agents)
+        return StatusSegment.all(
+            projects: source.projects, monitor: monitor, agents: source.agents, battery: battery
+        )
             .map { segment in
                 switch segment {
                 case .project(let id, _, _):
@@ -143,6 +145,8 @@ nonisolated struct OverlayContent: Equatable {
                     return waiting.count == 1
                         ? Tab(segment: segment, name: title(of: waiting[0]), tail: " needs you")
                         : Tab(segment: segment, name: "\(waiting.count) agents", tail: " need you")
+                case .battery(let battery):
+                    return Tab(segment: segment, name: "\(battery.percent)%", hint: battery.detail)
                 }
             }
     }

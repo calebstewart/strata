@@ -50,16 +50,17 @@ The status line is 3px along the top of every monitor, or directly above the win
 - **Cyan**: an agent finished, and you have not reviewed its work yet.
 - **Red**: an agent failed.
 - **Pulsing mauve**: an agent needs you. It is steady with macOS's Reduce Motion on.
+- **The battery**, at the right end on a Mac that has one: grey, and filled from the right as far as it is charged. It is green while plugged in, yellow below 20% and red below 10%.
 
-It is empty while the daemon is not running, and gone on a monitor that shows an app in macOS's full screen. It has no battery or camera segment as on Linux.
+It is empty while the daemon is not running, and gone on a monitor that shows an app in macOS's full screen. It has no camera segment as on Linux.
 
 ### Beside the notch
 
-macOS puts no windows beside the camera housing. There the strip above the line is black, with the project this display shows on the left and the date and time on the right.
+macOS puts no windows beside the camera housing. There the strip above the line is black, with the project this display shows on the left, and the battery's charge, the date and the time on the right. The charge turns yellow and red when the line does.
 
 ### Names on hover
 
-Rest the pointer on the line, or that strip, for a moment and it shows the names of its parts: each project with its number of windows, and how many agents are to review, failed or need you. Click a project to show it. In the strip the names fade in where the project and the time were, on both sides of the notch and never under it. On other displays they slide down over the top of the windows, as on Linux, and leave when the pointer does. Where names have little room, the number of windows goes first.
+Rest the pointer on the line, or that strip, for a moment and it shows the names of its parts: each project with its number of windows, how many agents are to review, failed or need you, and the battery's charge with the time left. Click a project to show it. In the strip the names fade in where the project and the time were, on both sides of the notch and never under it. On other displays they slide down over the top of the windows, as on Linux, and leave when the pointer does. Where names have little room, the number of windows and the battery's time left go first.
 
 While the menu bar shows, there is no strip and nothing to hover: the line is just under the menu bar on a display with a notch.
 

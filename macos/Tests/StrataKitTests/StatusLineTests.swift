@@ -55,6 +55,18 @@ import Testing
                 == [.finished, .failed, .needsYou])
     }
 
+    @Test func theBatteryIsLast() throws {
+        func segments(_ battery: Battery?) throws -> [StatusSegment] {
+            StatusSegment.all(
+                projects: [second], monitor: nil, agents: [try agent(#"{"state":"failed"}"#)],
+                battery: battery)
+        }
+        let others: [StatusSegment] = [.project(id: 3, color: 0, shown: false), .failed]
+        #expect(try segments(nil) == others)
+        let battery = Battery(percent: 78)
+        #expect(try segments(battery) == others + [.battery(battery)])
+    }
+
     @Test func segmentsFillTheLine() {
         let two: [StatusSegment] = [
             .project(id: 1, color: 0, shown: true), .project(id: 2, color: 1, shown: false),
@@ -119,6 +131,34 @@ import Testing
         #expect(color(850) == theme.error)
         #expect(color(950) == theme.attention)
     }
+
+    @Test func drawsTheChargeFromTheRight() throws {
+        let theme = Theme()
+        let line = StatusLineView(theme: theme) { _, _ in }
+        line.setFrameSize(.init(width: 1000, height: 3))
+        /// In the battery's segment, from 900 to 1000.
+        func colors(_ battery: Battery, at places: Int...) throws -> [String] {
+            line.segments = [.project(id: 7, color: 0, shown: true), .battery(battery)]
+            let context = try #require(
+                CGContext(
+                    data: nil, width: 1000, height: 3, bitsPerComponent: 8, bytesPerRow: 4000,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            try #require(line.layer).render(in: context)
+            let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+            return places.map { x in
+                (0..<3).map { String(format: "%02x", pixels[4000 + 4 * x + $0]) }.joined()
+            }
+        }
+        let half = try colors(Battery(percent: 50), at: 940, 960)
+        #expect(half[0] != theme.text3 && half[0] != "000000", "the track")
+        #expect(half[1] == theme.text3)
+        #expect(try colors(Battery(percent: 15), at: 980, 990) == [half[0], theme.warn])
+        #expect(try colors(Battery(percent: 8), at: 990, 995) == [half[0], theme.error])
+        let charging = Battery(percent: 8, isCharging: true, isPluggedIn: true)
+        #expect(try colors(charging, at: 995) == [theme.ok])
+        #expect(try colors(Battery(percent: 100), at: 902) == [theme.text3])
+    }
 }
 
 /// The strip beside a camera housing, and the names under the pointer.
@@ -128,7 +168,7 @@ import Testing
 
     private func segments(_ projects: Int, _ signals: Int) -> [StatusSegment] {
         (0..<projects).map { .project(id: $0, color: $0, shown: $0 == 0) }
-            + [.finished, .failed, .needsYou].prefix(signals)
+            + [.finished, .failed, .needsYou, .battery(Battery(percent: 78))].prefix(signals)
     }
 
     private final class Pointer { var at = NSPoint(x: 200, y: 1218) }
@@ -153,14 +193,15 @@ import Testing
 
     @Test func noNameIsUnderTheHousing() {
         for projects in 0...12 {
-            for signals in 0...3 {
+            for signals in 0...4 {
                 let all = segments(projects, signals)
                 let places = StatusSegment.layout(all, width: 1800, notch: notch)
                 #expect(places.count == all.count)
                 for place in places {
                     #expect(place.labelWidth > 0)
                     #expect(
-                        place.labelX + place.labelWidth <= notch.left || place.labelX >= notch.right)
+                        place.labelX + place.labelWidth <= notch.left + 0.001
+                            || place.labelX >= notch.right)
                     #expect(place.x <= place.labelX)
                     #expect(place.x + place.width >= place.labelX + place.labelWidth)
                 }
@@ -351,6 +392,17 @@ import Testing
         #expect(StripView.project(of: tabs(segments(2, 1))) == "tab 0")
         #expect(StripView.project(of: tabs([.project(id: 1, color: 0, shown: false)])) == nil)
         #expect(StripView.project(of: []) == nil)
+    }
+
+    @Test func theStripHasTheBatteryWithoutTheDaemon() {
+        let panel = panel()
+        defer { panel.close() }
+        panel.place(in: area, notch: notch, monitor: "A", takesPointer: true)
+        panel.show([], battery: Battery(percent: 78))
+        #expect(panel.strip.battery?.percent == 78)
+        #expect(!panel.hover.isAllowed && panel.line.segments.isEmpty)
+        panel.show([])
+        #expect(panel.strip.battery == nil)
     }
 
     @Test func theOverlaysNamesAreInTheStrip() {

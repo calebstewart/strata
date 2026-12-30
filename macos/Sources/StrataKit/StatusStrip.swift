@@ -90,14 +90,16 @@ final class StatusHover {
 @Observable
 final class StripModel {
     var tabs: [OverlayContent.Tab] = []
+    /// `nil` without one.
+    var battery: Battery?
     var width = 0.0
     var notch: Notch?
     /// The names show.
     var isOpen = false
 }
 
-/// The strip beside a camera housing, which no window can use: the project
-/// and the time, and under the pointer the overlay's tabs.
+/// The strip beside a camera housing, which no window can use: the project,
+/// the battery and the time, and under the pointer the overlay's tabs.
 struct StripView: View {
     let model: StripModel
     let theme: Theme
@@ -127,6 +129,14 @@ struct StripView: View {
                 .frame(width: notch.left, alignment: .leading)
             Spacer(minLength: 0)
             HStack(spacing: 10) {
+                if let battery = model.battery {
+                    Text(verbatim: "\(battery.percent)%").monospacedDigit()
+                        .foregroundStyle(
+                            battery.isLow
+                                ? Color(hex: battery.textColor(theme.onBlack, normal: theme.text3))
+                                : .white.opacity(0.65))
+                        .accessibilityLabel("Battery \(battery.percent)%")
+                }
                 Text(verbatim: Self.date(now)).foregroundStyle(.white.opacity(0.65))
                 Text(verbatim: TimerRequest.clock(now)).monospacedDigit()
             }

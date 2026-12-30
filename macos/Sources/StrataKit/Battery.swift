@@ -22,6 +22,25 @@ nonisolated struct Battery: Equatable, Sendable {
             .compactMap(Battery.init).first
     }
 
+    /// Calls `act` whenever macOS has something new to say of the battery, for
+    /// as long as the app runs. Nothing is asked in between.
+    @MainActor static func watch(_ act: @escaping @MainActor () -> Void) {
+        final class Watch {
+            let act: @MainActor () -> Void
+            init(_ act: @escaping @MainActor () -> Void) { self.act = act }
+        }
+        let watch = Unmanaged.passRetained(Watch(act))
+        let source = IOPSNotificationCreateRunLoopSource(
+            { context in
+                guard let context else { return }
+                let watch = Unmanaged<Watch>.fromOpaque(context).takeUnretainedValue()
+                // It is on the main run loop.
+                MainActor.assumeIsolated { watch.act() }
+            }, watch.toOpaque())
+        guard let source = source?.takeRetainedValue() else { return watch.release() }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+    }
+
     init(
         percent: Int, isCharging: Bool = false, isFull: Bool = false, isPluggedIn: Bool = false,
         minutes: Int? = nil
@@ -60,4 +79,17 @@ nonisolated struct Battery: Equatable, Sendable {
 
     var isLow: Bool { !isPluggedIn && percent < 20 }
     var isCritical: Bool { !isPluggedIn && percent < 10 }
+
+    /// 0 to 1.
+    var level: Double { min(1, max(0, Double(percent) / 100)) }
+
+    /// Of its words: `normal`, but for a low charge.
+    func textColor(_ theme: Theme, normal: String) -> String {
+        isCritical ? theme.error : isLow ? theme.warn : normal
+    }
+
+    /// Of its part of the status line (shell/Battery.qml).
+    func lineColor(_ theme: Theme) -> String {
+        isPluggedIn ? theme.ok : textColor(theme, normal: theme.text3)
+    }
 }

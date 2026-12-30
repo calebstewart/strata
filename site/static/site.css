@@ -628,6 +628,7 @@ code, pre, .mono { font-family: var(--font-mono); }
 .ill .nstrip > span:last-child small { font: inherit; color: color-mix(in srgb, white 65%, black); margin: 0 10px 0 0; }
 .ill .nstrip b { font-weight: 500; } .ill .nstrip u { text-decoration: none; font-weight: 400; color: var(--text-2); }
 .ill .nstrip .at { color: var(--attention); font-weight: 400; }
+.ill .nstrip .bat { margin-left: 14px; }
 .ill .nstrip.sf { background: var(--surface); }
 .ill .mwins { display: grid; grid-template-columns: 1.5fr 1fr; gap: 1px; background: var(--muted); }
 .ill .mwins .win { min-width: 0; }

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// What the status line of one monitor shows, from left to right: the open
-/// projects, and then what the agents want.
+/// projects, then what the agents want, and the battery.
 nonisolated enum StatusSegment: Equatable, Sendable {
     /// Bright on the monitor that shows it, dim on the others.
     case project(id: Int, color: Int?, shown: Bool)
@@ -11,11 +11,13 @@ nonisolated enum StatusSegment: Equatable, Sendable {
     case failed
     /// An agent waits for the user. The only one that moves.
     case needsYou
+    /// As much of it is filled as the battery is, from the right.
+    case battery(Battery)
 
     /// One layer each, so that a change fades.
     enum Key: Hashable, Sendable {
         case project(Int)
-        case finished, failed, needsYou
+        case finished, failed, needsYou, battery
     }
 
     var key: Key {
@@ -24,10 +26,13 @@ nonisolated enum StatusSegment: Equatable, Sendable {
         case .finished: .finished
         case .failed: .failed
         case .needsYou: .needsYou
+        case .battery: .battery
         }
     }
 
-    static func all(projects: [Project], monitor: AeroSpace.Monitor?, agents: [Agent]) -> [Self] {
+    static func all(
+        projects: [Project], monitor: AeroSpace.Monitor?, agents: [Agent], battery: Battery? = nil
+    ) -> [Self] {
         // An open project keeps its colour, so its place is kept too. Home and
         // a closed project on show have none, and come last.
         let slots =
@@ -42,11 +47,14 @@ nonisolated enum StatusSegment: Equatable, Sendable {
         if agents.contains(where: \.isFinished) { signals.append(.finished) }
         if agents.contains(where: \.hasFailed) { signals.append(.failed) }
         if agents.contains(where: \.needsYou) { signals.append(.needsYou) }
+        if let battery { signals.append(.battery(battery)) }
         return slots + signals
     }
 
     static let gap = 2.0
-    /// The width of an agents' segment, as a share of the line.
+    /// Of the empty part of the battery's segment, in the theme's `muted`.
+    static let trackOpacity = 0.4
+    /// The width of an agents' segment, and of the battery's, as a share of the line.
     static let share = 0.1
 
     /// Where a segment is on the line, and where its name goes: the same, but
@@ -58,8 +66,8 @@ nonisolated enum StatusSegment: Equatable, Sendable {
         var labelWidth: Double
     }
 
-    /// Where each of `segments` is. The agents' are at the right end, and the
-    /// projects share the rest.
+    /// Where each of `segments` is. The agents' and the battery's are at the
+    /// right end, and the projects share the rest.
     static func layout(_ segments: [Self], width: Double, notch: Notch? = nil) -> [Place] {
         let projects = segments.count { if case .project = $0 { true } else { false } }
         let signals = Double(segments.count - projects)
@@ -81,7 +89,7 @@ nonisolated enum StatusSegment: Equatable, Sendable {
     }
 
     /// No name is under the housing: the projects fill the space left of it,
-    /// and then what the agents leave of the right. The line, which is below
+    /// and then what the others leave of the right. The line, which is below
     /// it, has no hole.
     private static func layout(
         projects: Int, signals: Int, of signal: Double, width: Double, around notch: Notch
@@ -156,6 +164,7 @@ public final class StatusLine {
     private let open: (Int, String) -> Void
     private var panels: [StatusPanel] = []
     private var source = OverlayContent.Source()
+    private var battery = Battery.read()
 
     /// While the menu bar shows, its menus are to be reached: the line takes
     /// no pointer, and beside a camera housing there is only the line.
@@ -185,7 +194,15 @@ public final class StatusLine {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.place() }
         }
+        Battery.watch { [weak self] in self?.readBattery() }
         place()
+    }
+
+    private func readBattery() {
+        let now = Battery.read()
+        guard now != battery else { return }
+        battery = now
+        draw()
     }
 
     /// Without the daemon the line is empty: what it showed may be wrong.
@@ -220,7 +237,10 @@ public final class StatusLine {
 
     private func draw() {
         for panel in panels {
-            panel.show(source.isConnected ? OverlayContent.tabs(source, on: panel.line.monitor) : [])
+            panel.show(
+                source.isConnected
+                    ? OverlayContent.tabs(source, on: panel.line.monitor, battery: battery) : [],
+                battery: battery)
         }
     }
 }
@@ -342,10 +362,12 @@ final class StatusPanel: StripPanel {
         peek.place(in: area)
     }
 
-    func show(_ tabs: [OverlayContent.Tab]) {
+    /// The strip has the battery beside the time, also without the daemon.
+    func show(_ tabs: [OverlayContent.Tab], battery: Battery? = nil) {
         line.segments = tabs.map(\.segment)
         peek.target.segments = line.segments
         if strip.tabs != tabs { strip.tabs = tabs }
+        if strip.battery != battery { strip.battery = battery }
         if peek.model.tabs != tabs { peek.model.tabs = tabs }
         allow()
     }
@@ -459,6 +481,7 @@ final class StatusLineView: SegmentTarget {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.frame = frame
+            if case .battery(let battery) = segment { fill(layer, to: battery) }
             CATransaction.commit()
             layer.backgroundColor = color(of: segment)
             if case .project(_, _, false) = segment {
@@ -474,6 +497,16 @@ final class StatusLineView: SegmentTarget {
         }
     }
 
+    /// The rest of `layer` is the track.
+    private func fill(_ layer: CALayer, to battery: Battery) {
+        let charge = layer.sublayers?.first ?? CALayer()
+        let width = layer.bounds.width * battery.level
+        charge.frame = CGRect(
+            x: layer.bounds.width - width, y: 0, width: width, height: layer.bounds.height)
+        charge.backgroundColor = NSColor(hex: battery.lineColor(theme)).cgColor
+        if charge.superlayer == nil { layer.addSublayer(charge) }
+    }
+
     private func color(of segment: StatusSegment) -> CGColor {
         let color =
             switch segment {
@@ -481,6 +514,7 @@ final class StatusLineView: SegmentTarget {
             case .finished: Color(hex: theme.notify)
             case .failed: Color(hex: theme.error)
             case .needsYou: Color(hex: theme.attention)
+            case .battery: Color(hex: theme.muted).opacity(StatusSegment.trackOpacity)
             }
         return NSColor(color).cgColor
     }

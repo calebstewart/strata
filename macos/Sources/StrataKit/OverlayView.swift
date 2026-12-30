@@ -198,27 +198,40 @@ struct TabRow: View {
             case .finished: Color(hex: theme.notify)
             case .failed: Color(hex: theme.error)
             case .needsYou: Color(hex: theme.attention)
+            case .battery: Color(hex: theme.muted).opacity(StatusSegment.trackOpacity)
             }
         return color
+            .overlay(alignment: .trailing) {
+                if case .battery(let battery) = tab.segment {
+                    Color(hex: battery.lineColor(theme)).frame(width: place.width * battery.level)
+                }
+            }
             .frame(width: place.width, height: notch == nil && isShown(tab) ? 5 : StatusLine.height)
             .offset(x: place.x, y: notch?.height ?? 0)
     }
 
     private func label(_ tab: OverlayContent.Tab) -> some View {
-        Group {
+        let words = ViewThatFits(in: .horizontal) {
+            words(tab, hint: tab.hint)
+            words(tab, hint: nil)
+        }
+        return Group {
             if notch == nil {
-                words(tab, hint: tab.hint).frame(height: 28)
+                words.frame(height: 28)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    words(tab, hint: tab.hint)
-                    words(tab, hint: nil)
-                }
-                .padding(.bottom, hasLine ? StatusLine.height : 0)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                words
+                    .padding(.bottom, hasLine ? StatusLine.height : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
         .contentShape(.rect)
+    }
+
+    /// Of its hint. "full in 1h 35m" is too wide for a laptop's display in the
+    /// monospaced one.
+    private func font(of tab: OverlayContent.Tab) -> Font {
+        if case .battery = tab.segment { .system(size: 12).monospacedDigit() } else { StrataKit.hint }
     }
 
     private func words(_ tab: OverlayContent.Tab, hint: String?) -> some View {
@@ -229,6 +242,7 @@ struct TabRow: View {
             case .finished: theme.text2
             case .failed: theme.error
             case .needsYou: theme.attention
+            case .battery(let battery): battery.textColor(theme, normal: theme.text2)
             }
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             HStack(spacing: 0) {
@@ -238,7 +252,7 @@ struct TabRow: View {
             .font(.system(size: 14, weight: isShown ? .medium : .regular))
             .foregroundStyle(Color(hex: color)).layoutPriority(1)
             if let hint {
-                Text(verbatim: hint).font(StrataKit.hint).foregroundStyle(Color(hex: theme.text3))
+                Text(verbatim: hint).font(font(of: tab)).foregroundStyle(Color(hex: theme.text3))
             }
         }
         .lineLimit(1)
