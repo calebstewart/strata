@@ -280,7 +280,7 @@ final class AskModel {
     private(set) var isAnswered = false
     private(set) var error: String?
     /// Why it cannot be answered any more. It is there for what was typed.
-    fileprivate(set) var gone: String?
+    private(set) var gone: String?
     /// The daemon said that it waits, and has been there since.
     private(set) var isCurrent = true
     private(set) var wasCutOff = false
@@ -316,7 +316,10 @@ final class AskModel {
 
     var hasTitle: Bool { write?.action != nil && write?.title != nil }
     var hasText: Bool { message != nil || write?.action != nil && write?.body != nil }
-    var hasTyped: Bool { title != loaded.title || text != loaded.text }
+    var isEdited: Bool {
+        title != loaded.title || text != loaded.text || labels != write?.labels ?? []
+            || recipient != message?.to.agent ?? ""
+    }
 
     var target: IntakeMessage.Target? {
         message.flatMap { message in ([message.to] + message.targets).first { $0.agent == recipient } }
@@ -346,9 +349,24 @@ final class AskModel {
 
     private static func trim(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// Takes out what was pasted and cannot be seen, and says so. Whether
+    /// there was any: the user looks at what is left before it goes.
+    private func takeOutHidden() -> Bool {
+        func count(_ text: String) -> Int { text.unicodeScalars.count }
+        let seen = (title: title.visible, text: text.visible)
+        let hidden = count(title) - count(seen.title) + count(text) - count(seen.text)
+        guard hidden > 0 else { return false }
+        (title, text) = seen
+        error =
+            (hidden == 1 ? "1 character that cannot be seen was" : "\(hidden) characters that cannot be seen were")
+            + " taken out of your text. Nothing has gone yet: look at it, and try again."
+        arrived = .now
+        return true
+    }
+
     /// The card as it is, to send, unless it may not be now.
     func begin(in project: Int) -> Answer? {
-        guard isReady, isSettled else { return nil }
+        guard isReady, isSettled, !takeOutHidden() else { return nil }
         isApproving = true
         error = nil
         switch ask {
@@ -393,6 +411,10 @@ final class AskModel {
         if cutOff { wasCutOff = true }
     }
 
+    /// It stays only for what was typed. What its last answer came to says
+    /// to try again, which no longer holds.
+    func go(_ why: String) { (gone, error) = (why, nil) }
+
     /// The daemon says that it waits.
     func confirm() { (isCurrent, wasCutOff, isUncertain) = (true, false, false) }
 
@@ -423,6 +445,8 @@ final class IntakeCards {
     /// The state of each session of the project, in a terminal too.
     private(set) var states: [String: String] = [:]
     @ObservationIgnored fileprivate var receipt: GithubReceipt?
+    /// The card that was shown last, a proposal's or one of intake's.
+    @ObservationIgnored fileprivate weak var shown: AnyObject?
     /// A click before the receipt came was not for its buttons.
     @ObservationIgnored var receiptArrived = ContinuousClock.now
 
@@ -441,10 +465,33 @@ extension AgentModel {
     /// The GitHub change or message shown above the reply box.
     var ask: AskModel? { selected == .intake ? cards.ask.flatMap { $0.isAnswered ? nil : $0 } : nil }
 
-    /// How the last ones ended. A card goes before them.
+    /// How the last ones ended. A card goes before them, but an issue's only
+    /// before the receipt it is from.
     var receipts: (github: GithubReceipt?, message: MessageReceipt?) {
-        guard selected == .intake, ask == nil, card == nil, let part = intake.part else { return (nil, nil) }
-        return (part.githubReceipt, part.messageReceipt)
+        selected == .intake ? intakeReceipts : (nil, nil)
+    }
+
+    /// Those of the project's tab, whether or not it is the one shown.
+    private var intakeReceipts: (github: GithubReceipt?, message: MessageReceipt?) {
+        guard cards.ask.map(\.isAnswered) ?? true, let part = intake.part else { return (nil, nil) }
+        guard let card = card(on: .intake) else { return (part.githubReceipt, part.messageReceipt) }
+        guard case .issue(let issue, _) = card.source else { return (nil, nil) }
+        return (part.githubReceipt?.filed == issue.issue ? nil : part.githubReceipt, part.messageReceipt)
+    }
+
+    /// Call it when another card may be shown. A key or a click until now was
+    /// not for one that comes up, also when it was only behind another.
+    func noteShownCard() {
+        let shown: AnyObject? = ask ?? card
+        guard shown !== cards.shown else { return }
+        // The keyboard would go with an issue's card that is only hidden.
+        if let hidden = cards.issue, hidden === cards.shown, hidden.hasKeyboard {
+            hidden.hasKeyboard = false
+            if selected == .intake { onFocus() }
+        }
+        cards.shown = shown
+        (shown as? AskModel)?.arrived = .now
+        (shown as? ProposalModel)?.arrived = .now
     }
 
     private var pendingAsk: Ask? {
@@ -459,6 +506,7 @@ extension AgentModel {
     /// `isNews`: the daemon has just told of the conversation.
     func updateAsk(isNews: Bool = false) {
         updateReceipt()
+        defer { noteShownCard() }
         let agent = intake.part?.agent
         if let ask = cards.ask {
             if agent == ask.agent, pendingAsk == ask.ask {
@@ -470,16 +518,22 @@ extension AgentModel {
             // The user parked or closed it, or answered.
             let isMeant = ask.isAnswered || intake.isChanging && agent != ask.agent
             let why = why(ask)
-            if !isMeant, ask.hasTyped {
+            if !isMeant, ask.isEdited {
                 let verb = ask.message == nil ? "approved" : "sent"
-                return ask.gone = why ?? "The orchestrator asks for something else now: this can no longer be \(verb)."
+                return ask.go(why ?? "The orchestrator asks for something else now: this can no longer be \(verb).")
             }
-            if !isMeant, let why, !isTold(ask) { say(why, on: .intake) }
             cards.ask = nil
             // The keyboard would go with it.
             if ask.hasKeyboard { onFocus() }
+            showPendingAsk()
+            if !isMeant, let why, !isTold(ask) { say(why, on: .intake) }
+        } else {
+            showPendingAsk()
         }
-        if let agent, let pending = pendingAsk { cards.ask = AskModel(pending, of: agent) }
+    }
+
+    private func showPendingAsk() {
+        if let agent = intake.part?.agent, let pending = pendingAsk { cards.ask = AskModel(pending, of: agent) }
     }
 
     /// Why a card went, or `nil` if another took its place.
@@ -489,15 +543,14 @@ extension AgentModel {
                 ? ask.loss
                 : "The conversation ended: " + (ask.message == nil ? "nothing was posted." : "nothing was sent.")
         }
-        if pendingAsk != nil, !ask.wasCutOff { return nil }
-        let told = ask.message == nil ? part.githubReceipt?.text : part.messageReceipt?.text
-        return told ?? ask.loss
+        if let told = ask.message == nil ? part.githubReceipt?.text : part.messageReceipt?.text { return told }
+        return pendingAsk != nil && !ask.wasCutOff ? nil : ask.loss
     }
 
-    /// Its receipt says it.
+    /// Its receipt says it, where the user sees it.
     private func isTold(_ ask: AskModel) -> Bool {
         guard let part = intake.part, part.agent == ask.agent else { return false }
-        return ask.message == nil ? part.githubReceipt != nil : part.messageReceipt != nil
+        return ask.message == nil ? intakeReceipts.github != nil : intakeReceipts.message != nil
     }
 
     private func updateReceipt() {
@@ -562,9 +615,6 @@ extension AgentModel {
     func dismiss(_ ask: AskModel) {
         guard cards.ask === ask, ask.gone != nil else { return }
         cards.ask = nil
-        // What comes up now was not there to be clicked.
-        cards.issue?.arrived = .now
-        for card in proposals.values { card.arrived = .now }
         updateAsk()
         onFocus()
     }
@@ -591,6 +641,9 @@ extension AgentModel {
         guard let issue = receipt.filed, let part = intake.part, part.githubReceipt == receipt,
             cards.opening == nil, .now - cards.receiptArrived >= ProposalModel.grace
         else { return }
+        if editing, let open = cards.issue, open.isEdited || !open.isIdle {
+            return say("Start or close the card above first: it has your edits.", on: .intake)
+        }
         let point = IntakePoint(agent: part.agent, prompts: part.prompts ?? 0)
         cards.opening = issue
         defer { cards.opening = nil }
@@ -606,6 +659,7 @@ extension AgentModel {
             if editing {
                 // They went on meanwhile.
                 if intake.part?.githubReceipt == receipt { cards.issue = card }
+                noteShownCard()
             } else {
                 card.arrived = .now - ProposalModel.grace
                 await start(card, inBackground: false)

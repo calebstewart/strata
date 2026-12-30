@@ -12,6 +12,7 @@ struct AgentView: View {
     /// The reply box has the keyboard.
     @State private var isReplying = false
     @State private var isDropping = false
+    @State private var isLow = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,11 +29,12 @@ struct AgentView: View {
                         CompletionList(completion: model.completion, theme: theme, onPick: model.onFocus)
                     }
                 }
-            CardDock(model: model, theme: theme).layoutPriority(1)
+            CardDock(model: model, theme: theme, isLow: isLow).layoutPriority(1)
             Composer(
                 model: model, theme: theme, isFocused: $isReplying, isDropping: $isDropping,
                 onReply: onReply)
         }
+        .onGeometryChange(for: Bool.self, of: { $0.size.height < 480 }) { isLow = $0 }
         .overlay { if isDropping, model.takesFiles { DropHint(theme: theme) } }
         .dropDestination(for: URL.self) { files, _ in
             guard model.takesFiles else { return false }

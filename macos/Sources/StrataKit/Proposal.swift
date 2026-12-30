@@ -155,11 +155,14 @@ final class ProposalModel {
 
 extension AgentModel {
     /// The proposal shown above the reply box.
-    var card: ProposalModel? {
-        if ask != nil { return nil }
-        let agent = selected == .intake ? intake.part?.agent : agent?.isHosted == true ? agent?.id : nil
-        return agent.flatMap { proposals[$0] }.flatMap { $0.isSpent ? nil : $0 }
-            ?? (selected == .intake ? cards.issue : nil)
+    var card: ProposalModel? { card(on: selected) }
+
+    func card(on tab: Tab) -> ProposalModel? {
+        let isIntake = tab == .intake
+        if isIntake, let ask = cards.ask, !ask.isAnswered { return nil }
+        let agent = agent(on: tab)
+        let id = isIntake ? intake.part?.agent : agent?.isHosted == true ? agent?.id : nil
+        return id.flatMap { proposals[$0] }.flatMap { $0.isSpent ? nil : $0 } ?? (isIntake ? cards.issue : nil)
     }
 
     func updateProposals(of agents: [Agent]) {
@@ -220,6 +223,7 @@ extension AgentModel {
             card.started()
             if case .issue(let issue, _) = card.source { cards.sessions[issue.issue] = id }
             if cards.issue === card { cards.issue = nil }
+            noteShownCard()
             if hadKeyboard { onFocus() }
             // Not when the user has gone elsewhere, or started another.
             if inBackground || number != starts || selected != tab {
@@ -249,7 +253,7 @@ extension AgentModel {
             cards.issue = nil
             return onFocus()
         }
-        attempt(on: tab(of: card.agent)) { backend in
+        attempt(on: tab(of: card.agent)) { [self] backend in
             do {
                 switch card.source {
                 case .intake(let project):
@@ -259,6 +263,7 @@ extension AgentModel {
                 case .issue: break
                 }
                 card.closed(proposal, true)
+                noteShownCard()
             } catch {
                 let isThere = card.proposal == proposal
                 card.closed(proposal, false)

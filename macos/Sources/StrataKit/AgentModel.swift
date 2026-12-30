@@ -472,6 +472,7 @@ public final class AgentModel {
         intake.update(agents)
         cards.update(agents, of: project)
         updateProposals(of: mine)
+        noteShownCard()
         for id in Set(conversations.keys).union(before.compactMap(\.id))
         where !(mine + intake.agents).contains(where: { $0.id == id }) {
             conversations[id] = nil
@@ -625,6 +626,7 @@ public final class AgentModel {
         if selected != tab {
             selected = tab
         }
+        noteShownCard()
         showCompletion()
         showQueue()
         onFocus()

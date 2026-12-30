@@ -407,6 +407,8 @@ struct AskCard: View {
 struct ReceiptCards: View {
     let model: AgentModel
     let theme: Theme
+    /// It scrolls with a card.
+    var isInCard = false
 
     var body: some View {
         let (github, message) = model.receipts
@@ -442,7 +444,7 @@ struct ReceiptCards: View {
         .padding(.vertical, 12)
         .background(Color(hex: theme.surface), in: .rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(hex: theme.surfaceHigh)) }
-        .padding(.horizontal, ConversationList.margin)
+        .padding(.horizontal, isInCard ? 0 : ConversationList.margin)
         .padding(.bottom, 8)
         .accessibilityElement(children: .contain)
     }

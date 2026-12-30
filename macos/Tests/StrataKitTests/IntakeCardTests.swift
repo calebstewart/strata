@@ -142,7 +142,7 @@ private let dropped = #"{"agent":null,"status":"dropped","text":"Not sent: the o
         try part(message: message(1, "a\\u200b\\udb40\\udc41b\\u202e \\u2764\\ufe0f\\u200d\\ud83d\\udd25 \\ud83d\\ude00\\u200d\\u200d\\ufe0f\\u200d.\\u001b[31m"))
         let ask = try ask()
         #expect(ask.text == "ab \u{2764}\u{FE0F}\u{200D}\u{1F525} \u{1F600}\u{200D}.[31m")
-        #expect(ask.hidden == 7 && !ask.hasTyped)
+        #expect(ask.hidden == 7 && !ask.isEdited)
         await model.approve(ask)
         #expect(backend.calls.first?.contains("\u{200B}") == false)
     }
@@ -292,6 +292,9 @@ private let dropped = #"{"agent":null,"status":"dropped","text":"Not sent: the o
         model.update(connected: false)
         model.update(connected: true)
         try part(message: message(1, at: 2, "Other"))
+        // Whom it was to go to was changed, which is not lost unsaid.
+        #expect(model.ask === old && old.gone != nil)
+        model.dismiss(old)
         let new = try ask()
         #expect(new !== old && new.recipient == "a" && new.text == "Other")
         await model.approve(old)
@@ -363,6 +366,119 @@ private let dropped = #"{"agent":null,"status":"dropped","text":"Not sent: the o
         #expect(model.card == nil && model.ask != nil)
         model.select(.agent("a"))
         #expect(model.ask == nil && model.receipts.github == nil)
+    }
+
+    @Test func aLabelTakenOffIsAnEdit() throws {
+        try part(write: create)
+        let old = try ask()
+        old.remove(label: "ui")
+        try part(write: close)
+        #expect(model.ask === old && old.gone != nil)
+    }
+
+    @Test func whatIsPastedUnseenIsTakenOutFirst() async throws {
+        try part(message: message())
+        let ask = try ask()
+        ask.text = "a\u{200B}b\u{E0041}"
+        await model.approve(ask)
+        #expect(backend.calls.isEmpty && ask.text == "ab" && ask.isIdle)
+        #expect(ask.error?.hasPrefix("2 characters") == true)
+        // The second press of two.
+        await model.approve(ask)
+        #expect(backend.calls.isEmpty)
+        ask.arrived = .now - .seconds(1)
+        await model.approve(ask)
+        #expect(backend.calls == [#"send {"id":1,"project":2,"text":"ab","to":"a"}"#])
+    }
+
+    @Test func whatIsGoneDoesNotSayToTryAgain() async throws {
+        try part(write: create)
+        let ask = try ask()
+        ask.text = "mine\u{200B}"
+        await model.approve(ask)
+        #expect(ask.error != nil)
+        try part(write: close)
+        #expect(model.ask === ask && ask.gone != nil && ask.error == nil)
+    }
+
+    // MARK: An issue's card behind another
+
+    /// Opened from the receipt, there for long enough, and edited.
+    private func issueCard() async throws -> ProposalModel {
+        await model.openIssue(of: try receipt(), editing: true)
+        let card = try #require(model.card)
+        card.brief = "mine"
+        card.arrived = .now - .seconds(1)
+        return card
+    }
+
+    @Test func aCardThatComesBackHasJustCome() async throws {
+        let proposal = #"{"title":"T","branch":"b","brief":"x","model":null,"proposedAt":1}"#
+        let card = try await issueCard()
+        let long = ContinuousClock.now - .seconds(9)
+        card.arrived = long
+        func isFresh() -> Bool {
+            defer { card.arrived = long }
+            return model.card === card && card.arrived != long
+        }
+        // A message that was sent, one that was dropped, a proposal, a tab.
+        try part(receipt: filed, message: message())
+        await model.approve(try ask())
+        #expect(isFresh())
+        try part(receipt: filed, message: message(2))
+        try part(receipt: filed, sent: dropped)
+        #expect(isFresh())
+        try part(receipt: filed, proposal: proposal)
+        #expect(model.card !== card)
+        model.close(try #require(model.card))
+        await settle()
+        #expect(isFresh())
+        try part(receipt: filed, proposal: proposal.replacing("1}", with: "2}"))
+        try part(receipt: filed)
+        #expect(isFresh())
+        model.select(.agent("a"))
+        model.select(.intake)
+        #expect(isFresh())
+        // Told of again, it was there all along.
+        try part(receipt: filed)
+        #expect(!isFresh())
+        #expect(backend.started.isEmpty)
+    }
+
+    @Test func anotherReceiptShowsBesideAnIssuesCard() async throws {
+        let card = try await issueCard()
+        #expect(model.receipts.github == nil)
+        try part(receipt: filed, message: message())
+        try part(receipt: filed, sent: dropped)
+        #expect(model.card === card && model.receipts.message?.status == "dropped")
+        #expect(model.receipts.github == nil && model.error == nil)
+        try part(write: create)
+        try part(receipt: unknown)
+        #expect(model.card === card && model.receipts.github?.ok == false && model.error == nil)
+    }
+
+    @Test func aReceiptBehindACardIsSaid() throws {
+        try part(message: message())
+        try part(write: create, sent: dropped)
+        #expect(model.ask?.write != nil && model.receipts.message == nil)
+        #expect(model.error?.contains("turn ended") == true)
+    }
+
+    @Test func aHiddenCardGivesUpTheKeyboard() async throws {
+        let card = try await issueCard()
+        card.hasKeyboard = true
+        let before = focused.count
+        try part(receipt: filed, message: message())
+        #expect(focused.count == before + 1 && !card.hasKeyboard)
+    }
+
+    @Test func anEditedCardIsNotReplacedByAnother() async throws {
+        let card = try await issueCard()
+        let other = filed.replacing("352", with: "353")
+        try part(receipt: other)
+        model.cards.receiptArrived = .now - .seconds(1)
+        await model.openIssue(of: try #require(model.receipts.github), editing: true)
+        #expect(model.card === card && card.brief == "mine" && model.error != nil)
     }
 
     // MARK: Receipts
