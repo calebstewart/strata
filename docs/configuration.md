@@ -958,7 +958,7 @@ The status line is 3px along the top of every monitor:
 - **Red**: an agent failed.
 - **Pulsing mauve**: an agent needs you. It is steady with macOS's Reduce Motion on.
 
-It is empty while the daemon is not running. It has no labels to hover for, and no battery or camera segment as on Linux.
+It is empty while the daemon is not running, and gone on a monitor that shows an app in macOS's full screen. It has no labels to hover for, and no battery or camera segment as on Linux.
 
 With `macos.hideMenuBar`, Strata turns on macOS's own "automatically hide the menu bar" and makes the bar transparent, so that the pointer at the top edge does not show it. The menus still open from the keyboard (`Ctrl+F2`), and "Show or hide the menu bar" in the palette brings the bar back until Strata next starts. The transparency is a private macOS call: if an update of macOS breaks it, the bar shows when the pointer reaches the top. Auto-hide stays on when you turn the option off or remove Strata: turn it off under System Settings › Menu Bar.
 

@@ -91,6 +91,14 @@ import Testing
         #expect(opened == ["8 on B"], "a double click opens once")
     }
 
+    @Test func findsTheDisplaysInFullScreen() {
+        func display(_ name: String, _ type: Int) -> [String: Any] {
+            ["Display Identifier": name, "Current Space": ["type": type], "Spaces": []]
+        }
+        #expect(SkyLight.fullScreen(in: [display("A", 0), display("B", 4)]) == ["B"])
+        #expect(SkyLight.fullScreen(in: [["Display Identifier": "A"]]).isEmpty)
+    }
+
     @Test func drawsItsColours() throws {
         let theme = Theme()
         let line = StatusLineView(theme: theme) { _, _ in }
