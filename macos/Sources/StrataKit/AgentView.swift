@@ -25,6 +25,8 @@ struct AgentView: View {
                     hasDesign: model.hasDesign, onDesign: model.focusDesign)
             }
             if let review = model.review {
+                // It tells what waits for an answer.
+                let _ = model.conversation(of: review.agent)
                 ReviewView(review: review, error: model.error, theme: theme).id(ObjectIdentifier(review))
             } else {
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -621,7 +623,7 @@ private struct Composer: View {
             groups: model.noteGroups, isWriting: model.isWritingNote, isWritingReview: model.isWritingReview,
             kept: model.keptNotes,
             clearsByKey: model.draft.isEmpty && !model.isReadOnly, isLocked: model.isReadOnly, theme: theme,
-            onTake: model.take, onDrop: model.drop, onShowReview: { model.showChanges(true) })
+            onTake: model.take, onDrop: model.drop, onShowReview: model.showReviewDraft)
     }
 
     private var box: some View {

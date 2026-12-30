@@ -117,6 +117,19 @@ private let a = file(
     hunk(10, 11, [" x", "+y"]))
 private let b = file("src/b.rs", hunk(5, 5, [" use b;", "+use c;"]))
 
+/// The same numbers in every run.
+private struct Seeded: RandomNumberGenerator {
+    var state: UInt64 = 628
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
 @Suite struct DiffLinesTests {
     private func lines(_ text: [String]) -> DiffLines { DiffLines(file("f", hunk(1, 1, text))) }
 
@@ -156,6 +169,85 @@ private let b = file("src/b.rs", hunk(5, 5, [" use b;", "+use c;"]))
         #expect(old.follow(0...1, to: lines([" a {", "+x", " one", " }"])) == nil)
         #expect(old.follow(0...6, to: old) == 0...6)
         #expect(old.follow(0...0, to: lines([])) == nil)
+    }
+
+    @Test func linesFarFromTheChangesStay() {
+        // Repeated text between two edits far apart.
+        let text = (0..<2000).map { [" fn f\($0 / 4)() {", " let a = 1;", " done();", " }"][$0 % 4] }
+        var edited = text
+        (edited[5], edited[1900]) = ("+changed", "+changed too")
+        let (old, new) = (lines(text), lines(edited))
+        for range in [1001...1004, 1003...1003, 4...4, 1901...1999] {
+            #expect(old.follow(range, to: new) == range, "\(range)")
+        }
+        #expect(old.follow(5...5, to: new) == nil && old.follow(4...6, to: new) == nil)
+        edited.insert(contentsOf: ["+x", "+y", "+z"], at: 1000)
+        #expect(old.follow(1003...1003, to: lines(edited)) == 1006...1006)
+        #expect(old.follow(998...1001, to: lines(edited)) == nil)
+    }
+
+    @Test func whatMayBeAnotherLineIsNotFollowed() {
+        // One of two that are the same went: no one can say which.
+        let two = lines([" start here", " }", " }", " the end"]), one = lines([" start here", " }", " the end"])
+        #expect(two.follow(1...1, to: one) == nil && two.follow(2...2, to: one) == nil)
+        // Beside a line that is known, it is known.
+        #expect(two.follow(0...1, to: one) == 0...1 && two.follow(2...3, to: one) == 1...2)
+        // A brace alone among changed lines may be any.
+        let old = lines([" same line", " alpha {", " }", " beta", " last line"])
+        #expect(old.follow(2...2, to: lines([" same line", " gamma {", " }", " delta", " last line"])) == nil)
+        // The same block once more, somewhere in a text that repeats itself.
+        let period = (0..<3000).map { " line \($0 % 100)" }
+        let more = lines(Array(period[..<1500]) + Array(period[..<100]) + Array(period[1500...]))
+        #expect(lines(period).follow(2000...2000, to: more) == nil)
+    }
+
+    /// Against lines that carry their own number, which is not compared.
+    @Test func noLineIsTakenForAnother() {
+        var random = Seeded()
+        var (right, wrong) = (0, 0)
+        for round in 0..<60 {
+            // Blocks with a name of their own, and the same lines in each.
+            var next = 0
+            func block() -> [(id: Int, text: String)] {
+                next += 1
+                return ([" fn block\(next)() {"] + (0..<Int.random(in: 1...4, using: &random)).map { " step \($0);" } + [" }"])
+                    .enumerated().map { (next * 10 + $0.offset, $0.element) }
+            }
+            let blocks = (0..<(round % 2 == 0 ? 30 : 900)).map { _ in block() }
+            var after = blocks
+            // Apart, from the end: one that takes another's place may be it.
+            for part in (0..<5).reversed() {
+                let at = part * blocks.count / 5 + Int.random(in: 0..<4, using: &random)
+                switch Int.random(in: 0..<4, using: &random) {
+                case 0: after.remove(at: at)
+                case 1: after.insert(block(), at: at)
+                case 2: after[at].insert((-1, " changed \(at)"), at: 1)
+                default: break
+                }
+            }
+            let (old, new) = (blocks.flatMap(\.self), after.flatMap(\.self))
+            let (from, to) = (lines(old.map(\.text)), lines(new.map(\.text)))
+            for index in old.indices {
+                guard let place = from.follow(index...index, to: to)?.lowerBound else { continue }
+                if new[place].id == old[index].id { right += 1 } else { wrong += 1 }
+            }
+        }
+        #expect(wrong == 0 && right > 50_000, "\(right) right, \(wrong) wrong")
+    }
+
+    @Test func manyOldVersionsAreQuick() {
+        let text = (0..<50_000).map { " line \($0 % 100) of many" }
+        let olds = (0..<20).map { version in
+            var text = text
+            (text[5], text[49_000]) = ("+version \(version)", "+other \(version)")
+            return lines(text)
+        }
+        let new = lines(text)
+        let places = stride(from: 1000, to: 48_000, by: 1000).map { $0...($0 + 2) }
+        let time = ContinuousClock().measure {
+            for old in olds { for place in places { #expect(old.follow(place, to: new) == place) } }
+        }
+        #expect(time < .seconds(2), "\(time)")
     }
 
     @Test func aBigRewriteIsQuick() {
@@ -402,6 +494,7 @@ private let b = file("src/b.rs", hunk(5, 5, [" use b;", "+use c;"]))
         // An empty one goes where the click is.
         click(list, row: list.rowOf[0])
         #expect(notes.draft == nil && notes.cursor == 0 && window.firstResponder === list)
+        #expect(!list.rows.contains(.editor))
         list.onClick(.plus(4))
         type("words")
         click(list, row: list.rowOf[0])
@@ -414,6 +507,14 @@ private let b = file("src/b.rs", hunk(5, 5, [" use b;", "+use c;"]))
         click(list, row: row, x: close, clicks: 2)
         click(list, row: row, x: 200)
         #expect(fake.calls.count == 1)
+        // Its card is back when an editor that changed nothing goes.
+        let before = list.rows
+        type("e")
+        #expect(notes.draft?.id != nil && note(review) == nil)
+        click(list, row: list.rowOf[5])
+        #expect(notes.draft == nil && notes.cursor == 5 && list.rows == before)
+        #expect(window.firstResponder === list)
+        window.contentView?.layoutSubtreeIfNeeded()
         click(list, row: row, x: close)
         await until { fake.all.isEmpty }
     }
@@ -478,6 +579,7 @@ private let b = file("src/b.rs", hunk(5, 5, [" use b;", "+use c;"]))
         // The conversation, another session, the daemon, the window.
         model.showChanges(false)
         #expect(model.isWritingReview)
+        await until { window.firstResponder is ReplyTextView }
         model.select(.agent("b"))
         #expect(!model.isWritingReview)
         model.update(connected: false)
@@ -491,6 +593,7 @@ private let b = file("src/b.rs", hunk(5, 5, [" use b;", "+use c;"]))
         // The session goes, and comes back.
         model.update([])
         #expect(reviews.notes.writing.isEmpty)
+        await until { window.firstResponder is ReplyTextView }
         try update(4)
         review = try await reopen()
         #expect(review.notes.text == "half done" && reviews.notes.writing == ["a": .words])
@@ -502,8 +605,181 @@ private let b = file("src/b.rs", hunk(5, 5, [" use b;", "+use c;"]))
     private func reopen() async throws -> ReviewModel {
         model.showChanges(of: "a")
         let review = try #require(model.review)
-        await until { review.diff != nil && review.list.editorHasKeyboard }
+        await until { review.diff != nil && review.list.window === window && window.firstResponder === review.list }
+        #expect(review.list.rows.contains(.editor))
+        type("c")
+        #expect(review.list.editorHasKeyboard)
         return review
+    }
+
+    /// The list has the keyboard, and its keys, beside a note half written.
+    @Test func onlyTheEditorTakesTheKeys() async throws {
+        let review = try await open()
+        let notes = review.notes
+        key("\t")
+        type("jc")
+        type("half")
+        // As a click on the file does.
+        notes.leaveDiff()
+        review.select(review.files[1])
+        review.list.takeKeyboard()
+        type("k")
+        #expect(review.selected?.path == "src/a.rs" && review.list.rows.contains(.editor))
+        #expect(window.firstResponder === review.list)
+        type("jk")
+        key("\t")
+        type("jjjm")
+        #expect(notes.cursor == 3 && notes.text == "half" && review.message?.text.contains("not saved") == true)
+        // Another line's `c` goes to the one there is, and says so.
+        type("c")
+        #expect(field != nil && review.message?.text == DiffNotes.keepsDraft)
+        type("!")
+        #expect(notes.text == "half!")
+        review.list.takeKeyboard()
+        key("\u{1B}")
+        key("\u{1B}")
+        #expect(model.review == nil && notes.text == "half!" && reviews.notes.writing == ["a": .words])
+        // The bar's link goes to it.
+        model.showReviewDraft()
+        await until { review.list.editorHasKeyboard }
+        key("\u{1B}")
+        #expect(notes.draft == nil && window.firstResponder === review.list)
+        // One with nothing in it does not wait in its file.
+        key("\t")
+        type("c")
+        #expect(notes.draft != nil)
+        review.select(review.files[1])
+        #expect(notes.draft == nil && window.firstResponder === review.list)
+        review.select(review.files[0])
+        #expect(!review.list.rows.contains(.editor))
+    }
+
+    @Test func aKeptNoteLocksNothing() async throws {
+        let first = try await open()
+        key("\t")
+        type("c")
+        type("half")
+        model.update([])
+        model.update(connected: true)
+        backend.reviews.unreadable = CallError(message: "no worktree")
+        try update(4)
+        model.showChanges(of: "a")
+        let review = try #require(model.review)
+        #expect(review !== first)
+        await until { review.error != nil && review.list.window === window && window.firstResponder === review.list }
+        #expect(review.notes.text == "half" && !review.notes.isWritingHere)
+        #expect(NotesStrip.away(review.notes)?.contains("src/a.rs line 1") == true)
+        key("\u{1B}")
+        #expect(model.review == nil && review.notes.text == "half")
+        backend.reviews.unreadable = nil
+        #expect(try await reopen().notes.text == "half")
+    }
+
+    /// The editor holds on to the notes, and they to the lines.
+    @Test func aSessionThatGoesLeavesNoEditor() async throws {
+        let review = try await open()
+        key("\t")
+        type("c")
+        type("half")
+        weak var host = review.list.editor?.host
+        #expect(host != nil)
+        model.update([])
+        #expect(review.list.editor == nil && review.notes.draft == nil)
+        await until { host == nil }
+    }
+
+    private static let question = ##"{"id":"request:1","at":1,"kind":"request","request":{"id":1,"kind":"question","agent":"a","toolUseId":"t","tool":"AskUserQuestion","summary":"s","questions":[{"question":"Which?","options":[{"label":"x"},{"label":"y"}]}]}}"##
+
+    @Test func aQuestionIsKnownInAWindowOpenedOnTheChanges() async throws {
+        _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "x")
+        try update(1, state: "waiting_input")
+        let review = try await open()
+        // What it asks is not known yet.
+        #expect(!model.canSendNotes(of: "a"))
+        type("s")
+        await pause()
+        #expect(!backend.calls.contains { $0.hasPrefix("prompt") } && model.review === review)
+        // The window asks for it though only the changes are shown.
+        await until { backend.calls.contains("follow a") }
+        model.receive(.history(try decode(##"{"agent":"a","omitted":0,"items":[\##(Self.question)]}"##)))
+        #expect(model.asked?.kind == .question && !model.canSendNotes(of: "a"))
+        #expect(NotesStrip.what(1, design: 2, goNext: review.notes.goNext()) == "◧ 1 review note for your next prompt, not with your answer")
+        // Closed and opened again.
+        model.close()
+        model.showChanges(of: "a")
+        #expect(model.asked == nil && !model.canSendNotes(of: "a"))
+        // It waits, but for no answer.
+        _ = model.conversation(of: "a")
+        model.receive(.history(try decode(#"{"agent":"a","omitted":0,"items":[]}"#)))
+        #expect(model.canSendNotes(of: "a"))
+        #expect(NotesStrip.what(1, design: 2, goNext: review.notes.goNext()) == "◧ 1 review note and 2 design notes go with your next reply")
+    }
+
+    @Test func aNoteBeingSavedIsWaitedFor() async throws {
+        let review = try await open()
+        key("\t")
+        type("c")
+        type("x")
+        var isHeld = true
+        fake.onCall = { await until { !isHeld } }
+        key("\r")
+        model.showChanges(false)
+        model.draft = "go"
+        await model.send()
+        #expect(model.error == "A note is still being saved. Try again in a moment." && model.draft == "go")
+        #expect(!backend.calls.contains { $0.hasPrefix("prompt") })
+        isHeld = false
+        await until { review.notes.draft == nil }
+        await model.send()
+        #expect(backend.calls.contains("prompt a go"))
+    }
+
+    @Test func aNoteThatCameMeanwhileIsAskedAbout() async throws {
+        let review = try await open()
+        await pause(520)
+        var isHeld = true
+        backend.reviews.onRead = { await until { !isHeld } }
+        type("m")
+        await until { review.checking == .merge }
+        _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "Why c?")
+        isHeld = false
+        await until { review.checking == nil }
+        #expect(review.message?.text.hasPrefix("1 review note not sent. Press m again") == true)
+        await pause()
+        #expect(backend.reviews.calls.isEmpty)
+    }
+
+    @Test func theInboxLooksAtTheNotesAgain() async throws {
+        let inbox = InboxModel(backend: backend, theme: Theme(), reviews: reviews, settling: .milliseconds(100))
+        backend.reviews.stat = .init(files: 1, insertions: 1, deletions: 0)
+        inbox.update(connected: true)
+        var parts = Parts()
+        parts.agents = [
+            try decode(
+                #"{"id":"a","title":"T","projectId":2,"hosted":true,"state":"done","awaitingReview":true,"updatedAt":0,"worktree":"/w","branch":"b"}"#)
+        ]
+        inbox.update(parts)
+        inbox.open()
+        await until { inbox.review.stat(of: "a") != nil }
+        await pause(120)
+        var isHeld = true
+        backend.reviews.onRead = { await until { !isHeld } }
+        inbox.press(.letter("m"))
+        await until { inbox.review.isBusy("a") }
+        _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "Why c?")
+        isHeld = false
+        await until { !inbox.review.isBusy("a") }
+        #expect(inbox.review.message?.text.contains("1 review note not sent. Press m again") == true)
+        await pause()
+        #expect(backend.reviews.calls.isEmpty)
+    }
+
+    @Test func deletingSaysThatNotesGo() async throws {
+        _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "Why c?")
+        model.select(.agent("a"))
+        model.onDelete = { _, _ in }
+        model.delete(.session(try #require(model.agent)))
+        #expect(model.deletion?.lostNotes() == "Lost too: 1 unsent review note.")
     }
 
     @Test func aFailedSaveKeepsTheWords() async throws {

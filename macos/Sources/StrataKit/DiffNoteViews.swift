@@ -80,8 +80,11 @@ extension DiffList {
     /// the rows change around it, with the keyboard and what is composed.
     func show(editor card: UUID?, _ make: () -> AnyView) {
         if editor?.card != card {
+            let hadKeyboard = editorHasKeyboard || isEntering
             editor?.host.view.removeFromSuperview()
-            editor = nil
+            (editor, isEntering) = (nil, false)
+            // Or the keys would go to nothing.
+            if hadKeyboard { takeKeyboard() }
             if let card {
                 let host = CardHost(Card(model: self, view: make())) { [weak self] in self?.resized(card, to: $0) }
                 editor = DiffEditorHost(card: card, host: host, height: host.height(in: editorFrame.width))
@@ -135,15 +138,17 @@ extension DiffList {
         return holder.isDescendant(of: view)
     }
 
-    func focusEditor() {
-        guard let editor, !editorHasKeyboard else { return }
-        if takeEditor() { return }
+    func enterEditor() {
+        guard let editor, !editorHasKeyboard, !isEntering, !takeEditor() else { return }
+        isEntering = true
         // SwiftUI makes its field a moment later.
         Task { [weak self] in
             for _ in 0..<50 {
                 try? await Task.sleep(for: .milliseconds(10))
-                guard let self, self.editor?.card == editor.card, !takeEditor() else { return }
+                guard let self, isEntering, self.editor?.card == editor.card else { return }
+                if takeEditor() { break }
             }
+            self?.isEntering = false
         }
     }
 
@@ -373,6 +378,7 @@ struct NoteEditor: View {
     @Bindable var notes: DiffNotes
     let theme: Theme
     @State private var height: CGFloat = 15
+    @State private var hasKeyboard = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -381,7 +387,7 @@ struct NoteEditor: View {
             CardField(
                 label: "Note", text: $notes.text, height: $height, entersSubmit: true,
                 font: .monospacedSystemFont(ofSize: 12, weight: .regular), isReadOnly: notes.isSaving,
-                style: RowStyle(theme), onKey: press, onFocusChange: { _ in }
+                style: RowStyle(theme), onKey: press, onFocusChange: { hasKeyboard = $0 }
             )
             .overlay(alignment: .topLeading) {
                 if notes.text.isEmpty {
@@ -394,14 +400,14 @@ struct NoteEditor: View {
                 Text(verbatim: PlainLine.shown(problem)).foregroundStyle(Color(hex: theme.error))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(notes.isSaving ? "Saving…" : "Enter save · Shift+Enter new line · Esc cancel")
+            Text(notes.isSaving ? "Saving…" : hasKeyboard ? "Enter save · Shift+Enter new line · Esc cancel" : "c go on writing")
                 .foregroundStyle(Color(hex: theme.text3)).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .font(hint)
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(Color(hex: theme.surface), in: .rect(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: theme.accent)).allowsHitTesting(false) }
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: hasKeyboard ? theme.accent : theme.text3)).allowsHitTesting(false) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(head)
     }
@@ -436,15 +442,18 @@ struct NotesStrip: View {
 
     var body: some View {
         let waiting = notes.notes.count
-        let isAway = notes.draft?.hasWords == true && !notes.isWritingHere
-        if waiting > 0 || isAway {
+        let away = Self.away(notes)
+        if waiting > 0 || away != nil {
             VStack(alignment: .leading, spacing: 4) {
                 if waiting > 0 {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 12) {
                             what(waiting)
                             send
-                            Text("or Esc to write a reply with them").foregroundStyle(Color(hex: theme.text3)).fixedSize()
+                            if notes.goNext() {
+                                Text("or Esc to write a reply with them").foregroundStyle(Color(hex: theme.text3))
+                                    .fixedSize()
+                            }
                         }
                         HStack(spacing: 12) {
                             what(waiting)
@@ -456,11 +465,14 @@ struct NotesStrip: View {
                         }
                     }
                 }
-                if isAway, let draft = notes.draft {
+                if let away {
                     HStack(spacing: 12) {
-                        Text(verbatim: PlainLine.shown("◧ 1 note being written on \(draft.path) \(draft.location)"))
+                        Text(verbatim: away)
                             .foregroundStyle(Color(hex: theme.warn)).lineLimit(1).truncationMode(.middle)
-                        CardButton(title: "Show", theme: theme, action: notes.showDraft).fixedSize()
+                        // It opens in the changes, once they are read.
+                        if notes.review?.diff != nil {
+                            CardButton(title: "Show", theme: theme, action: notes.showDraft).fixedSize()
+                        }
                     }
                 }
             }
@@ -473,13 +485,32 @@ struct NotesStrip: View {
 
     private func what(_ waiting: Int) -> some View {
         let design = notes.designNotes()
-        let what = count(waiting, "review note") + (design > 0 ? " and \(count(design, "design note"))" : "")
-        return Text("◧ \(what) \(waiting + design == 1 ? "goes" : "go") with your next reply")
+        return Text(NotesStrip.what(waiting, design: design, goNext: notes.goNext()))
             .foregroundStyle(Color(hex: theme.attention))
     }
 
+    /// The note being written, when its editor is not in sight.
+    static func away(_ notes: DiffNotes) -> String? {
+        guard let draft = notes.draft, draft.hasWords, !notes.isWritingHere else { return nil }
+        return PlainLine.shown("◧ 1 note being written on \(draft.path) \(draft.location)")
+    }
+
+    /// What waits, and for what.
+    static func what(_ waiting: Int, design: Int, goNext: Bool) -> String {
+        let what = count(waiting, "review note")
+        // A design's go with the answer to its plan.
+        guard goNext else { return "◧ \(what) for your next prompt, not with your answer" }
+        return "◧ \(what)" + (design > 0 ? " and \(count(design, "design note"))" : "")
+            + " \(waiting + design == 1 ? "goes" : "go") with your next reply"
+    }
+
+    private var sendTitle: String {
+        let design = notes.goNext() ? 0 : notes.designNotes()
+        return "s  Send now" + (design > 0 ? " with \(count(design, "design note"))" : "")
+    }
+
     private var send: some View {
-        CardButton(title: "s  Send now", theme: theme) {
+        CardButton(title: sendTitle, theme: theme) {
             notes.send()
             notes.review?.list.focus()
         }

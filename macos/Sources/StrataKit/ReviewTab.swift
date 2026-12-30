@@ -37,6 +37,7 @@ extension AgentModel {
             review.notes.onSend = { [weak self] in self?.sendNotes(of: id) }
             review.notes.canSend = { [weak self] in self?.canSendNotes(of: id) ?? false }
             review.notes.designNotes = { [weak self] in self?.designs.all[id]?.notes.count ?? 0 }
+            review.notes.goNext = { [weak self] in self?.asked == nil }
             reviewModels[id] = review
         }
         let shown = review

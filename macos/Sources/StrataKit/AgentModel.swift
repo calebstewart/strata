@@ -140,6 +140,8 @@ final class ConversationModel {
     let agent: String
     let list: ConversationList
     private(set) var state = Conversation()
+    /// The daemon has told of it, and so of what waits.
+    private(set) var isKnown = false
     /// What waits for the user, by its row.
     private(set) var requests: [String: RequestModel] = [:]
     private var held: [String: HeldModel] = [:]
@@ -198,7 +200,7 @@ final class ConversationModel {
     }
 
     func receive(_ event: MessageEvent) {
-        if case .history = event { hasAll = false }
+        if case .history = event { (hasAll, isKnown) = (false, true) }
         let change = state.add(event)
         followRequests()
         tally.count(state.rows)
@@ -462,6 +464,8 @@ public final class AgentModel {
         guard let agent, agent.isHosted, let id = agent.id else { return nil }
         return asking[id]
     }
+
+    func knowsRequests(of id: String) -> Bool { conversations[id]?.isKnown ?? false }
 
     var plan: RequestModel? { asked.flatMap { $0.kind == .plan ? $0 : nil } }
 

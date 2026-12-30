@@ -140,7 +140,8 @@ final class ReviewModel {
             forgetAsk()
         }
         guard diff != new else { return }
-        let (before, writing) = (notes.shown, notes.isWritingHere ? notes.draft?.path : nil)
+        // One kept from before is shown with the first changes.
+        let (before, writing) = (notes.shown, notes.isWritingHere || diff == nil ? notes.draft?.path : nil)
         diff = new
         var seen: [String: Int] = [:]
         files = new.files.map { file in
@@ -171,6 +172,7 @@ final class ReviewModel {
     func select(_ file: FileID) {
         guard file != selected, files.contains(file) else { return }
         forgetAsk()
+        notes.closeEmpty()
         selected = file
         notes.reset()
         draw(fromTop: true)

@@ -178,6 +178,8 @@ final class DiffList: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var editor: DiffEditorHost?
     private var measured: CGFloat = 0
     private var takesFocus = false
+    /// Waits for the editor's field, to give it the keyboard.
+    var isEntering = false
 
     init(style: RowStyle) {
         self.style = style
@@ -330,25 +332,28 @@ final class DiffList: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     override var acceptsFirstResponder: Bool { true }
 
-    /// Now, or once it is in a window. The editor has it while there is one.
+    /// Now, or once it is in a window, unless the editor has it.
     func focus() {
-        if editor != nil {
-            focusEditor()
-        } else if let window {
-            window.makeFirstResponder(self)
-        } else {
-            takesFocus = true
-        }
+        guard !editorHasKeyboard, !isEntering else { return }
+        takeKeyboard()
+    }
+
+    /// From the editor too.
+    func takeKeyboard() {
+        isEntering = false
+        if let window { window.makeFirstResponder(self) } else { takesFocus = true }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // Its editor waits for a key or a click when it is back.
+        if window == nil { isEntering = false }
         guard takesFocus, window != nil else { return }
         // Not while SwiftUI is drawing.
         Task { [weak self] in
             guard let self, takesFocus, let window else { return }
             takesFocus = false
-            if editor == nil { window.makeFirstResponder(self) }
+            if !editorHasKeyboard, !isEntering { window.makeFirstResponder(self) }
         }
     }
 

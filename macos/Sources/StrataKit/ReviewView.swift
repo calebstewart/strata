@@ -80,7 +80,7 @@ struct ReviewView: View {
                             .onTapGesture {
                                 review.notes.leaveDiff()
                                 review.select(id)
-                                review.list.focus()
+                                review.list.takeKeyboard()
                             }
                             .accessibilityAction { review.select(id) }
                     }

@@ -208,9 +208,17 @@ extension AgentModel {
     /// One on the diff is being written, and does not go.
     var isWritingReview: Bool { agent?.id.map { reviews.notes.writing[$0] != nil } ?? false }
 
+    /// The changes, with the keyboard in the note that is being written.
+    func showReviewDraft() {
+        showChanges(true)
+        review?.notes.showDraft()
+    }
+
     /// The notes can go as a prompt of their own.
     func canSendNotes(of id: String) -> Bool {
-        guard selected == .agent(id), agent?.isHosted == true, !isReadOnly else { return false }
+        guard selected == .agent(id), let agent, agent.isHosted, !isReadOnly else { return false }
+        // It waits for the user, and it is not known yet whether for an answer.
+        if agent.needsYou, !knowsRequests(of: id) { return false }
         return asked?.kind != .question && reviews.notes.writing[id] != .saving && !reviews.notes.of(id).isEmpty
     }
 }

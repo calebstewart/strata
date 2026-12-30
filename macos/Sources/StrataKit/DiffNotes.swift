@@ -73,6 +73,8 @@ final class DiffNotes {
     @ObservationIgnored var canSend: () -> Bool = { false }
     /// How many notes on a design would go too.
     @ObservationIgnored var designNotes: () -> Int = { 0 }
+    /// The next thing sent takes them: it is no answer to a plan or question.
+    @ObservationIgnored var goNext: () -> Bool = { true }
     @ObservationIgnored weak var review: ReviewModel?
 
     let store: ReviewNotes
@@ -122,7 +124,8 @@ final class DiffNotes {
     /// The editor is in what is shown: in its file, or above whichever is
     /// selected when that is not in the diff any more.
     var isWritingHere: Bool {
-        guard draft != nil, let review else { return false }
+        // Until the changes are read there is nothing for it to be in.
+        guard draft != nil, let review, review.diff != nil else { return false }
         return draftPlace.map { $0.file == review.selected } ?? isShownAbove(draft?.path)
     }
 
@@ -295,11 +298,8 @@ final class DiffNotes {
 
     /// Whether the key is one of these, or `nil` for the review to say.
     func press(_ key: ReviewModel.Key, isRepeat: Bool) -> Bool? {
-        if isWritingHere, key != .pageDown, key != .pageUp {
-            // Meant for the note, wherever the keyboard is.
-            list.focus()
-            return true
-        }
+        // Meant for the note, whose field is about to have the keyboard.
+        if list.isEntering { return true }
         let pending = bracket
         bracket = nil
         if let pending, key == .letter("n") {
@@ -319,6 +319,9 @@ final class DiffNotes {
             if !isRepeat { isInDiff ? leaveDiff() : enterDiff() }
         case .letter("]"), .letter("["):
             bracket = key == .letter("]") ? 1 : -1
+        case .enter where isAtDraft, .letter("c") where isAtDraft, .letter("e") where isAtDraft:
+            // Goes on with it.
+            if !isRepeat { showDraft() }
         case .enter, .letter("c"):
             guard isInDiff, isNotable else { return false }
             if !isRepeat { write() }
@@ -334,6 +337,13 @@ final class DiffNotes {
         default: return nil
         }
         return true
+    }
+
+    /// The keys that write are for the note that is being written here.
+    private var isAtDraft: Bool {
+        guard isWritingHere else { return false }
+        guard isInDiff, let cursor else { return true }
+        return draftPlace?.range.contains(cursor) ?? false
     }
 
     func enterDiff() {
@@ -378,12 +388,11 @@ final class DiffNotes {
         bracket = nil
         review?.forgetAsk()
         if case .remove(let id) = click { return remove(id) }
-        // A click beside the editor does not take its words away.
-        if isWritingHere {
-            guard let draft, !draft.hasWords, !isSaving else { return list.focus() }
-            close()
-        }
-        defer { list.focus() }
+        // A click beside the editor does not take its words away, nor the
+        // keyboard from them.
+        if isWritingHere, draft?.hasWords == true || isSaving, list.editorHasKeyboard || list.isEntering { return }
+        closeEmpty()
+        list.focus()
         switch click {
         case .line(let line, let extends): go(to: line, extends: extends)
         case .plus(let line):
@@ -483,8 +492,16 @@ final class DiffNotes {
         (draft, draftPlace, problem) = (new, place, nil)
         tell()
         redraw()
-        list.focus()
+        list.enterEditor()
         list.revealEditor()
+    }
+
+    /// An editor with nothing in it goes when the user turns to something
+    /// else.
+    func closeEmpty() {
+        guard let draft, !draft.hasWords, !isSaving else { return }
+        close()
+        redraw()
     }
 
     /// Goes to the note that is being written.
@@ -493,7 +510,7 @@ final class DiffNotes {
         if !isWritingHere, let file = draftPlace?.file ?? review.files.first(where: { $0.path == draft.path }) {
             review.select(file)
         }
-        list.focus()
+        list.enterEditor()
         list.revealEditor()
     }
 
@@ -505,12 +522,10 @@ final class DiffNotes {
     }
 
     private func close() {
-        let hadKeyboard = list.editorHasKeyboard
         review?.drop(notice: Self.keepsDraft)
         (draft, draftPlace, problem, isSaving) = (nil, nil, nil, false)
         tell()
         mark()
-        if hadKeyboard { list.focus() }
     }
 
     private func tell() {
@@ -584,7 +599,8 @@ final class DiffNotes {
     func end() {
         store.onChange[agent] = nil
         if let draft, draft.hasWords { store.keep(draft, of: agent) }
-        store.set(writing: nil, for: agent)
+        // Its editor holds on to this, and this to the lines.
+        close()
     }
 }
 
