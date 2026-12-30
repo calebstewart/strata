@@ -9264,6 +9264,21 @@ async fn an_ended_intakes_prompts_are_kept_until_someone_takes_them() {
 }
 
 #[tokio::test]
+async fn an_accepted_prompt_not_reported_yet_comes_back_too() {
+    let f = Fixture::new();
+    let service = f.service();
+    project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let id = service.open_intake(1).await.unwrap().agent;
+    service.prompt(&id, "an idea".into()).await.unwrap();
+    let first = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    say_prompt(&service, &id, &first, "started");
+    service.prompt(&id, "just sent".into()).await.unwrap();
+    let next = service.close_intake(1).await.unwrap().agent;
+    assert_eq!(texts_back(&service, &next), ["just sent"]);
+}
+
+#[tokio::test]
 async fn an_intake_that_does_not_end_keeps_its_queue() {
     let f = Fixture::new();
     let service = f.service();

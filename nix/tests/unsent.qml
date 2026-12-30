@@ -24,12 +24,48 @@ TestCase {
     function test_an_edit_comes_back_as_typed() {
         const edits = { gone: { uuid: "2", text: "better" }, other: { uuid: "9", text: "x" } };
         const back = [reply("1", "one"), reply("2", "tw", { truncated: true })];
-        const typed = Unsent.asTyped(back, edits);
-        compare(typed.map(p => p.text), ["one", "better"]);
-        compare(typed[1].truncated, false);
+        const answer = Unsent.answered(null, { prompts: back }, "next", edits);
+        compare(answer.prompts.map(p => p.text), ["one", "better"]);
+        compare(answer.prompts[1].truncated, false);
         compare(back[1].text, "tw");
-        compare(Unsent.edited(back, edits), ["gone"]);
-        compare(Unsent.edited([], edits), []);
+        compare(answer.closed, ["gone"]);
+        // Its own edit is over, whatever came back.
+        compare(Unsent.answered(null, { prompts: [] }, "other", edits).closed, ["other"]);
+    }
+
+    // The conversation ends between the window's question and its answer:
+    // the edit waits for the next one's, whichever is heard of first.
+    function test_an_edit_outlives_a_failed_call_data() {
+        return [{ tag: "failure first", order: ["old", "next"] }, { tag: "next first", order: ["next", "old"] }];
+    }
+    function test_an_edit_outlives_a_failed_call(row) {
+        let edits = { old: { uuid: "1", text: "better" } };
+        let back = [];
+        for (const agent of row.order) {
+            const gone = agent === "old";
+            const answer = Unsent.answered(gone ? { code: -32001, message: "no agent old" } : null,
+                gone ? undefined : { prompts: [reply("1", "first")] }, agent, edits);
+            back = back.concat(answer.prompts);
+            edits = Object.assign({}, edits);
+            for (const id of answer.closed)
+                delete edits[id];
+        }
+        compare(back.map(p => p.text), ["better"]);
+        compare(edits, {});
+    }
+
+    // Enter while they are fetched: the end of the send clears the box.
+    function test_they_wait_for_a_send_to_end() {
+        const held = [{ tab: "intake", prompts: [reply("1", "one")] }, { tab: "intake", prompts: [reply("2", "two")] }];
+        const during = Unsent.place(held, true, { intake: "sent" });
+        compare(during.held, held);
+        compare(during.texts, {});
+        const after = Unsent.place(during.held, false, { intake: "", a: "x" });
+        compare(after.held, []);
+        compare(after.texts, { intake: "one\n\ntwo" });
+        // A send that failed leaves its text.
+        compare(Unsent.place(held, false, { intake: "sent" }).texts.intake, "one\n\ntwo\n\nsent");
+        compare(Unsent.place([{ tab: "a", prompts: [reply("1", "")] }], false, { a: "x" }).texts, {});
     }
 
     function test_attachments_come_back() {

@@ -1285,9 +1285,7 @@ impl AgentService {
         }
         for id in lost {
             self.drop_requests_locked(&mut inner, &id);
-            if let Some(live) = inner.live.get_mut(&id) {
-                live.end_session(now);
-            }
+            self.end_live_locked(&mut inner, &id, now);
         }
         for id in forget {
             tracing::debug!("forgetting agent {id}");

@@ -432,7 +432,10 @@ private func proposal(_ title: String = "T", at: Int = 1, brief: String = "Goal:
     }
 
     @Test func whatWaitedComesBackFromTheNextConversation() async throws {
-        try agents()
+        model.update(
+            try decode(
+                #"[{"id":"in","projectId":2,"hosted":true,"state":"running","intake":true,"live":{"queued":[{"uuid":"1","text":"one","midTurn":true},{"uuid":"2","text":"two","midTurn":true}]}}]"#
+            ) as [Agent])
         try part()
         model.draft = "typed"
         model.closeIntake()

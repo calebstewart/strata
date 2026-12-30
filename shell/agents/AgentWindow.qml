@@ -388,6 +388,9 @@ FloatingWindow {
     // A hold, save or keep is on its way, for this agent id.
     property string queuedBusy: ""
     onUnsentCountChanged: Qt.callLater(restoreUnsent)
+    // An intake conversation's next one can have as many.
+    readonly property string unsentFrom: agent ? agent.id : ""
+    onUnsentFromChanged: Qt.callLater(restoreUnsent)
     // The session's open design (the `designs` part), and its unsent notes.
     readonly property var design: agent && agent.hosted ? (StrataState.parts.designs ?? {})[agent.id] ?? null : null
     readonly property var notes: design ? design.notes ?? [] : []
@@ -1780,28 +1783,42 @@ FloatingWindow {
             // Another took its place meanwhile, whose own were held back.
             if (agent && agent.id !== a.id)
                 Qt.callLater(restoreUnsent);
-            const given = err || !result ? [] : result.prompts ?? [];
             // One being edited comes back as it was typed (#388).
-            const prompts = Unsent.asTyped(given, queuedEdits);
-            for (const id of Unsent.edited(given, queuedEdits))
+            const answer = Unsent.answered(err, result, a.id, queuedEdits);
+            for (const id of answer.closed)
                 setQueuedEdit(id, null);
-            if (queuedEdits[a.id])
-                setQueuedEdit(a.id, null);
-            // Their attachments come back as chips while still staged.
-            for (const file of Unsent.attachments(prompts))
-                addAttached(tab, file);
-            // Switched tabs meanwhile: the replies wait in that tab's draft.
-            const shown = selectedId === tab;
-            if (Unsent.texts(prompts).length > 0) {
-                const text = Unsent.joined(prompts, shown ? reply.text : drafts[tab] ?? "");
-                drafts[tab] = text;
-                if (shown)
-                    reply.text = text;
-            }
-            const said = Unsent.status(prompts, tab === "intake");
-            if (shown && said !== "")
-                status = said;
+            if (answer.prompts.length > 0)
+                givenBack = givenBack.concat([{ tab: tab, prompts: answer.prompts }]);
+            putBack();
         });
+    }
+
+    // Replies taken back and not in their box yet: {tab, prompts}.
+    property var givenBack: []
+    // After `done` has cleared the box of what was sent.
+    onSendingChanged: Qt.callLater(putBack)
+    function putBack() {
+        if (givenBack.length === 0)
+            return;
+        const all = givenBack;
+        const placed = Unsent.place(all, sending, Object.assign({}, drafts, { [selectedId]: reply.text }));
+        givenBack = placed.held;
+        if (givenBack.length > 0)
+            return;
+        // Switched tabs meanwhile: the replies wait in that tab's draft.
+        for (const tab of Object.keys(placed.texts)) {
+            drafts[tab] = placed.texts[tab];
+            if (tab === selectedId)
+                reply.text = placed.texts[tab];
+        }
+        for (const back of all) {
+            // Their attachments come back as chips while still staged.
+            for (const file of Unsent.attachments(back.prompts))
+                addAttached(back.tab, file);
+            const said = Unsent.status(back.prompts, back.tab === "intake");
+            if (back.tab === selectedId && said !== "")
+                status = said;
+        }
     }
 
     // Withdraws a queued reply the agent has not taken yet. Too late, it

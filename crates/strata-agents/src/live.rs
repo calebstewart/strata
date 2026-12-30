@@ -170,6 +170,10 @@ pub struct Live {
     /// it then.
     #[serde(skip)]
     unknown: Unknown,
+    /// The session has reported a prompt (`command_lifecycle`), so it
+    /// reports every one: a host older than uuids reports none.
+    #[serde(skip)]
+    reports: bool,
 }
 
 /// [`Live::unknown`]: bookkeeping, never a change worth publishing.
@@ -611,8 +615,22 @@ impl Live {
     /// The session closed: nothing in it runs any more, and what it had
     /// queued will not run. What Claude Code had queued and not taken is
     /// kept as unsent; one still on its way stays queued, as the call
-    /// sending it resumes the session.
-    pub fn end_session(&mut self, now: i64) {
+    /// sending it resumes the session. Returns the unsent ones past
+    /// [`MAX_QUEUED`], oldest first, which are no longer kept.
+    #[must_use = "what was attached to those dropped is still staged"]
+    pub fn end_session(&mut self, now: i64) -> Vec<Queued> {
+        // One sent behind the running turn that the session has not
+        // reported yet: it had no time to, so it did not take it either. One
+        // that began the turn was taken, reported or not.
+        if std::mem::take(&mut self.reports) {
+            for q in self
+                .queued
+                .iter_mut()
+                .filter(|q| q.mid_turn && !q.in_flight)
+            {
+                q.seen = true;
+            }
+        }
         self.end_turn(now);
         for q in std::mem::take(&mut self.queued) {
             if q.in_flight {
@@ -631,7 +649,7 @@ impl Live {
             }
         }
         let skip = self.unsent.len().saturating_sub(MAX_QUEUED);
-        self.unsent.drain(..skip);
+        let dropped = self.unsent.drain(..skip).collect();
         for task in self
             .tasks
             .iter_mut()
@@ -640,6 +658,7 @@ impl Live {
             task.status = TaskStatus::Stopped;
             task.ended_at = Some(now);
         }
+        dropped
     }
 
     /// What the host says still runs when it attaches: those tasks run (one
@@ -958,6 +977,7 @@ impl Live {
         let Some(uuid) = str_field(message, "command_uuid") else {
             return;
         };
+        self.reports = true;
         // Not queued here (yet): kept, for [`Self::rename`].
         if !self.queued.iter().any(|q| q.uuid == uuid) {
             if let Some(state) = str_field(message, "state") {
@@ -1796,7 +1816,7 @@ mod tests {
             ["w1"]
         );
         // And a closed session runs nothing.
-        live.end_session(9);
+        let _ = live.end_session(9);
         assert_eq!(
             (live.tasks[0].status, live.tasks[0].ended_at),
             (TaskStatus::Stopped, Some(9))
@@ -1887,8 +1907,69 @@ mod tests {
         assert_eq!(live.queued.len(), 1);
         live.end_turn(3);
         assert!(live.queued.is_empty());
-        live.end_session(4);
+        assert!(live.end_session(4).is_empty());
         assert!(live.take_unsent().is_empty());
+        // Nor when it is stopped in the turn: whether it was taken is not
+        // known.
+        live.queue("u2", "and lint", "and lint", true, 5);
+        live.sent("u2");
+        live.begin_turn(6);
+        assert!(live.end_session(7).is_empty());
+        assert!(live.take_unsent().is_empty());
+    }
+
+    #[test]
+    fn one_not_reported_yet_is_given_back_by_a_session_that_reports() {
+        let mut live = Live::default();
+        let say = |live: &mut Live, uuid: &str, state: &str| {
+            live.observe(
+                &json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state}),
+                2,
+            );
+        };
+        live.queue("u1", "first", "first", false, 1);
+        live.sent("u1");
+        live.begin_turn(1);
+        say(&mut live, "u1", "started");
+        live.queue("u2", "second", "second", true, 3);
+        live.sent("u2");
+        assert!(live.end_session(4).is_empty());
+        let back = live.take_unsent();
+        assert_eq!(
+            back.iter().map(|q| q.uuid.as_str()).collect::<Vec<_>>(),
+            ["u2"]
+        );
+        // The next session has reported nothing yet. What began its turn is
+        // taken, whatever it reported before.
+        live.queue("u3", "third", "third", false, 5);
+        live.sent("u3");
+        live.begin_turn(5);
+        say(&mut live, "u9", "completed");
+        assert!(live.end_session(6).is_empty());
+        assert!(live.take_unsent().is_empty());
+    }
+
+    #[test]
+    fn what_does_not_fit_is_returned() {
+        let mut live = Live::default();
+        for n in 0..MAX_QUEUED + 2 {
+            let uuid = format!("u{n}");
+            live.queue(&uuid, "x", "x", true, 1);
+            live.sent(&uuid);
+            live.observe(
+                &json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "queued"}),
+                1,
+            );
+            if n == 1 {
+                assert!(live.end_session(2).is_empty());
+            }
+        }
+        let dropped = live.end_session(3);
+        assert_eq!(
+            dropped.iter().map(|q| q.uuid.as_str()).collect::<Vec<_>>(),
+            ["u0", "u1"]
+        );
+        assert_eq!(live.take_unsent().len(), MAX_QUEUED);
     }
 
     #[test]
@@ -1910,7 +1991,7 @@ mod tests {
         }
         say(&mut live, "u1", "started");
         assert!(live.waiting());
-        live.end_session(5);
+        let _ = live.end_session(5);
         // The one on its way stays: its call resumes the session.
         assert_eq!(
             live.queued
@@ -1953,7 +2034,7 @@ mod tests {
             7,
         );
         assert_eq!(live.queued[1].text, "Notes");
-        live.end_session(8);
+        let _ = live.end_session(8);
         let taken = live.take_unsent();
         assert_eq!(taken.len(), 1);
         assert_eq!(

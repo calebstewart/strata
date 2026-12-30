@@ -15,14 +15,22 @@ use super::live::{Queued, MAX_QUEUED};
 use super::{now_ms, AgentService, Inner};
 
 impl AgentService {
+    /// The session of the agent `id` ended ([`super::live::Live::end_session`]).
+    pub(super) fn end_live_locked(&self, inner: &mut Inner, id: &str, now: i64) {
+        if let Some(live) = inner.live.get_mut(id) {
+            let dropped = live.end_session(now);
+            self.discard_prompts(&dropped);
+        }
+    }
+
     /// The intake agent `id` of `project` is being forgotten: what it never
     /// took is the project's.
     pub(super) fn keep_unsent_locked(&self, inner: &mut Inner, project: i64, id: &str) {
+        // Its session may have gone without a stop.
+        self.end_live_locked(inner, id, now_ms());
         let Some(live) = inner.live.get_mut(id) else {
             return;
         };
-        // Its session may have gone without a stop.
-        live.end_session(now_ms());
         let left = live.take_unsent();
         if left.is_empty() {
             return;

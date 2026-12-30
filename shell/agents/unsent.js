@@ -3,11 +3,35 @@
 // agent.prompt.unsent's: {uuid, text, truncated, attachments, lost}.
 .pragma library
 
-// The agents in `edits` (agent id → {uuid, text}, the queued replies being
-// edited) whose edited reply is among `prompts`. An intake conversation's
-// come back with the project's next one, which is another agent.
-function edited(prompts, edits) {
-    return Object.keys(edits).filter(id => prompts.some(p => p.uuid === edits[id].uuid));
+// What agent `agent` answered: the prompts to put back, and `closed`, the
+// agents whose edit in `edits` (agent id → {uuid, text}, the queued replies
+// being edited) is over. An intake conversation's come back with the
+// project's next one, which is another agent. So a call that failed (-32001:
+// the conversation ended meanwhile) closes none: the text is still needed.
+function answered(err, result, agent, edits) {
+    if (err || !result)
+        return { prompts: [], closed: [] };
+    const given = result.prompts ?? [];
+    return {
+        prompts: asTyped(given, edits),
+        closed: Object.keys(edits).filter(id => id === agent || given.some(p => p.uuid === edits[id].uuid))
+    };
+}
+
+// Puts `held` (answers not in a box yet: {tab, prompts}) before what the
+// boxes (tab → text) have. Not while a send is on its way: its end clears
+// the box, and the daemon has let go of them. Returns the texts that
+// changed, by tab, and what is still held.
+function place(held, sending, boxes) {
+    if (sending)
+        return { held: held, texts: {} };
+    const changed = {};
+    // The last first, as each goes before what is there.
+    for (const h of held.slice().reverse()) {
+        if (texts(h.prompts).length > 0)
+            changed[h.tab] = joined(h.prompts, changed[h.tab] ?? boxes[h.tab] ?? "");
+    }
+    return { held: [], texts: changed };
 }
 
 // `prompts`, each being edited as it was typed (#388).
