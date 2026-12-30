@@ -9100,6 +9100,265 @@ async fn without_a_title_the_orchestrator_is_asked_then_the_first_prompt() {
     assert_eq!(ideas_part(&f).len(), 3);
 }
 
+// ---- Prompts an ended intake conversation never took (#638) ----
+
+/// Sends `text` to `id`, whose session reports it queued behind its turn.
+/// Returns its uuid.
+async fn queue_behind(
+    service: &Arc<AgentService>,
+    host: &FakeHost,
+    id: &str,
+    text: &str,
+    attachments: &[String],
+) -> String {
+    host.calls();
+    service
+        .prompt_with(id, text.into(), attachments)
+        .await
+        .unwrap();
+    let uuid = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    say_prompt(service, id, &uuid, "queued");
+    uuid
+}
+
+fn say_prompt(service: &AgentService, id: &str, uuid: &str, state: &str) {
+    let message = json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state});
+    service
+        .host_message(&intake_session(id), &message, now_ms())
+        .unwrap();
+}
+
+/// The texts `id` gives back.
+fn texts_back(service: &AgentService, id: &str) -> Vec<String> {
+    service.take_unsent(id).unwrap()["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn unsent_of(f: &Fixture, id: &str) -> usize {
+    agent_entry(f, id)["live"]["unsent"]
+        .as_array()
+        .map_or(0, Vec::len)
+}
+
+#[tokio::test]
+async fn what_an_ended_intake_never_took_waits_in_the_next_one() {
+    for how in ["close", "park", "start", "resume"] {
+        let f = Fixture::new();
+        let service = f.service();
+        project(&f, &service, &[(1, "strata"), (2, "other")]);
+        let (host, _, _) = attach(&service, vec![]);
+        let other = service.open_intake(2).await.unwrap().agent;
+        let mut id = service.open_intake(1).await.unwrap().agent;
+        let mut idea = 0;
+        if how == "resume" {
+            talk(&service, &id, "an older idea", now_ms()).await;
+            let parked = service
+                .park(1, Some("Older".into()), Some("Goal".into()), "")
+                .await
+                .unwrap();
+            (id, idea) = (parked.intake.agent, parked.idea.id);
+        }
+        service.prompt(&id, "an idea".into()).await.unwrap();
+        let taken = host.calls().last().unwrap().1["uuid"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        say_prompt(&service, &id, &taken, "started");
+        queue_behind(&service, &host, &id, "first\nof two", &[]).await;
+        // Taken just before the end: it is not given back.
+        let late = queue_behind(&service, &host, &id, "taken in time", &[]).await;
+        queue_behind(&service, &host, &id, "second", &[]).await;
+        say_prompt(&service, &id, &late, "started");
+
+        let next = match how {
+            "close" => service.close_intake(1).await.unwrap().agent,
+            "park" => {
+                service
+                    .park(1, Some("Idea".into()), Some("Goal".into()), "")
+                    .await
+                    .unwrap()
+                    .intake
+                    .agent
+            }
+            "start" => {
+                let card =
+                    intake::Proposal::checked("Go", "go", "Goal: go", None, None, 1).unwrap();
+                service
+                    .start_intake(1, card)
+                    .await
+                    .unwrap()
+                    .intake
+                    .unwrap()
+                    .agent
+            }
+            _ => service.resume_idea(idea).await.unwrap().intake.agent,
+        };
+        assert_ne!(next, id, "{how}");
+        assert_eq!(unsent_of(&f, &next), 2, "{how}");
+        assert_eq!(unsent_of(&f, &other), 0, "{how}");
+        // The gone agent has nothing to give, the next one gives them once.
+        assert_eq!(
+            service.take_unsent(&id).unwrap_err().code,
+            codes::NOT_FOUND,
+            "{how}"
+        );
+        assert_eq!(
+            texts_back(&service, &next),
+            ["first\nof two", "second"],
+            "{how}"
+        );
+        assert!(texts_back(&service, &next).is_empty(), "{how}");
+        assert_eq!(unsent_of(&f, &next), 0, "{how}");
+        service.close_intake(1).await.unwrap();
+        assert!(service.lock().intake_unsent.is_empty(), "{how}");
+    }
+}
+
+#[tokio::test]
+async fn an_ended_intakes_prompts_are_kept_until_someone_takes_them() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let _dir = with_attachments(&service);
+    let pasted = service.attachments().unwrap().paste().unwrap().unwrap();
+
+    // Several end before anyone asks: oldest first, with what was attached.
+    let mut id = service.open_intake(1).await.unwrap().agent;
+    for (n, files) in [vec![pasted.id.clone()], vec![]].iter().enumerate() {
+        service.prompt(&id, "an idea".into()).await.unwrap();
+        queue_behind(&service, &host, &id, &format!("wait {n}"), files).await;
+        id = service.close_intake(1).await.unwrap().agent;
+    }
+    // One not started ends too, and one that is only forgotten.
+    id = service.close_intake(1).await.unwrap().agent;
+    service.prompt(&id, "an idea".into()).await.unwrap();
+    queue_behind(&service, &host, &id, "wait 2", &[]).await;
+    service.forget_agent(&id).await.unwrap();
+    assert!(intake_part(&f).is_empty());
+    let id = service.open_intake(1).await.unwrap().agent;
+    assert_eq!(unsent_of(&f, &id), 3);
+
+    // A client that has gone takes nothing with it.
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let peer = Arc::new(strata_base::rpc::Peer::new(tx));
+    let gone = Arc::new(strata_base::rpc::Peer::detached());
+    let ask = |peer| registry.call_from("agent.prompt.unsent", json!({"id": id}), peer);
+    assert!(ask(gone).await.is_err());
+    let back = ask(peer.clone()).await.unwrap()["prompts"].clone();
+    let texts: Vec<&str> = back
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["wait 0", "wait 1", "wait 2"]);
+    assert_eq!(back[0]["attachments"][0]["id"], pasted.id.as_str());
+    assert_eq!(ask(peer).await.unwrap(), json!({"prompts": []}));
+}
+
+#[tokio::test]
+async fn an_accepted_prompt_not_reported_yet_comes_back_too() {
+    let f = Fixture::new();
+    let service = f.service();
+    project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let id = service.open_intake(1).await.unwrap().agent;
+    service.prompt(&id, "an idea".into()).await.unwrap();
+    let first = host.calls()[0].1["uuid"].as_str().unwrap().to_owned();
+    say_prompt(&service, &id, &first, "started");
+    service.prompt(&id, "just sent".into()).await.unwrap();
+    let next = service.close_intake(1).await.unwrap().agent;
+    assert_eq!(texts_back(&service, &next), ["just sent"]);
+}
+
+#[tokio::test]
+async fn an_intake_that_does_not_end_keeps_its_queue() {
+    let f = Fixture::new();
+    let service = f.service();
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let id = service.open_intake(1).await.unwrap().agent;
+    service.prompt(&id, "an idea".into()).await.unwrap();
+    queue_behind(&service, &host, &id, "wait", &[]).await;
+    let card = |branch| intake::Proposal::checked("Go", branch, "Goal", None, None, 1).unwrap();
+
+    // The session cannot be spawned: nothing ends.
+    *host.fail.lock().unwrap() = Some(RpcError::internal("no"));
+    assert!(service.start_intake(1, card("go")).await.is_err());
+    // Nor does it when its own session cannot be stopped.
+    assert!(service.close_intake(1).await.is_err());
+    *host.fail.lock().unwrap() = None;
+    assert_eq!(intake_part(&f)[0]["agent"], id.as_str());
+    let queued = agent_entry(&f, &id)["live"]["queued"].clone();
+    assert!(queued
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|q| q["text"] == "wait"));
+    assert_eq!(unsent_of(&f, &id), 0);
+
+    // Ended, but the next one cannot open: they wait with the project.
+    let away = format!("{}-away", dirs[0]);
+    std::fs::rename(&dirs[0], &away).unwrap();
+    assert!(service.close_intake(1).await.is_err());
+    assert!(intake_part(&f).is_empty());
+    std::fs::rename(&away, &dirs[0]).unwrap();
+    let next = service.open_intake(1).await.unwrap().agent;
+    assert_eq!(texts_back(&service, &next), ["wait"]);
+}
+
+#[tokio::test]
+async fn a_removed_projects_unsent_prompts_go_with_their_files() {
+    let f = Fixture::new();
+    let service = f.service();
+    project(&f, &service, &[(1, "strata"), (2, "other")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let _dir = with_attachments(&service);
+    let stage = service.attachments().unwrap();
+    let mut files = Vec::new();
+    for how in ["conversation", "project"] {
+        let file = stage.paste().unwrap().unwrap().id;
+        let id = service.open_intake(1).await.unwrap().agent;
+        service.prompt(&id, "an idea".into()).await.unwrap();
+        queue_behind(&service, &host, &id, how, std::slice::from_ref(&file)).await;
+        if how == "conversation" {
+            service.close_intake(1).await.unwrap();
+        } else {
+            service.forget_agent(&id).await.unwrap();
+            assert_eq!(service.lock().intake_unsent[&1].len(), 2);
+        }
+        files.push(file);
+    }
+    assert!(files.iter().all(|file| stage.get(file).is_some()));
+    let rest: Vec<strata_ipc::ProjectInfo> = service.lock().projects[1..].to_vec();
+    service.set_projects(Some(&serde_json::to_value(rest).unwrap()));
+    assert!(service.lock().intake_unsent.is_empty());
+    assert!(files.iter().all(|file| stage.get(file).is_none()));
+}
+
+#[tokio::test]
+async fn stratas_own_park_prompt_is_not_given_back() {
+    let f = Fixture::new();
+    let service = f.service();
+    project(&f, &service, &[(1, "strata")]);
+    let (host, _, _) = attach(&service, vec![]);
+    let id = service.open_intake(1).await.unwrap().agent;
+    talk(&service, &id, "an idea", now_ms()).await;
+    for own in [idea::PARK_PROMPT, idea::IDLE_PARK_PROMPT] {
+        queue_behind(&service, &host, &id, own, &[]).await;
+    }
+    queue_behind(&service, &host, &id, "mine", &[]).await;
+    let next = service.close_intake(1).await.unwrap().agent;
+    assert_eq!(texts_back(&service, &next), ["mine"]);
+}
+
 #[tokio::test]
 async fn the_orchestrator_parks_its_own_conversation_when_its_turn_ends() {
     let f = Fixture::new();

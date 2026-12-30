@@ -209,16 +209,6 @@ extension AgentModel {
         let wasConnected = isConnected
         say(nil, on: tab)
         do {
-            // Its conversation ends with it.
-            let ends =
-                switch card.source {
-                case .intake: true
-                case .session: false
-                case .issue(let issue): current(issue.origin) != nil
-                }
-            if ends, try await !takeBackQueued() {
-                throw CallError(message: "This conversation has ended: nothing was started.")
-            }
             let id =
                 switch card.source {
                 case .intake(let project): try await backend.start(proposalOf: project, edited)

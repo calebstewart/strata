@@ -85,6 +85,9 @@ final class QueueModel {
     private var waiting: [Prompt] = []
     /// By agent. The prompts stay held while another tab is shown.
     private(set) var edits: [String: Edit] = [:]
+    /// Edits of agents that are gone, by prompt. An intake conversation's
+    /// prompts come back with the next one.
+    @ObservationIgnored private var orphans: [String: Edit] = [:]
     /// Agents with a call on its way.
     private(set) var busy: Set<String> = []
     /// Shown at its new place at once.
@@ -188,6 +191,7 @@ final class QueueModel {
     func dropLostEdits(_ agents: [Agent], but restoring: Set<String>) {
         for (id, edit) in edits where !busy.contains(id) && !restoring.contains(id) {
             guard let agent = agents.first(where: { $0.id == id }) else {
+                orphans[edit.uuid] = edit
                 close(id)
                 continue
             }
@@ -201,6 +205,23 @@ final class QueueModel {
     func takeEdit(of agent: String) -> Edit? {
         defer { close(agent) }
         return edits[agent]
+    }
+
+    /// Prompts that come back, with the edits made of them where they waited
+    /// before.
+    func asTyped(_ prompts: [UnsentPrompt]) -> [UnsentPrompt] {
+        prompts.map { prompt in
+            guard let uuid = prompt.uuid else { return prompt }
+            var edit = orphans.removeValue(forKey: uuid)
+            if let (agent, open) = edits.first(where: { $0.value.uuid == uuid }) {
+                edit = open
+                close(agent)
+            }
+            guard let edit else { return prompt }
+            var typed = prompt
+            (typed.text, typed.truncated) = (edit.text, false)
+            return typed
+        }
     }
 
     private func close(_ agent: String) {
