@@ -51,7 +51,9 @@ final class FakeBackend: PaletteBackend {
         return hits[key] ?? []
     }
     var reopened: [String] = []
+    var reopenDelay: Duration?
     func reopen(agent: String) async throws -> Int? {
+        if let reopenDelay { try await Task.sleep(for: reopenDelay) }
         if let failure { throw failure }
         reopened.append(agent)
         return 2

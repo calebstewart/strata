@@ -165,9 +165,13 @@ public final class PaletteModel {
     private(set) var scope = SearchScope(nil)
     /// Whose prompt, or name, is typed instead of a search.
     private(set) var newAgent: NewAgent?
+    /// Those that did not start after the user left them, by project.
+    @ObservationIgnored private var unstarted: [Int: NewAgent] = [:]
 
     /// Called when the palette opened or closed itself.
     @ObservationIgnored public var onOpenChange: (Bool) -> Void = { _ in }
+    /// Called when the query is not what was typed any more.
+    @ObservationIgnored var onReplace: () -> Void = {}
 
     /// Tells which window is in front, by its address.
     @ObservationIgnored public var frontWindow: () -> String? = { nil }
@@ -270,7 +274,8 @@ public final class PaletteModel {
         guard connected != self.connected else { return }
         self.connected = connected
         if !connected { awake = nil }
-        failure = nil
+        // What went wrong otherwise is still so.
+        if failure == CallError.disconnected.message { failure = nil }
         guard isOpen else { return }
         refresh()
         if connected {
@@ -304,6 +309,7 @@ public final class PaletteModel {
         enter(mode)
         cameFromSearch = fromSearch
         query = ""
+        onReplace()
         begin()
         status = nil
         rows = []
@@ -330,12 +336,17 @@ public final class PaletteModel {
         case .newAgent:
             guard var agent = newAgent else { return }
             agent.field = agent.field == .prompt ? .name : .prompt
-            // First, or the text would be taken for the other field's.
-            newAgent = nil
-            query = agent.text
-            newAgent = agent
+            write(agent)
         case .search, .clipboard: break
         }
+    }
+
+    private func write(_ agent: NewAgent) {
+        // First, or the text would be taken for the other field's.
+        newAgent = nil
+        query = agent.text
+        newAgent = agent
+        onReplace()
     }
 
     public func open(_ mode: Mode = .search) {
@@ -347,6 +358,7 @@ public final class PaletteModel {
         front = frontWindow()
         frontAgent = frontSession()
         query = ""
+        onReplace()
         begin()
         failure = notice
         notice = nil
@@ -451,7 +463,8 @@ public final class PaletteModel {
             }
             try await open(row.entry.target)
         } catch {
-            if search == self.search { failure = text(of: error) }
+            let why = text(of: error)
+            if search == self.search { tell(isOpen ? why : "\(row.entry.label): \(why)") }
             return
         }
         if search == self.search {
@@ -460,7 +473,7 @@ public final class PaletteModel {
             case .conversations: show(.conversations, fromSearch: true)
             case .newAgent(let project):
                 show(.newAgent, fromSearch: true)
-                newAgent = NewAgent(in: project)
+                write(unstarted.removeValue(forKey: project.id) ?? NewAgent(in: project))
             default: close()
             }
         }
@@ -477,6 +490,7 @@ public final class PaletteModel {
         guard !prompt.isEmpty else { return failure = "Type a prompt for the agent first." }
         failure = nil
         newAgent?.isStarting = true
+        let wasConnected = connected
         do {
             guard let backend else { throw CallError.disconnected }
             let id = try await backend.spawn(in: agent.project.path, prompt: prompt, name: agent.name)
@@ -485,18 +499,27 @@ public final class PaletteModel {
             close()
             onOpenSession(agent.project.id, id)
         } catch {
+            var why = text(of: error)
+            if wasConnected, error as? CallError == .disconnected {
+                why = "The connection to strata was lost. The agent may have started: look before trying again."
+            }
             if newAgent?.id == agent.id {
                 newAgent?.isStarting = false
-                failure = text(of: error)
-            } else if !isOpen {
-                notice = "Cannot start the agent in \(agent.project.name): \(text(of: error))"
+                failure = why
+            } else {
+                unstarted[agent.project.id] = agent
+                tell("New agent in \(agent.project.name): \(why)")
             }
         }
     }
 
     private func reopen(_ agent: String) async throws {
         guard let backend else { throw CallError.disconnected }
-        if let project = try await backend.reopen(agent: agent) { onOpenSession(project, agent) }
+        let search = search
+        let project = try await backend.reopen(agent: agent)
+        // Its window would take the keyboard from what the user went on to.
+        guard let project, !isOpen || search == self.search else { return }
+        onOpenSession(project, agent)
     }
 
     /// Its tab, or it is reopened. What was found can be out of date.

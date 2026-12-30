@@ -380,7 +380,7 @@ strata answers only pairings started here: a device that tries to pair with this
 
 A session's text is indexed at the end of every turn and when you close it, so what was just said is found. Sessions from before strata kept this are indexed when strata-core starts. For each session strata keeps the first 64 KiB of the conversation and the newest 192 KiB; a longer one loses its middle. All sessions together are kept under 32 MiB: past that, the sessions active longest ago drop out, though their title and brief are still found.
 
-There is no key for it by default. To add one, bind `palette conversations` over Quickshell IPC (as the `clipboard` bind runs `palette clipboard`) in `programs.strata.binds`. A second press closes it.
+There is no key for it by default. To add one, bind `palette conversations` over Quickshell IPC (as the `clipboard` bind runs `palette clipboard`) in `programs.strata.binds`. A second press closes it. On macOS, set a bind's [`app`](configuration.md#macos) to `conversations` instead; parked ideas are not listed there, as there is no intake tab to resume them in.
 
 ### Timers and alarms
 

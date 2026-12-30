@@ -66,9 +66,9 @@ public struct Entry: Equatable, Identifiable {
         case .clearClipboard: ("action", "clipboard-clear")
         case .awake(let which): ("action", which.rawValue)
         case .session(let session): ("agent", "go:" + session.id)
-        case .newAgent(let project): ("action", "new-agent:" + project.path)
         case .reopen(let closed): ("action", "reopen:" + closed.agent)
-        case .conversations: ("action", "history-search")
+        // Linux counts neither what only leads on.
+        case .newAgent, .conversations: nil
         case .clip, .timer, .cancelTimer, .hit, .path: nil
         }
     }

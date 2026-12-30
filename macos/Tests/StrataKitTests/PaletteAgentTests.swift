@@ -91,6 +91,32 @@ import Testing
         #expect(!model.isOpen)
     }
 
+    @Test func aSlowReopenDoesNotTakeTheKeyboard() async throws {
+        backend.closed = try decode(#"[{"agent":"c","title":"Old","left":"worktree"}]"#)
+        backend.reopenDelay = .milliseconds(60)
+        func choose(then act: () -> Void) async {
+            model.open()
+            await model.settled()
+            async let chosen: Void = model.choose("reopen c")
+            await pause()
+            act()
+            await chosen
+        }
+        await choose { model.query = "something else" }
+        #expect(opened.all.isEmpty && model.isOpen && model.query == "something else")
+        model.close()
+        await choose { model.toggle(.conversations) }
+        #expect(opened.all.isEmpty && model.isOpen)
+        model.close()
+        // It is what was asked for, and nothing else was since.
+        await choose { model.close() }
+        #expect(opened.all == ["2 c"])
+        backend.failure = CallError(message: "in the way")
+        await choose { model.close() }
+        model.open()
+        #expect(model.message == "Reopen Old: in the way")
+    }
+
     // MARK: A new agent
 
     private func write(_ prompt: String) async {
@@ -114,6 +140,7 @@ import Testing
         #expect(backend.spawned == ["/b Fix the build, please -"])
         #expect(opened.all == ["2 new"])
         #expect(!model.isOpen)
+        #expect(backend.recorded.isEmpty)
     }
 
     @Test func itsNameCanBeChanged() async {
@@ -134,6 +161,17 @@ import Testing
         model.query = ""
         await model.choose()
         #expect(backend.spawned == ["/b Fix it mine", "/b Fix it -"])
+    }
+
+    /// What the field must then have, before the next key.
+    @Test func aReplacedTextIsToldOfAtOnce() async {
+        var texts: [String] = []
+        model.onReplace = { [unowned model] in texts.append(model.query) }
+        await write("Fix it")
+        model.tab()
+        model.tab()
+        model.leave()
+        #expect(texts == ["", "", "", "fix-it", "Fix it", ""])
     }
 
     @Test func itIsStartedOnlyOnce() async {
@@ -170,7 +208,54 @@ import Testing
         model.close()
         await first
         model.open()
-        #expect(model.message == "Cannot start the agent in beta: no host")
+        #expect(model.message == "New agent in beta: no host")
+    }
+
+    @Test func aStartThatFailsAfterEscapeKeepsWhatWasTyped() async {
+        backend.spawnDelay = .milliseconds(60)
+        backend.failure = CallError(message: "taken.")
+        await write("Fix it")
+        model.tab()
+        model.query = "mine"
+        async let first: Void = model.choose()
+        await pause()
+        model.leave()
+        await first
+        #expect(model.mode == .search)
+        #expect(model.message == "New agent in beta: taken.")
+        await model.settled()
+        // Another project's is its own.
+        await model.choose("new-agent 1")
+        #expect(model.query.isEmpty)
+        model.leave()
+        await model.settled()
+        backend.failure = nil
+        backend.spawnDelay = nil
+        await model.choose("new-agent 2")
+        #expect(model.query == "mine" && model.newAgent?.prompt == "Fix it")
+        await model.choose()
+        #expect(backend.spawned.last == "/b Fix it mine")
+        #expect(opened.all == ["2 new"])
+    }
+
+    @Test func aStartTheDisconnectBrokeIsNotSentAgainUnawares() async {
+        backend.spawnDelay = .milliseconds(40)
+        backend.failure = .disconnected
+        await write("Fix it")
+        async let first: Void = model.choose()
+        await pause()
+        model.update(connected: false)
+        await first
+        let message = model.message
+        #expect(message?.contains("may have started") == true)
+        model.update(connected: true)
+        #expect(model.message == message && model.query == "Fix it")
+        // One that was never sent is only that.
+        model.update(connected: false)
+        await model.choose()
+        #expect(model.message == "strata is not running")
+        model.update(connected: true)
+        #expect(model.message == nil)
     }
 
     @Test func escapeGoesBackFromAPrompt() async {
@@ -220,7 +305,7 @@ import Testing
         #expect(backend.reopened == ["a"])
         #expect(opened.all == ["2 a"])
         // The order is the daemon's: what is chosen has no say.
-        #expect(backend.recorded == ["action history-search"])
+        #expect(backend.recorded.isEmpty)
     }
 
     @Test func whatIsTypedLastIsSearched() async throws {

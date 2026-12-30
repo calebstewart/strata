@@ -28,6 +28,7 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
         view.sizingOptions = []
         contentView = view
         delegate = self
+        model.onReplace = { [weak self] in self?.replaceText() }
     }
 
     public override var canBecomeKey: Bool { true }
@@ -58,14 +59,17 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
             }
             return perform(command)
         }
-        if event.type == .keyDown, !isComposing { catchUp() }
         super.sendEvent(event)
     }
 
-    /// SwiftUI gives the field a text the model changed only after a while.
-    /// A key before that would go into what the field had.
-    private func catchUp() {
-        guard let field = firstResponder as? NSTextView, field.string != model.query else { return }
+    /// SwiftUI gives the field its new text only after a while. A key before
+    /// that would go into what it had, and undoing what was typed into that
+    /// is a crash.
+    private func replaceText() {
+        guard let field = firstResponder as? NSTextView else { return }
+        field.breakUndoCoalescing()
+        field.undoManager?.removeAllActions()
+        guard field.string != model.query else { return }
         field.string = model.query
         field.setSelectedRange(NSRange(location: field.string.utf16.count, length: 0))
     }
