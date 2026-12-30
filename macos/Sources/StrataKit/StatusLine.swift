@@ -227,13 +227,16 @@ public final class StatusLine {
 
 /// A window at the top edge, on every space, that never has the keyboard.
 class StripPanel: NSPanel {
+    /// The menu bar comes to the top edge with the pointer even while it
+    /// cannot be seen, at the level of `.statusBar`. On that level too, it
+    /// would then be in front and have the pointer.
+    static let overMenuBar = NSWindow.Level(NSWindow.Level.statusBar.rawValue + 1)
+
     init(theme: Theme) {
         super.init(
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
             defer: false)
-        // Over the menu bar, which comes to the top edge with the pointer
-        // even while it cannot be seen.
-        level = .statusBar
+        level = Self.overMenuBar
         collectionBehavior = [
             .canJoinAllSpaces, .stationary, .ignoresCycle,
         ]
