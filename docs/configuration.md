@@ -1023,7 +1023,9 @@ Hold ``Option+` `` and a shade comes down on the focused monitor, over full-scre
 - **Battery**, on a Mac that has one.
 - **Agents**, those that need you first. A click opens the session, or the project of an agent in a terminal.
 
-It also leaves when you go to another app, project or monitor, open one of Strata's other surfaces, when the screen locks or sleeps, and after 20 seconds without a click.
+It also leaves when you go to another app, project or monitor, open one of Strata's other surfaces, when the screen locks or sleeps, and after 20 seconds without a click. It then stays away until the key is released.
+
+If it never shows, another app may hold the key for itself, which macOS does not tell Strata: give one of them another key. If it closes too early or stays too long, `~/Library/Logs/strata-app.log` has a line for each time it closed, with the reason.
 
 The key is a bind like the others. macOS tells an app about a modifier held alone only with the Input Monitoring permission, so `overlay.key` does nothing here. To hold a single key, use one that types nothing, or map a spare key to it with Karabiner:
 

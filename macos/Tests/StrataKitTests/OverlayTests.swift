@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import SwiftUI
 import Testing
 
 @testable import StrataKit
@@ -9,6 +10,9 @@ import Testing
     var keys = OverlayHold.Keys(key: true, modifiers: true)
     var isButtonDown = false
     var log: [String] = []
+    var why = ""
+    /// macOS may not say, as in a password field.
+    var isSecret = false
     let hold: OverlayHold
     let start = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -17,10 +21,16 @@ import Testing
         hold = OverlayHold(delay: delay, isButtonDown: { button() })
         button = { [unowned self] in isButtonDown }
         hold.onShow = { [unowned self] in log.append("show") }
-        hold.onHide = { [unowned self] in log.append("hide") }
+        hold.onHide = { [unowned self] in
+            log.append("hide")
+            why = $0
+        }
     }
 
-    func press() { hold.press(at: start) { [unowned self] in keys } }
+    func press() { hold.press(at: start) { [unowned self] in isSecret ? nil : keys } }
+    func press(_ after: Double) {
+        hold.press(at: start.addingTimeInterval(after)) { [unowned self] in isSecret ? nil : keys }
+    }
     func tick(_ after: Double) { hold.tick(at: start.addingTimeInterval(after)) }
 }
 
@@ -39,8 +49,8 @@ import Testing
         #expect(!key.hold.isRunning, "nothing runs while it is hidden")
         key.hold.release()
         key.press()
-        #expect(key.log == ["show", "hide", "show"])
-        key.hold.close()
+        #expect(key.log == ["show", "hide", "show"] && key.why == "the key was released")
+        key.hold.release()
     }
 
     @Test func waitsForTheDelay() {
@@ -54,7 +64,7 @@ import Testing
         key.press()
         key.tick(0.31)
         #expect(key.log == ["show"])
-        key.hold.close()
+        key.hold.release()
         // The release never came, and the key is up by then.
         key.press()
         key.keys = .init(key: false, modifiers: false)
@@ -84,7 +94,57 @@ import Testing
         #expect(key.log == ["show"])
         // Still not for ever.
         key.tick(20)
-        #expect(key.log == ["show", "hide"] && !key.hold.isRunning)
+        #expect(key.log == ["show", "hide"] && key.why == "it was up for 20 s")
+        key.tick(40)
+        #expect(!key.hold.isRunning, "nor does looking for the release go on")
+    }
+
+    /// Whether or not macOS repeats the press.
+    @Test func closedDuringAHoldItWaitsForTheRelease() {
+        let key = HeldKey()
+        func close(_ after: Double) {
+            key.press(after)
+            #expect(key.hold.isShown)
+            key.hold.close("a click", at: key.start.addingTimeInterval(after))
+        }
+        close(0)
+        for after in stride(from: 1.8, to: 6, by: 0.1) {
+            key.tick(after)
+            key.press(after)
+        }
+        #expect(!key.hold.isShown, "the key repeats")
+        key.hold.release()
+        #expect(!key.hold.isRunning)
+
+        close(6)
+        key.keys.key = false
+        key.tick(6.1)
+        #expect(!key.hold.isRunning)
+        // The release was missed, but it was seen to be up.
+        key.keys.key = true
+        close(6.2)
+
+        // Nothing told that it came up.
+        key.isSecret = true
+        key.press(8.1)
+        #expect(!key.hold.isShown)
+        key.press(10.2)
+        #expect(key.hold.isShown)
+        key.hold.release()
+        #expect(!key.hold.isRunning)
+    }
+
+    @Test func aPasswordFieldDoesNotEndIt() {
+        let key = HeldKey()
+        key.press()
+        key.tick(0.05)
+        key.isSecret = true
+        key.keys = .init(key: false, modifiers: false)
+        key.tick(1)
+        #expect(key.hold.isShown)
+        key.isSecret = false
+        key.tick(1.05)
+        #expect(!key.hold.isShown && key.why == "the keyboard says the key is up")
     }
 
     @Test func aClickOutlastsTheKey() {
@@ -255,6 +315,9 @@ import Testing
         #expect(laptop.shown(of: 21) == 19, "the last place counts the others")
         #expect(OverlayLayout(size: .init(width: 5120, height: 1440)).columns == 3)
         #expect(OverlayLayout(size: .init(width: 600, height: 300)).shown(of: 5) == 0)
+        #expect(laptop.height(for: 0) == laptop.height(for: 2))
+        #expect(laptop.height(for: 3) == laptop.height(for: 2) + OverlayLayout.row)
+        #expect(laptop.height(for: 99) == laptop.height(for: 20) && laptop.height(for: 99) <= laptop.most)
     }
 }
 
@@ -323,14 +386,17 @@ private final class FakeOverlayBackend: OverlayBackend {
 @Suite(.serialized, .enabled(if: !NSScreen.screens.isEmpty)) struct OverlayTests {
     private let backend = FakeOverlayBackend()
     private let overlay: Overlay
+    private final class Place { var index = 0 }
+    private let screen = Place()
     private let keys = OverlayHold.Keys(key: true, modifiers: true)
 
     init() throws {
         let hold = OverlayHold(delay: 0, isButtonDown: { true })
         overlay = Overlay(
-            backend: backend, theme: Theme(), hold: hold, place: { NSScreen.screens.first },
+            backend: backend, theme: Theme(), hold: hold, place: { [screen] in NSScreen.screens[screen.index] },
             battery: { Battery(percent: 78) })
         overlay.panel.alphaValue = 0
+        overlay.grace = 0
         overlay.update(connected: true)
         overlay.update(
             try parts(
@@ -393,6 +459,64 @@ private final class FakeOverlayBackend: OverlayBackend {
         overlay.close()
     }
 
+    /// It takes every click in its frame.
+    @Test func isNoTallerThanTheShade() async throws {
+        press()
+        let view = try #require(overlay.panel.contentView)
+        func drawn() throws -> Double {
+            view.layoutSubtreeIfNeeded()
+            let ideal = NSHostingView(
+                rootView: OverlayView(
+                    model: overlay.model, theme: Theme(), open: { _ in }, choose: { _ in },
+                    toggleAwake: {}
+                ).fixedSize(horizontal: false, vertical: true).frame(width: view.frame.width))
+            return ideal.fittingSize.height
+        }
+        let top = overlay.panel.frame.maxY
+        #expect(try overlay.panel.frame.height == drawn())
+        let agents = (0..<7).map { #"{"id":"\#($0)","projectId":2,"state":"idle","hosted":true}"# }
+        overlay.update(try parts("{\"agents\":[\(agents.joined(separator: ","))]}"))
+        let height: Double = overlay.panel.frame.height
+        #expect(height == overlay.model.layout.height(for: 7))
+        #expect(try overlay.panel.frame.height == drawn())
+        #expect(overlay.panel.frame.maxY == top)
+        overlay.close()
+    }
+
+    /// What was done just before the press is told of after it.
+    @Test func whatComesLateDoesNotCloseIt() throws {
+        overlay.grace = 60
+        press()
+        overlay.update(try parts(#"{"aerospace":{"monitors":[{"name":"A","focused":true,"project":1}]}}"#))
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        #expect(overlay.hold.isShown && overlay.panel.isVisible)
+        workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        #expect(!overlay.hold.isShown)
+    }
+
+    @Test func movesToTheMonitorThatGotTheFocus() throws {
+        guard NSScreen.screens.count > 1 else { return }
+        overlay.grace = 60
+        press()
+        screen.index = 1
+        overlay.update(try parts(#"{"aerospace":{"monitors":[{"name":"A","focused":true,"project":1}]}}"#))
+        #expect(overlay.hold.isShown && overlay.panel.frame.maxY == NSScreen.screens[1].frame.maxY)
+        #expect(overlay.panel.frame.minX == NSScreen.screens[1].frame.minX)
+        overlay.close()
+    }
+
+    @Test func anotherKeyClosesItUntilTheRelease() {
+        press()
+        overlay.close()
+        press()
+        #expect(!overlay.hold.isShown)
+        overlay.release()
+        press()
+        #expect(overlay.hold.isShown)
+        overlay.close()
+    }
+
     @Test(arguments: [
         NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification,
         NSWorkspace.screensDidSleepNotification, NSWorkspace.activeSpaceDidChangeNotification,
@@ -401,7 +525,7 @@ private final class FakeOverlayBackend: OverlayBackend {
     func hidesWhenTheReleaseMayNotCome(_ name: Notification.Name) {
         press()
         NSWorkspace.shared.notificationCenter.post(name: name, object: nil)
-        #expect(!overlay.hold.isShown && !overlay.hold.isRunning)
+        #expect(!overlay.hold.isShown)
     }
 
     @Test func hidesWhenAMonitorGoes() {

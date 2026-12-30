@@ -14,6 +14,10 @@ extension Daemon: OverlayBackend {}
 public final class Overlay {
     public var onOpenSession: (_ project: Int, _ agent: String) -> Void = { _, _ in }
 
+    /// What was done just before the press may be told of only after it: that
+    /// does not close the overlay yet.
+    var grace = 0.5
+
     let hold: OverlayHold
     let model = OverlayModel()
     let panel: OverlayPanel
@@ -27,6 +31,7 @@ public final class Overlay {
     private var chargeRead = Date.distantPast
     private var drawn = Date.distantPast
     private var monitor = ""
+    private var shown = Date.distantPast
     private var isSwitching = false
     private var observers: [(NotificationCenter, any NSObjectProtocol)] = []
 
@@ -56,7 +61,7 @@ public final class Overlay {
         view.sizingOptions = []
         panel.contentView = view
         hold.onShow = { [weak self] in self?.show() }
-        hold.onHide = { [weak self] in self?.hide() }
+        hold.onHide = { [weak self] in self?.hide($0) }
         hold.onTick = { [weak self] in self?.tick(at: $0) }
     }
 
@@ -66,7 +71,7 @@ public final class Overlay {
     public func release() { hold.release() }
 
     /// Whatever the key does: another surface comes up.
-    public func close() { hold.close() }
+    public func close() { hold.close("another of strata's keys") }
 
     public func update(connected: Bool) {
         source.isConnected = connected
@@ -77,7 +82,7 @@ public final class Overlay {
         let before = focus
         source.update(parts)
         // Something was done with the key held, so it was not for this.
-        if hold.isShown, parts.aerospace != nil, focus != before { return close() }
+        if hold.isShown, parts.aerospace != nil, focus != before { return moved("the focus moved") }
         if hold.isShown { draw(at: .now) }
     }
 
@@ -91,13 +96,13 @@ public final class Overlay {
     private func open(project: Int) {
         guard hold.isShown else { return }
         let monitor = monitor
-        close()
+        hold.close("a click")
         run { [backend] in try await backend.open(project: project, on: monitor) }
     }
 
     private func choose(_ chip: OverlayContent.Chip) {
         guard hold.isShown, let project = chip.project else { return }
-        close()
+        hold.close("a click")
         // Home has no agent window.
         if chip.hasTab, source.projects.first(where: { $0.id == project })?.home == false {
             onOpenSession(project, chip.id)
@@ -129,20 +134,44 @@ public final class Overlay {
     // MARK: up and down
 
     private func show() {
-        guard let screen = place() else { return hold.close() }
-        monitor = screen.localizedName
-        model.layout = OverlayLayout(size: screen.frame.size, housing: screen.safeAreaInsets.top)
         source.awakeError = nil
         chargeRead = .distantPast
-        draw(at: .now)
+        shown = .now
         watch()
-        panel.show(on: screen, height: model.layout.most)
+        guard settle() else { return }
         withAnimation(panel.isStill ? nil : .easeOut(duration: OverlayPanel.slide)) {
             model.isDown = true
         }
     }
 
-    private func hide() {
+    /// Puts it on the focused monitor.
+    private func settle() -> Bool {
+        guard let screen = place() else {
+            hold.close("there is no monitor")
+            return false
+        }
+        monitor = screen.localizedName
+        model.layout = OverlayLayout(size: screen.frame.size, housing: screen.safeAreaInsets.top)
+        draw(at: .now)
+        panel.show(on: screen, height: height)
+        return true
+    }
+
+    /// Something was done that the key is not for, unless it was before.
+    private func moved(_ why: String) {
+        guard hold.isShown else { return }
+        if Date.now.timeIntervalSince(shown) < grace { _ = settle() } else { hold.close(why) }
+    }
+
+    private var height: Double { model.layout.height(for: model.content.chips.count) }
+
+    private func hide(_ why: String) {
+        // For when it closes too early or too late: whether macOS tells of
+        // the key, and repeats it.
+        log(
+            String(format: "the overlay closed after %.1f s: ", Date.now.timeIntervalSince(shown))
+                + "\(why) (seen down: key \(hold.seen.key ? "yes" : "no"), modifiers "
+                + "\(hold.seen.modifiers ? "yes" : "no"); presses: \(hold.presses))")
         for (center, observer) in observers { center.removeObserver(observer) }
         observers = []
         withAnimation(panel.isStill ? nil : .easeOut(duration: OverlayPanel.slide)) {
@@ -163,26 +192,34 @@ public final class Overlay {
         }
         drawn = now
         let content = OverlayContent(source, on: monitor, battery: charge, now: now)
-        if content != model.content { model.content = content }
+        guard content != model.content else { return }
+        model.content = content
+        panel.resize(to: height)
     }
+
+    static let locked = Notification.Name("com.apple.screenIsLocked")
 
     /// What ends a hold whose release may never come, and what shows that
     /// something else was done. Only while it is up.
     private func watch() {
         let workspace = NSWorkspace.shared.notificationCenter
-        let events: [(NotificationCenter, Notification.Name)] = [
-            // No constant names the first one. The next is another user.
-            (DistributedNotificationCenter.default(), .init("com.apple.screenIsLocked")),
-            (workspace, NSWorkspace.sessionDidResignActiveNotification),
-            (workspace, NSWorkspace.willSleepNotification),
-            (workspace, NSWorkspace.screensDidSleepNotification),
-            (.default, NSApplication.didChangeScreenParametersNotification),
-            (workspace, NSWorkspace.activeSpaceDidChangeNotification),
-            (workspace, NSWorkspace.didActivateApplicationNotification),
+        // `isLate`: it may be of something done before the press.
+        let events: [(center: NotificationCenter, name: Notification.Name, why: String, isLate: Bool)] = [
+            // No constant names this one.
+            (DistributedNotificationCenter.default(), Self.locked, "the screen locked", false),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification, "another user", false),
+            (workspace, NSWorkspace.willSleepNotification, "the Mac sleeps", false),
+            (workspace, NSWorkspace.screensDidSleepNotification, "the screens sleep", false),
+            (.default, NSApplication.didChangeScreenParametersNotification, "the monitors changed", true),
+            (workspace, NSWorkspace.activeSpaceDidChangeNotification, "another space", true),
+            (workspace, NSWorkspace.didActivateApplicationNotification, "another app", true),
         ]
-        observers = events.map { center, name in
+        observers = events.map { center, name, why, isLate in
             let observer = center.addObserver(forName: name, object: nil, queue: .main) {
-                [weak self] _ in MainActor.assumeIsolated { self?.close() }
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    if isLate { self?.moved(why) } else { self?.hold.close(why) }
+                }
             }
             return (center, observer)
         }
@@ -232,6 +269,15 @@ final class OverlayPanel: NSPanel {
             display: true)
         ignoresMouseEvents = false
         orderFrontRegardless()
+    }
+
+    /// Only as tall as the shade: this window takes every click in its frame,
+    /// also where it is clear.
+    func resize(to height: Double) {
+        guard isVisible, height != frame.height else { return }
+        setFrame(
+            NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height),
+            display: true)
     }
 
     func hide() {
