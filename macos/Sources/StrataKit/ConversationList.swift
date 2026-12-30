@@ -32,6 +32,8 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let table = CardTable()
     private var conversation = Conversation()
     private var rows: [Laid] = []
+    /// What the rows say, for the tests.
+    var texts: [String] { rows.map(\.content.text.string) }
     /// Kept while their rows wait, with what is typed in them.
     private var cards: [String: CardHost] = [:]
     private var width: CGFloat = 0
@@ -260,18 +262,25 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
         if isBubble {
             let part = item.id + ":all"
             let fold = RowWriter.promptFold
-            let lines = ruler.lineEnds
+            let folds = content.folds ?? content.text.length
+            let lines = ruler.lineEnds.filter { $0 <= folds + 1 }
             if lines.count > fold.over, !context.isBrief {
                 let open = context.expanded.contains(part)
                 let cut = NSMutableAttributedString(attributedString: content.text)
                 if !open {
                     let end = lines[fold.keeps - 1]
-                    cut.deleteCharacters(in: NSRange(location: end, length: cut.length - end))
-                    while cut.string.last?.isNewline == true {
-                        cut.deleteCharacters(in: NSRange(location: cut.length - 1, length: 1))
-                    }
+                    cut.deleteCharacters(in: NSRange(location: end, length: folds - end))
                 }
-                cut.append(writer.fold(part, open: open, hidden: lines.count - fold.keeps))
+                // What follows begins with the newline that ends it.
+                var end = open ? folds : lines[fold.keeps - 1]
+                while !open, end > 0,
+                    ["\n", "\u{2028}"].contains(
+                        (cut.string as NSString).substring(with: NSRange(location: end - 1, length: 1)))
+                {
+                    end -= 1
+                    cut.deleteCharacters(in: NSRange(location: end, length: 1))
+                }
+                cut.insert(writer.fold(part, open: open, hidden: lines.count - fold.keeps), at: end)
                 content.text = cut
                 ruler = Ruler(cut, width: widest)
             }

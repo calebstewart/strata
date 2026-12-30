@@ -19,7 +19,7 @@ public nonisolated struct DesignNoteToAdd: Encodable, Equatable, Sendable {
 public nonisolated struct DesignAnswerToSet: Equatable, Sendable { var answer: DesignAnswer }
 
 extension Daemon: DesignNoteBackend {
-    private nonisolated struct Add: Encodable {
+    nonisolated struct Add: Encodable {
         var agent: String
         var note: NoteInput
         var shot: String?
@@ -131,6 +131,8 @@ final class DesignNotes {
     }
     @ObservationIgnored private var given: [Given] = []
     @ObservationIgnored private var isAnswering = false
+    /// What was asked on the last design, of answers that came too late.
+    @ObservationIgnored private var late: [String] = []
 
     init(_ design: Design, backend: any DesignBackend, shown: ShownDesigns, theme: Theme) {
         agent = design.agent
@@ -169,9 +171,11 @@ final class DesignNotes {
         guard design != old else { return }
         if design.design != old.design {
             putAway()
+            let unsent = given.filter { !$0.isSent }.map(\.answer)
             given = []
             next = nil
-            (error, status) = (nil, nil)
+            (error, status, late) = (nil, nil, [])
+            unsent.forEach(miss)
             // They are of the other page.
             (places, isPlaced) = (NotePlaces(), false)
         } else if design.notes != old.notes {
@@ -206,6 +210,11 @@ final class DesignNotes {
     func unplace() { isPlaced = false }
 
     private func receive(_ marked: Marked) {
+        // Another one's page is in the view until this one's is there.
+        guard page?.design == design.design else {
+            if case .answered(let answer) = marked { miss(answer) }
+            return
+        }
         switch marked {
         case .ready: break
         case .picked(let anchor, let rect): open(NoteDraft(at: anchor), at: rect)
@@ -451,6 +460,13 @@ final class DesignNotes {
         }
         draw()
         sendAnswers()
+    }
+
+    /// The daemon keeps answers only for the design that is shown.
+    private func miss(_ answer: DesignAnswer) {
+        let label = "“\(answer.label.isEmpty ? answer.question : answer.label)”"
+        if !late.contains(label) { late.append(label) }
+        status = "Another design was opened before your answer to \(late.joined(separator: ", ")) was kept."
     }
 
     /// One at a time, so that the last one picked is the one that stays.

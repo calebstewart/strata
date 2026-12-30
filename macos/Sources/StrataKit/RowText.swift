@@ -118,6 +118,9 @@ nonisolated struct RowContent: @unchecked Sendable {
 
     var text: NSAttributedString
     var shape = Shape.plain
+    /// How much of the text folds when it is long, from its start. All of it,
+    /// unless something else follows.
+    var folds: Int?
     /// How much of the row's width it may take.
     var share: CGFloat = 1
     /// What the row's copy button copies.
@@ -164,6 +167,7 @@ nonisolated struct RowWriter: Sendable {
             } else if item.text?.isEmpty == false || (item.receipts ?? []).isEmpty && item.designNotes == nil {
                 markdown(item, on: page, context)
             }
+            let folds = item.designNotes == nil ? nil : page.text.length
             if let sent = item.designNotes { notes(sent, on: page) }
             let notes = [item.via == "phone" ? "from phone" : nil, strataLine(item.strata)]
             for note in notes.compactMap(\.self) { page.line(note, style.hint, style.text3) }
@@ -182,7 +186,7 @@ nonisolated struct RowWriter: Sendable {
                             ]))
                 }
             }
-            return RowContent(text: page.text, shape: .bubble, share: 0.8, copy: copied(item))
+            return RowContent(text: page.text, shape: .bubble, folds: folds, share: 0.8, copy: copied(item))
         case .reply:
             markdown(item, on: page, context)
             return RowContent(text: page.text, share: 0.92, copy: item.text, copyBelow: true)
@@ -321,12 +325,12 @@ nonisolated struct RowWriter: Sendable {
 
     /// The notes a prompt carried, each in a box (shell/agents/PromptNotes.qml).
     private func notes(_ sent: Item.SentNotes, on page: Page) {
-        page.line(sent.heading, style.hint, style.attention)
+        page.line(sent.heading, style.hint, style.attention, isCut: true)
         for (index, note) in sent.notes.enumerated() {
             let box = detailBox(top: 4)
             box.stroke = style.attention.withAlphaComponent(0.45)
             page.boxed(box) {
-                page.line("\(index + 1)  \(note.place)", style.hint, style.text3)
+                page.line("\(index + 1)  \(note.place)", style.hint, style.text3, isCut: true)
                 page.lines(note.note, style.body, style.foreground)
             }
         }
@@ -663,14 +667,20 @@ private nonisolated final class Page {
     }
 
     /// A paragraph of its own. Line breaks in it stay breaks.
-    func line(_ string: String, _ font: NSFont, _ color: NSColor, action: RowAction? = nil) {
+    /// `isCut`: to one line, as wide as there is.
+    func line(
+        _ string: String, _ font: NSFont, _ color: NSColor, action: RowAction? = nil, isCut: Bool = false
+    ) {
         // Without the selector these are emoji.
         let plain = string.replacing("↩", with: "↩\u{FE0E}").replacing("✉", with: "✉\u{FE0E}")
         add(
             NSMutableAttributedString(
                 string: plain.replacing("\n", with: "\u{2028}"),
                 attributes: [.font: font, .foregroundColor: color]), action: action
-        ) { [isEmpty] in $0.paragraphSpacingBefore = isEmpty ? 0 : 4 }
+        ) { [isEmpty] in
+            $0.paragraphSpacingBefore = isEmpty ? 0 : 4
+            if isCut { $0.lineBreakMode = .byTruncatingTail }
+        }
     }
 
     /// Text of the agent's or a tool's, as it is.

@@ -270,9 +270,12 @@ enum Annotator {
     /// `strataSet` gives it, and calls that go to the app's message handler,
     /// which only this world has.
     ///
-    /// It also holds back answers the user did not give. A control that a
-    /// script clicks tells of its change with an event that is trusted, so
-    /// that alone, which the annotator goes by, does not tell who changed it.
+    /// It also passes on only the answers that the user gave. A control that
+    /// a script clicks, and a field that it types in with `execCommand`, tell
+    /// of it with an event that is trusted, which is all the annotator goes
+    /// by. But then the script waits below on the stack, for the event to be
+    /// over, even if it called by way of a timer or another native function.
+    /// What the user does comes from WebKit itself: nothing is below us.
     private static let shim = #"""
         (() => {
             "use strict";
@@ -283,38 +286,30 @@ enum Annotator {
                 .replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "").toWellFormed();
             const end = e => [text(e[0], 2048), e[1]];
 
-            const questionOf = e => e instanceof Element ? e.closest("[data-strata-question]") : null;
             const isChoice = e => e instanceof HTMLInputElement && (e.type === "radio" || e.type === "checkbox");
-            // The questions the user was in, and the controls a script clicked.
-            const touched = new WeakSet(), scripted = new WeakSet();
-            let forged = null;
+            // As the annotator names it.
+            const DROP = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+            const nameOf = e => (e instanceof Element ? e.closest("[data-strata-question]") : null)
+                ?.getAttribute("data-strata-question").replace(DROP, "").replace(/\s+/g, " ").trim().slice(0, 200) ?? null;
+            // Called by a listener, which is the only other one here.
+            const isUsers = e => e.isTrusted && new Error().stack.trim().split("\n").length === 2;
             const listen = (type, run) => addEventListener(type, run, { capture: true, passive: true });
-            for (const type of ["mousedown", "mouseup", "keydown", "keyup"])
-                listen(type, e => {
-                    if (!e.isTrusted) return;
-                    forged = null;
-                    const question = questionOf(e.target);
-                    if (question) touched.add(question);
-                });
-            listen("click", e => {
-                const hit = e.target instanceof Element ? e.target : null;
-                const control = isChoice(hit) ? hit : hit?.closest("label")?.control;
-                if (!control) return;
-                if (!e.isTrusted) {
-                    scripted.add(control);
-                    forged = control;
-                } else if (forged !== control) {
-                    // Else a label that a script clicked passed it on.
-                    scripted.delete(control);
-                }
-            });
+            // The control the user just clicked, itself or by its label or a
+            // key; the change that was the user's; and the questions with a
+            // field the user typed in since they were last answered.
+            let clicked = null, given = null;
+            const typed = new Set();
+            listen("click", e => { clicked = isUsers(e) && isChoice(e.target) ? e.target : null; });
             listen("input", e => {
-                // `execCommand` types as the user does.
-                const question = questionOf(e.target);
-                if (question && !isChoice(e.target) && !touched.has(question)) e.stopImmediatePropagation();
+                if (isUsers(e) && !isChoice(e.target)) typed.add(nameOf(e.target));
             });
-            const isUsers = e => e?.type !== "change"
-                || (isChoice(e.target) ? !scripted.has(e.target) : touched.has(questionOf(e.target)));
+            listen("change", e => {
+                given = null;
+                const isReal = isUsers(e) && (isChoice(e.target) ? clicked === e.target
+                    : e.target instanceof HTMLSelectElement || typed.has(nameOf(e.target)));
+                if (isReal) given = e;
+                clicked = null;
+            });
 
             const strata = {
                 pick(json) {
@@ -329,8 +324,9 @@ enum Annotator {
                 pin(id) { post("pin", String(id)); },
                 place(json) { post("place", json); },
                 answer(json) {
-                    if (!isUsers(window.event)) return;
-                    const a = JSON.parse(json);
+                    const a = JSON.parse(json), e = window.event;
+                    if (e?.type === "change" ? e !== given : !typed.has(a.question)) return;
+                    typed.delete(a.question);
                     post("answer", JSON.stringify({ question: text(a.question, 400), label: text(a.label, 400),
                         values: a.values.map(v => text(v, 2000)) }));
                 },
@@ -381,8 +377,9 @@ enum Annotator {
 // MARK: Pictures
 
 extension DesignPage {
-    /// The most the daemon takes: bytes, and pixels a side.
-    nonisolated static let mostShot = (bytes: 4 << 20, side: 8192)
+    /// The most of a picture: bytes, which in base64 leave a tenth of a
+    /// request for the note, and the pixels a side that the daemon takes.
+    nonisolated static let mostShot = (bytes: 700_000, side: 8192)
 
     /// A picture of `rect` of the view, as PNG, or `nil` if there is none to
     /// have. It has only the page: what is drawn over it is another view.
@@ -407,14 +404,16 @@ extension DesignPage {
             }
         }
         guard let image else { return nil }
-        return await Self.png(image, over: background.cgColor)
+        return await Self.png(image, over: background.cgColor, width: rect.width)
     }
 
-    /// `image` as PNG, smaller where it would be too much.
+    /// `image` as PNG, smaller where it would be too much: first one pixel a
+    /// point, as on Linux, when it is `width` points wide.
     @concurrent nonisolated static func png(
-        _ image: CGImage, over background: CGColor, most: (bytes: Int, side: Int) = mostShot
+        _ image: CGImage, over background: CGColor, width points: CGFloat? = nil, most: (bytes: Int, side: Int) = mostShot
     ) async -> Data? {
         var scale = min(1, Double(most.side) / Double(max(image.width, image.height)))
+        let plain = points.map { Double($0) / Double(image.width) } ?? 1
         for _ in 0..<12 {
             let width = max(1, Int(Double(image.width) * scale)), height = max(1, Int(Double(image.height) * scale))
             guard
@@ -435,7 +434,7 @@ extension DesignPage {
             CGImageDestinationAddImage(file, drawn, nil)
             guard CGImageDestinationFinalize(file) else { return nil }
             if data.length <= most.bytes { return data as Data }
-            scale *= 0.7
+            scale = plain < scale ? plain : scale * 0.7
         }
         return nil
     }

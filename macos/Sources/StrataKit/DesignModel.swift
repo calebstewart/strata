@@ -95,7 +95,7 @@ final class DesignModel {
             self.page = page
             notes.unplace()
             notes.show(on: page)
-            switch await page.show(text, at: place) {
+            switch await page.show(text, at: place, of: design.design) {
             case .replaced: return
             case .failed(let why): throw DesignFile.Refusal(why: why)
             case .shown: place = nil

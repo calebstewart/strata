@@ -55,7 +55,6 @@ public final class DesignWindows {
         isConnected = connected
         guard connected else { return }
         mayBeOpen = true
-        for window in windows.values { window.model.notes.reconnected() }
     }
 
     /// After `designs` was given the same.
@@ -63,7 +62,8 @@ public final class DesignWindows {
         if let projects = parts.projects { self.projects = projects }
         guard parts.designs != nil || parts.projects != nil else { return }
         for (agent, opened) in closed where designs.all[agent]?.lastOpenedAt != opened { closed[agent] = nil }
-        if parts.designs != nil, mayBeOpen {
+        let isBack = parts.designs != nil && mayBeOpen
+        if isBack {
             mayBeOpen = false
             for agent in closed.keys { close(agent) }
         }
@@ -80,6 +80,8 @@ public final class DesignWindows {
                 show(design, in: project)
             }
         }
+        // Not before it said which design is shown: an answer goes to that.
+        if isBack { for window in windows.values { window.model.notes.reconnected() } }
     }
 
     /// Brings an agent's design to the front. Whether it has one.

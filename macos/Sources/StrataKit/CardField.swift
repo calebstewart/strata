@@ -28,13 +28,15 @@ struct CardField: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var field: CardField
         let undo = UndoManager()
+        /// The view is being given its text.
+        var isUpdating = false
 
         init(_ field: CardField) { self.field = field }
 
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func textDidChange(_ notification: Notification) {
-            guard let view = notification.object as? CardTextView else { return }
+            guard let view = notification.object as? CardTextView, !isUpdating else { return }
             field.text = view.string
             measure(view)
         }
@@ -94,6 +96,9 @@ struct CardField: NSViewRepresentable {
         view.setAccessibilityLabel(label)
         view.delegate = context.coordinator
         view.isLong = isLong && !isParagraph
+        view.onCompose = { [weak view, coordinator = context.coordinator] in
+            if let view { coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: view)) }
+        }
         view.onResize = { [weak view, coordinator = context.coordinator] in
             if let view { coordinator.measure(view) }
         }
@@ -112,8 +117,10 @@ struct CardField: NSViewRepresentable {
         view.onKey = onKey
         view.onFocusChange = onFocusChange
         view.isEditable = !isReadOnly
-        // What an input method composes is not in `text` yet.
-        guard view.string != text, !view.hasMarkedText() else { return }
+        guard view.string != text else { return }
+        context.coordinator.isUpdating = true
+        defer { context.coordinator.isUpdating = false }
+        view.endComposing()
         // Undo would edit text that is no longer there.
         view.breakUndoCoalescing()
         context.coordinator.undo.removeAllActions()
@@ -122,7 +129,21 @@ struct CardField: NSViewRepresentable {
     }
 }
 
+extension NSTextView {
+    /// Before it is given another text, which has what is being composed if
+    /// that is to stay.
+    func endComposing() {
+        guard hasMarkedText() else { return }
+        inputContext?.discardMarkedText()
+        unmarkText()
+    }
+}
+
 final class CardTextView: NSTextView {
+    /// An input method changed what it composes. AppKit does not tell of it,
+    /// but it is in the field: a button that acts on the text, or another
+    /// text put in its place, must not lose it.
+    var onCompose: () -> Void = {}
     var isLong = false
     var onKey: (CardField.Key) -> Void = { _ in }
     var onFocusChange: (Bool) -> Void = { _ in }
@@ -157,6 +178,11 @@ final class CardTextView: NSTextView {
         case .backTab where flags == .shift, .tab where flags == .shift: return (.previous, true)
         default: return nil
         }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onCompose()
     }
 
     override func becomeFirstResponder() -> Bool {

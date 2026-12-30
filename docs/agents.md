@@ -505,7 +505,9 @@ A design opens in a window of its own on its project's workspace, which AeroSpac
 - A note you are writing stays through a reload, a new revision, a failed save and a daemon that is away. If its design goes, it comes back when the design does; until then the reply box offers to take it, as long as Strata runs. The notes above the reply box say when one is still being written, since only saved notes are sent.
 - Closing the window drops the notes and answers that were not sent, as on Linux, but asks first.
 - Changing a note that has a crop takes the crop again, from the page as it is now. If the place is not in view, the note is saved without one and the window says so.
-- An answer counts only if you gave it: one that a page's own script picks is not kept.
+- An answer counts only if you gave it, by a click, a key or typing: one that a page's own script picks or types is not kept.
+- An answer goes to the design that is shown. If the agent opens another one before yours was kept, the footer names the question it was to.
+- A crop is as sharp as your screen if that fits in what Strata sends at once, and smaller if not.
 
 ## CLI
 

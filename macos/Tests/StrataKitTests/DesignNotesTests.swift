@@ -420,8 +420,22 @@ extension WebKitTests {
         for script in [
             "x.click()", "lx.click()", "x.dispatchEvent(new MouseEvent('click', { bubbles: true }))",
             "t.focus(), document.execCommand('insertText', false, 'forged'), t.blur()",
+            // Outside of the page until its own handler puts it there.
+            """
+            (() => { const c = document.createElement('input'); c.type = 'checkbox'; c.value = 'detached';
+                c.onclick = () => document.querySelector('[data-strata-question=a]').append(c); c.click(); })()
+            """,
+            """
+            (() => { const l = document.createElement('label'); l.htmlFor = 'x';
+                l.onclick = () => document.body.append(l); l.click(); })()
+            """,
+            // With none of its own script waiting.
+            "setTimeout(x.click.bind(x), 0)", "Promise.resolve().then(lx.click.bind(lx))",
+            "setTimeout(() => { 'use strict'; return x.click(); }, 0)",
+            "t.focus(), setTimeout(document.execCommand.bind(document, 'insertText', false, 'more'), 0)",
+            "setTimeout(t.blur.bind(t), 0)",
         ] {
-            let _: Bool? = await js("window.heard = 0, onchange = e => heard += e.isTrusted, \(script), true")
+            let _: Bool? = await js("window.heard = 0, onchange = oninput = e => heard += e.isTrusted, \(script), true")
             await settle(650)
             #expect(await js("heard > 0") == true, "\(script) is heard")
             #expect(answers.isEmpty, "\(script)")
@@ -433,11 +447,83 @@ extension WebKitTests {
         try await click("#ly")
         await wait { answers.count == 2 }
         #expect(answers.count == 2)
+        // What a script typed is not the user's when they leave the field.
+        let _: Bool? = await js("t.focus(), document.execCommand('insertText', false, 'forged'), true")
+        await settle(650)
+        await click(700, 500)
+        await settle(200)
+        #expect(await js("document.activeElement === document.body") == true)
+        #expect(answers.count == 2)
+        // Nor is another control the user's from their press on nothing.
+        let _: Bool? = await js("onmouseup = x.click.bind(x), onkeydown = x.click.bind(x), true")
+        await click(700, 500)
+        type("k")
+        await settle(200)
+        #expect(answers.count == 2)
+        let _: Bool? = await js("onmouseup = onkeydown = null, true")
         // From within the user's click as well.
         let _: Bool? = await js("lx.onclick = e => { if (e.isTrusted) y.click(); }, true")
         try await click("#lx")
         await settle(200)
         #expect(answers.count == 3)
+    }
+
+    /// Nothing that puts a page's fields back says that the user did.
+    @Test func resettingAnswersNothing() async throws {
+        try tree.write(
+            "reset.html",
+            """
+            <form id=f><div data-strata-question=a><input id=x type=checkbox checked></div>
+            <select id=s data-strata-question=s><option>one<option>two</select>
+            <input id=t data-strata-question=t></form>
+            """)
+        try await show("reset.html")
+        let _: Bool? = await js(
+            """
+            f.reset(), s.selectedIndex = 1, s.options[0].click(), t.value = "x",
+            s.dispatchEvent(new Event("change", { bubbles: true })), f.reset(),
+            t.focus(), document.execCommand("insertText", false, "x"), document.execCommand("undo"), true
+            """)
+        await settle(650)
+        #expect(answers.isEmpty)
+    }
+
+    /// A key is as good as a click, and the arrows pick the next one.
+    @Test func keysAnswerToo() async throws {
+        try await show("questions.html")
+        let _: Bool? = await js("document.getElementById('dark').focus(), true")
+        press(" ", 49)
+        await wait { answers.count == 1 }
+        #expect(answers.last?.values == ["Dark mode"])
+        let _: Bool? = await js("document.getElementById('tabs').focus(), true")
+        press(String(UnicodeScalar(NSDownArrowFunctionKey)!), 125)
+        await wait { answers.count == 2 }
+        #expect(answers.last?.question == "layout" && answers.count == 2)
+    }
+
+    private func press(_ characters: String, _ code: UInt16) {
+        for kind in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = NSEvent.keyEvent(
+                with: kind, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+            if kind == .keyDown { design.view.keyDown(with: event) } else { design.view.keyUp(with: event) }
+        }
+    }
+
+    /// The page that is about to go does not say where the next one's notes are.
+    @Test func onlyThePageThatIsThereSaysWhereNotesAre() async throws {
+        try await show("questions.html")
+        #expect(design.design == nil)
+        let text = try tree.read("questions.html")
+        async let next = design.show(text, of: 7)
+        await Task.yield()
+        placed = 0
+        design.receive(.placed(NotePlaces(rects: ["1": .zero])))
+        #expect(placed == 0 && design.design == nil)
+        #expect(await next == .shown && design.design == 7)
+        await wait { placed > 0 }
+        #expect(placed > 0 && places.rects["1"] == nil)
     }
 
     @Test func whatIsTypedIsAnAnswerAfterAPause() async throws {
@@ -495,6 +581,22 @@ extension WebKitTests {
                     space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?
                     .makeImage()
             })
+        // With the longest note there can be, escaped as it is on its way.
+        let shot = try #require(await DesignPage.png(image, over: .black, width: CGFloat(side) / 2))
+        #expect(NSBitmapImageRep(data: shot)?.pixelsWide == side / 2, "as on Linux first")
+        let big = try #require(await DesignPage.png(image, over: .black, width: CGFloat(side)))
+        #expect(big.count > 200_000)
+        let long = String(repeating: "\u{1}", count: DesignNotes.most)
+        func cut(_ count: Int) -> String { String(long.prefix(count)) }
+        let note = NoteInput(
+            kind: "text", note: long, quote: cut(1000), prefix: cut(40), suffix: cut(40),
+            start: .init(selector: cut(1024), offset: 1), end: .init(selector: cut(1024), offset: 2))
+        for picture in [shot, big, Data(repeating: 0xFF, count: DesignPage.mostShot.bytes)] {
+            let line = try Daemon.line(
+                1_000_000, "design.note.add",
+                Daemon.Add(agent: UUID().uuidString, note: note, shot: picture.base64EncodedString()))
+            #expect(line.count <= Daemon.mostLine && line.last == 0x0A)
+        }
         let small = try #require(await DesignPage.png(image, over: .black, most: (200_000, 8192)))
         #expect(small.count <= 200_000)
         let narrow = try #require(await DesignPage.png(image, over: .black, most: (4 << 20, 300)))

@@ -340,6 +340,9 @@ extension WebKitTests {
         backend.refusal = nil
         windows.update(connected: false)
         windows.update(connected: true)
+        await settle()
+        #expect(backend.calls.count == 1, "which design is shown is not known yet")
+        update([try design(in: tree, notes: [answer(1, "q", #""c""#)])])
         await wait { backend.calls.count == 2 && notes.status == nil }
         #expect(backend.calls == ["answer a q=d", "answer a q=d"] && notes.status == nil)
         // One that is refused is not asked again, and the page is not told of it.
@@ -349,6 +352,82 @@ extension WebKitTests {
         await settle()
         #expect(backend.calls.count == 3)
         #expect(page?.marks.notes.map(\.values) == [["c"]])
+        update([])
+    }
+
+    /// The daemon would keep it for the design it shows then.
+    @Test func anAnswerIsNotTheNextDesigns() async throws {
+        try tree.write("mock.html", "<input id=t style='width: 300px; height: 40px' data-strata-question=q aria-label='Name it'>")
+        try tree.write("other.html", "<p>other")
+        let notes = try await show()
+        let view = try #require(page?.view)
+        func type() async {
+            let _: Bool? = await withCheckedContinuation { continuation in
+                view.evaluateJavaScript("document.getElementById('t').focus(), true", in: nil, in: .page) {
+                    continuation.resume(returning: (try? $0.get()) as? Bool)
+                }
+            }
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = NSEvent.keyEvent(
+                    with: kind, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: seen.windowNumber, context: nil, characters: "x", charactersIgnoringModifiers: "x",
+                    isARepeat: false, keyCode: 7)!
+                if kind == .keyDown { view.keyDown(with: event) } else { view.keyUp(with: event) }
+            }
+            await settle(100)
+        }
+        func answers() -> [String] { backend.calls.filter { $0.hasPrefix("answer") } }
+        // Another revision of the same one: it is kept.
+        await type()
+        _ = try await show(rev: 2)
+        await wait { !answers().isEmpty }
+        #expect(answers() == ["answer a q=x"] && notes.status == nil)
+
+        backend.calls = []
+        await type()
+        let other = try design("other.html", in: tree, opened: 30, id: 9)
+        update([other])
+        #expect(page?.design == 3 && notes.design.design == 9)
+        await wait { shown.isLoaded(other) }
+        await settle(600)
+        #expect(page?.design == 9 && answers().isEmpty)
+        #expect(notes.status?.contains("“Name it”") == true, "\(notes.status ?? "")")
+
+        // Nor is a click on the old page a note on the new one.
+        let back = try design(in: tree, opened: 40)
+        update([back])
+        pick()
+        #expect(notes.draft == nil && page?.design == 9)
+        await wait { shown.isLoaded(back) }
+
+        // One that waits for the daemon, which then shows another.
+        backend.refusal = .disconnected
+        page?.onMark(.answered(DesignAnswer(question: "q", label: "Name it", values: ["y"])))
+        await wait { notes.status != nil }
+        backend.refusal = nil
+        backend.calls = []
+        windows.update(connected: false)
+        windows.update(connected: true)
+        update([try design("other.html", in: tree, opened: 50, id: 9)])
+        await settle()
+        #expect(answers().isEmpty && notes.status?.contains("“Name it”") == true)
+        update([])
+    }
+
+    @Test func aPictureIsNotOfAnotherDesign() async throws {
+        let notes = try await show()
+        notes.takesShots = true
+        pick()
+        notes.text = "typed"
+        notes.save()
+        // While it is taken.
+        await Task.yield()
+        #expect(notes.isSaving && backend.notes.isEmpty)
+        try tree.write("other.html", "<p>other")
+        update([try design("other.html", in: tree, opened: 20, id: 9)])
+        await settle(300)
+        #expect(backend.notes.isEmpty)
+        #expect(shown.kept[3]?.draft.text == "typed", "and the words are still there")
         update([])
     }
 
@@ -372,6 +451,7 @@ extension WebKitTests {
         update([try design(in: tree, notes: [element(1, "one")])])
         await settle()
         #expect(field.hasMarkedText() && notes.draft != nil)
+        #expect(notes.text == "か" && notes.canSave, "a button acts on all of it")
         field.keyDown(with: key("\r", .command))
         #expect(!notes.isSaving)
         field.insertText("蚊", replacementRange: field.markedRange())
@@ -382,7 +462,17 @@ extension WebKitTests {
         await settle()
         field.undoManager?.undo()
         #expect(notes.text == "蚊")
-        notes.cancel()
+        // Another text takes its place, and what is composed with it.
+        field.setMarkedText("x", selectedRange: NSRange(location: 1, length: 0), replacementRange: field.selectedRange())
+        notes.text = "before " + notes.text
+        await wait { field.string == "before 蚊x" }
+        #expect(field.string == "before 蚊x" && !field.hasMarkedText() && notes.text == "before 蚊x")
+        // Saved in the middle of a word, it is all there.
+        field.insertText("안", replacementRange: field.selectedRange())
+        field.setMarkedText("녕", selectedRange: NSRange(location: 1, length: 0), replacementRange: field.selectedRange())
+        notes.save()
+        await wait { notes.draft == nil }
+        #expect(backend.notes.last?.note.note == "before 蚊x안녕")
         await wait { find(CardTextView.self) == nil }
         page?.onMark(.pin("1"))
         let next = try await self.field()
@@ -526,8 +616,37 @@ extension WebKitTests {
         try show([element(1, "one")])
         await settle(200)
         #expect(box.hasMarkedText() && box.string == "か")
-        box.insertText("蚊", replacementRange: box.markedRange())
-        #expect(model.draft == "蚊")
+        // What is put in the box meanwhile stays, and so does that.
+        var draft = NoteDraft(at: NoteInput(kind: "element", selector: "#a", tag: "p", excerpt: "x"))
+        draft.text = "typed"
+        let note = KeptNote(agent: "a", design: 9, path: "mock.html", draft: draft)
+        designs.keep(note)
+        model.take(note)
+        let both = "か\n\nOn “x”  #a in mock.html: typed"
+        await wait { box.string == both }
+        #expect(box.string == both && model.draft == both && !box.hasMarkedText())
+        box.insertText("!", replacementRange: NSRange(location: (both as NSString).length, length: 0))
+        #expect(model.draft == both + "!")
+        box.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: box.selectedRange())
+        let prompts: [UnsentPrompt] = try decode(#"[{"text":"given back"}]"#)
+        model.giveBack(prompts, editedAs: nil, to: .agent("a"))
+        await wait { box.string.hasPrefix("given back") }
+        #expect(box.string == "given back\n\n" + both + "!か" && model.draft == box.string)
+        // Send sends all of it, and leaves nothing behind.
+        model.draft = "hello "
+        await wait { box.string == "hello " }
+        box.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: box.selectedRange())
+        await model.send()
+        #expect(calls.last?.contains("hello か") == true)
+        await wait { box.string.isEmpty }
+        #expect(box.string.isEmpty && model.draft.isEmpty && !box.hasMarkedText())
+        // Nor does it go to another session's box.
+        box.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: box.selectedRange())
+        model.select(.agent("b"))
+        await wait { box.string.isEmpty }
+        #expect(model.draft.isEmpty && box.string.isEmpty)
+        model.select(.agent("a"))
+        #expect(model.draft == "か")
         window.contentView = nil
     }
 
@@ -566,6 +685,36 @@ extension WebKitTests {
         #expect(model.keptNotes.isEmpty)
         model.drop(note)
         #expect(designs.kept.isEmpty)
+    }
+
+    @Test func longNotesDoNotHideAPrompt() async throws {
+        let list = model.conversation(of: "a").list
+        list.frame = NSRect(x: 0, y: 0, width: 500, height: 500)
+        list.layoutSubtreeIfNeeded()
+        let place = String(repeating: "div > ", count: 60) + "p"
+        let notes = (1...12).map { #"{"kind":"element","target":"\#(place)","excerpt":"e","note":"note \#($0)"}"# }
+        func show(_ id: String, _ text: String) throws {
+            model.receive(
+                .message(
+                    agent: "a",
+                    try decode(
+                        #"{"id":"\#(id)","at":1,"kind":"prompt","text":"\#(text)","designNotes":{"title":"Mock","file":"m.html","rev":2,"notes":[\#(notes.joined(separator: ","))]}}"#)))
+        }
+        try show("1", "Short")
+        try show("2", (1...40).map { "line \($0)" }.joined(separator: "\\n"))
+        await wait { list.texts.count == 2 }
+        let texts = list.texts
+        #expect(texts.count == 2 && !texts[0].contains("Show") && texts[0].contains("note 12"))
+        // The prompt folds, and its notes are after that.
+        let long = try #require(texts.last)
+        let fold = try #require(long.range(of: "Show 28 more lines\n◧ 12 notes"))
+        #expect(long[..<fold.lowerBound].hasSuffix("line 12\n") && !long.contains("line 13"))
+        #expect(long.contains("note 1\n") && long.contains("note 12"))
+        // Each place is on one line.
+        let item: Item = try decode(
+            #"{"id":"3","at":1,"kind":"prompt","text":"","designNotes":{"file":"m.html","notes":[\#(notes[0])]}}"#)
+        let text = RowWriter(style: RowStyle(Theme())).content(of: item, .init()).text
+        #expect(Ruler(text, width: 300).lineEnds.count == 3)
     }
 
     @Test func aPromptShowsTheNotesItCarried() throws {

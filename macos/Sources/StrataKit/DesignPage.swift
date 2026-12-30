@@ -183,11 +183,13 @@ final class DesignPage: NSObject {
 
     /// Shows `page`, scrolled to `place`. It is shown once its text is
     /// there, and what belongs to it, unless that takes long.
-    func show(_ page: Data, at place: CGPoint? = nil) async -> Outcome {
+    /// What it says is of `design` from then on.
+    func show(_ page: Data, at place: CGPoint? = nil, of design: Int? = nil) async -> Outcome {
         finish(.replaced)
         self.place = place
         source.page = page
         hasBegun = false
+        next = design
         return await withCheckedContinuation { continuation in
             onOutcome = { continuation.resume(returning: $0) }
             navigation = view.load(URLRequest(url: address))
@@ -196,6 +198,9 @@ final class DesignPage: NSObject {
     }
 
     private var hasBegun = false
+    private var next: Int?
+    /// The design that is in the view, also while another one loads.
+    private(set) var design: Int?
 
     private func wait(for navigation: WKNavigation?) {
         Task { [weak self] in
@@ -395,7 +400,7 @@ extension DesignPage: WKNavigationDelegate {
     }
 
     func webView(_ view: WKWebView, didCommit navigation: WKNavigation?) {
-        if navigation === self.navigation { hasBegun = true }
+        if navigation === self.navigation { (hasBegun, design) = (true, next) }
     }
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation?) {

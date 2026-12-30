@@ -69,10 +69,18 @@ struct ReplyBox: NSViewRepresentable {
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func textDidChange(_ notification: Notification) {
-            guard let view = notification.object as? ReplyTextView else { return }
+            guard let view = notification.object as? ReplyTextView, !isUpdating else { return }
             box.text = view.string
             view.highlight()
             report(view)
+            measure(view)
+        }
+
+        /// What is composed is in the box: what sends its text, or puts
+        /// another in its place, must not lose it.
+        func compose(_ view: ReplyTextView) {
+            guard !isUpdating else { return }
+            box.text = view.string
             measure(view)
         }
 
@@ -96,6 +104,9 @@ struct ReplyBox: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        view.onCompose = { [weak view, coordinator = context.coordinator] in
+            if let view { coordinator.compose(view) }
+        }
         view.onResize = { [weak view, coordinator = context.coordinator] in
             if let view { coordinator.measure(view) }
         }
@@ -106,8 +117,12 @@ struct ReplyBox: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? ReplyTextView else { return }
         let isOther = context.coordinator.box.tab != tab
-        // What an input method composes is not in `text` yet.
-        let isStale = view.string != text && (isOther || !view.hasMarkedText())
+        let isStale = view.string != text
+        if isOther || isStale {
+            context.coordinator.isUpdating = true
+            view.endComposing()
+            context.coordinator.isUpdating = false
+        }
         // Undo would edit text that is no longer there.
         if isOther || isStale {
             view.breakUndoCoalescing()
@@ -141,7 +156,7 @@ struct ReplyBox: NSViewRepresentable {
             context.coordinator.measure(view)
             reportLater(view, context)
         } else {
-            if isRenamed { view.highlight() }
+            if isRenamed, !view.hasMarkedText() { view.highlight() }
             if isOther { reportLater(view, context) }
         }
     }
@@ -159,6 +174,8 @@ final class ReplyTextView: NSTextView {
     var onBackground: () -> Void = {}
     var onEscape: () -> Void = {}
     var onClearNotes: () -> Void = {}
+    /// An input method changed what it composes, which AppKit does not tell.
+    var onCompose: () -> Void = {}
     var onCycleMode: () -> Void = {}
     var onKey: (ReplyKey, Bool) -> Bool = { _, _ in false }
     var onFiles: ([URL]) -> Void = { _ in }
@@ -218,6 +235,11 @@ final class ReplyTextView: NSTextView {
             takesFocus = false
             window.makeFirstResponder(self)
         }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onCompose()
     }
 
     override func setFrameSize(_ size: NSSize) {
