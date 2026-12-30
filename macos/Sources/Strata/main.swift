@@ -169,6 +169,7 @@ daemon.onParts = { parts in
     statusLine?.update(parts)
     // Before the windows that draw them.
     designs.update(parts)
+    reviews.update(parts)
     agentWindows.update(parts)
     designWindows.update(parts)
     sessionFocus.look(at: agentWindows.talking)

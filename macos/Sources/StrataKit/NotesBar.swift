@@ -3,8 +3,8 @@ import SwiftUI
 
 private let hint = Font.system(size: 12, design: .monospaced)
 
-/// Notes that wait to be sent and are about one thing: a design, or later the
-/// lines of a diff (#628).
+/// Notes that wait to be sent and are about one thing: a design, or the lines
+/// of a diff.
 struct NoteGroup: Identifiable {
     struct Row: Identifiable {
         /// The daemon's, by which it is removed.
@@ -20,6 +20,8 @@ struct NoteGroup: Identifiable {
     var title: String
     /// Oldest first: their numbers are their places.
     var rows: [Row]
+    /// What the reply box sends next takes them.
+    var goes = true
     var onRemove: (Int) -> Void
     var onClear: () -> Void
 }
@@ -70,11 +72,12 @@ extension AgentModel {
                         self?.attempt(on: tab) { try await $0.clearNotes(of: id) }
                     }))
         }
+        if let review = reviewGroup(of: agent, id) { groups.append(review) }
         return groups
     }
 
-    /// `noteGroups`' notes.
-    var noteCount: Int { noteGroups.reduce(0) { $0 + $1.rows.count } }
+    /// `noteGroups`' notes that go.
+    var noteCount: Int { noteGroups.reduce(0) { $0 + ($1.goes ? $1.rows.count : 0) } }
 
     /// ` with 2 notes`, or nothing.
     static func with(notes count: Int) -> String {
@@ -117,6 +120,8 @@ struct NotesBar: View {
     let groups: [NoteGroup]
     /// One that is still being written.
     var isWriting = false
+    /// The same, on lines of the diff.
+    var isWritingReview = false
     var kept: [KeptNote] = []
     /// Ctrl+Backspace clears them now.
     var clearsByKey = false
@@ -124,8 +129,9 @@ struct NotesBar: View {
     let theme: Theme
     var onTake: (KeptNote) -> Void = { _ in }
     var onDrop: (KeptNote) -> Void = { _ in }
+    var onShowReview: () -> Void = {}
 
-    var isEmpty: Bool { groups.isEmpty && !isWriting && kept.isEmpty }
+    var isEmpty: Bool { groups.isEmpty && !isWriting && !isWritingReview && kept.isEmpty }
 
     private static let most = 4
     private static let line: CGFloat = 24
@@ -156,6 +162,14 @@ struct NotesBar: View {
             if isWriting {
                 Text("◧ 1 note being written in the design window: save it there, or it does not go")
                     .foregroundStyle(Color(hex: theme.warn))
+            }
+            if isWritingReview {
+                HStack(spacing: 8) {
+                    Text("◧ 1 note being written in Changes: save it there, or it does not go")
+                        .foregroundStyle(Color(hex: theme.warn))
+                    Spacer(minLength: 0)
+                    link("show", action: onShowReview)
+                }
             }
             ForEach(kept, id: \.design) { note in
                 HStack(spacing: 8) {

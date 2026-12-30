@@ -164,11 +164,12 @@ nonisolated struct RowWriter: Sendable {
             }
             if context.isBrief {
                 brief(item, on: page, context, open: open)
-            } else if item.text?.isEmpty == false || (item.receipts ?? []).isEmpty && item.designNotes == nil {
+            } else if item.text?.isEmpty == false || (item.receipts ?? []).isEmpty && !item.hasNotes {
                 markdown(item, on: page, context)
             }
-            let folds = item.designNotes == nil ? nil : page.text.length
+            let folds = item.hasNotes ? page.text.length : nil
             if let sent = item.designNotes { notes(sent, on: page) }
+            if let sent = item.reviewNotes { notes(sent, on: page) }
             let notes = [item.via == "phone" ? "from phone" : nil, strataLine(item.strata)]
             for note in notes.compactMap(\.self) { page.line(note, style.hint, style.text3) }
             for receipt in item.receipts ?? [] {
@@ -336,10 +337,35 @@ nonisolated struct RowWriter: Sendable {
         }
     }
 
+    /// And those on lines of its diff (shell/agents/PromptReviewNotes.qml).
+    private func notes(_ sent: Item.SentReviewNotes, on page: Page) {
+        page.line(sent.heading, style.hint, style.attention, isCut: true)
+        for (index, note) in sent.notes.enumerated() {
+            let box = detailBox(top: 4)
+            box.stroke = style.attention.withAlphaComponent(0.45)
+            page.boxed(box) {
+                page.line("\(index + 1)  \(note.place)", style.hint, style.text3, isCut: true)
+                let code = BoxBlock(padding: NSEdgeInsets(top: 2, left: 8, bottom: 2, right: 8))
+                code.fill = style.surfaceHigh.withAlphaComponent(0.6)
+                code.radius = 4
+                code.setMargin(top: 4)
+                page.boxed(code) {
+                    for line in note.lines.prefix(Item.SentReviewNotes.Note.most) {
+                        let color = ["added": style.ok, "removed": style.error][line.kind] ?? style.text2
+                        page.line(line.shown, style.hint, color, isCut: true)
+                    }
+                    if note.hidden > 0 { page.line("+\(note.hidden) more", style.hint, style.text3) }
+                }
+                page.lines(PlainLine.shown(note.note), style.body, style.foreground)
+            }
+        }
+    }
+
     private func copied(_ item: Item) -> String? {
-        guard let sent = item.designNotes else { return item.text }
-        let notes = sent.notes.map { "\($0.place)\n\($0.note)" }
-        return ([item.text ?? "", sent.heading].filter { !$0.isEmpty } + notes).joined(separator: "\n\n")
+        guard item.hasNotes else { return item.text }
+        let design = item.designNotes.map { [$0.heading] + $0.notes.map { "\($0.place)\n\($0.note)" } } ?? []
+        let texts = [item.text ?? ""] + design + (item.reviewNotes?.copied ?? [])
+        return texts.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     private func detailBox(top: CGFloat = 0) -> BoxBlock {
