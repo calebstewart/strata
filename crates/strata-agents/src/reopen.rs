@@ -38,7 +38,7 @@ use strata_ipc::{ProjectInfo, RpcError};
 use super::host::HOSTED_ADAPTER;
 use super::machine::Agent;
 use super::worktree::{self, Worktree};
-use super::{brief, link, now_ms, review, title, AgentService, Transition, MAX_AGENTS};
+use super::{brief, link, now_ms, review, title, work, AgentService, Transition, MAX_AGENTS};
 use strata_base::rpc::Registry;
 
 /// The most closed sessions `agent.closed.list` returns.
@@ -87,6 +87,10 @@ pub struct ClosedSession {
     pub unmerged: Option<u64>,
     /// Its worktree has uncommitted changes or new files.
     pub uncommitted: bool,
+    /// Stands for its branch, for `agent.discard`'s `expect`
+    /// ([`super::work`]). `None` while its worktree is there, which
+    /// `agent.diff` looks into, or when strata cannot tell.
+    pub work: Option<String>,
 }
 
 /// What `agent.closed.list` returns.
@@ -209,6 +213,7 @@ impl AgentService {
         trees.truncate(MAX_CLOSED);
 
         let git = self.git();
+        let hashes = self.hashes.clone();
         let store = self.store.clone();
         let sessions = tokio::task::spawn_blocking(move || {
             // The briefs first: git runs without the database held.
@@ -233,6 +238,9 @@ impl AgentService {
                                 .and_then(|b| b.brief.lines().find_map(title::clean))
                         })
                         .unwrap_or_else(|| branch.clone());
+                    let work = (!Path::new(&w.path).is_dir())
+                        .then(|| work::value(&git, &w, &hashes))
+                        .flatten();
                     let (left, commits, unmerged, uncommitted) = left_of(&git, &w);
                     ClosedSession {
                         project_name: project.and_then(|p| {
@@ -252,6 +260,7 @@ impl AgentService {
                         commits,
                         unmerged,
                         uncommitted,
+                        work,
                     }
                 })
                 .collect()

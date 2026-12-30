@@ -48,6 +48,7 @@ use strata_ipc::RpcError;
 use super::github::Repo;
 use super::messages::text::{cut_input, cut_text};
 use super::review::{self, refused};
+use super::work::changed;
 use super::worktree::{self, PullRequest, Worktree};
 use super::{brief, now_ms, title, AgentService};
 
@@ -763,15 +764,6 @@ fn create(
             "pushed {} to origin, but it is not known whether the pull request was opened ({why}): it may be open, so look on GitHub first",
             w.branch
         ))),
-    }
-}
-
-/// Refused because what was shown no longer holds, which `data` says, so
-/// that a surface can show the pull request again.
-fn changed(message: String) -> RpcError {
-    RpcError {
-        data: Some(json!({ "reason": "changed" })),
-        ..refused(message)
     }
 }
 

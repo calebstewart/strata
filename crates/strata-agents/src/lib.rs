@@ -98,6 +98,7 @@ mod store;
 pub mod suggestion;
 pub mod title;
 pub mod upgrade;
+pub mod work;
 pub mod working;
 pub mod worktree;
 
@@ -423,6 +424,8 @@ pub struct AgentService {
     claude: OnceLock<String>,
     /// What opens a hand-off's terminal (the project service).
     terminals: OnceLock<Arc<dyn host::TerminalOpener>>,
+    /// What the files of agents' worktrees hashed to ([`work`]).
+    hashes: Arc<work::Hashes>,
     /// Held while a worktree is made or removed, so two spawns cannot pick
     /// the same name.
     worktree_lock: tokio::sync::Mutex<()>,
@@ -646,6 +649,7 @@ impl AgentService {
             approve: OnceLock::new(),
             claude: OnceLock::new(),
             terminals: OnceLock::new(),
+            hashes: Arc::default(),
             worktree_lock: tokio::sync::Mutex::new(()),
             listing: Mutex::new(Default::default()),
             fetched: tokio::sync::Mutex::new(Default::default()),

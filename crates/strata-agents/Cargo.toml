@@ -10,6 +10,8 @@ repository.workspace = true
 test-support = ["strata-base/test-support"]
 
 [dependencies]
+# Hashes of an agent's files (work.rs). ureq brings it already.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 futures-util = { version = "0.3", default-features = false }
 # An attached image over the API's cap is scaled down when the user asks
 # (agents/attachment.rs, #267): decoding and encoding of the four formats
