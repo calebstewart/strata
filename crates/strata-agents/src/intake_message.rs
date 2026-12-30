@@ -506,7 +506,7 @@ impl AgentService {
             intake.message.waiter = Some((waiter, tool_use_id));
             intake.message.receipt = None;
             self.save_intake_locked(&mut inner, id);
-            self.publish(&mut inner);
+            self.wait_for_send_locked(&mut inner, id);
             (rx, closed_proposal)
         };
         let note = closed_proposal.then_some(
@@ -602,7 +602,7 @@ impl AgentService {
                 text: "Not sent: the orchestrator stopped waiting".into(),
                 agent: None,
             });
-            self.publish(&mut inner);
+            self.end_wait_for_send_locked(&mut inner, &agent);
             return Err(RpcError::invalid_params(
                 "the orchestrator stopped waiting for this message: nothing was sent",
             ));
@@ -618,7 +618,7 @@ impl AgentService {
             tool_use_id,
             target: target.clone(),
         });
-        self.publish(&mut inner);
+        self.end_wait_for_send_locked(&mut inner, &agent);
         tracing::info!(
             "intake {agent}'s message to {} sent by the user",
             target.agent
@@ -646,7 +646,8 @@ impl AgentService {
             text: format!("Declined: message to {}", quote(&card.to.title)),
             agent: None,
         });
-        self.publish(&mut inner);
+        let agent = intake.agent.clone();
+        self.end_wait_for_send_locked(&mut inner, &agent);
         Ok(())
     }
 
@@ -660,12 +661,16 @@ impl AgentService {
     }
 
     /// The agent host went away: no waiting call can be answered through
-    /// it any more, so every card goes.
-    pub(super) fn drop_all_intake_messages_locked(inner: &mut Inner) {
+    /// it any more, so every card goes. Returns the agents that had one.
+    pub(super) fn drop_all_intake_messages_locked(inner: &mut Inner) -> Vec<String> {
+        let mut waited = Vec::new();
         for intake in inner.intakes.values_mut() {
-            intake.message.drop_card("strata's agent host went away");
+            if intake.message.drop_card("strata's agent host went away") {
+                waited.push(intake.agent.clone());
+            }
             intake.message.sent = None;
         }
+        waited
     }
 
     /// One SDK message from intake agent `id`: the result of the

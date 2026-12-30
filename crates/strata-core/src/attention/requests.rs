@@ -29,6 +29,13 @@
 //!   the toast then moves on to the next.
 //! - Clicking the toast (its `default` action) opens the project's agent
 //!   window on that session.
+//! - **A message that project intake wants to send** (`agents::intake_waiting`)
+//!   toasts like a question: its turn waits on its card. It has no buttons,
+//!   and says which project's intake and which session, not what it says:
+//!   the text is read, and sent or declined, in the project's tab, where a
+//!   click goes. While the same conversation has requests too, their toast
+//!   stands, and the message's follows it. A GitHub change that waits for
+//!   approval holds nothing up, and does not toast.
 //! - A request answered anywhere leaves the part, and the toast goes with
 //!   it. Dismissing a toast (×) silences it until a new request arrives.
 //!
@@ -42,6 +49,7 @@ use std::sync::Arc;
 
 use tokio::sync::{broadcast, mpsc};
 
+use crate::agents::intake_waiting::WaitingMessage;
 use crate::agents::messages::text::{clean_input, draws_whole};
 use crate::agents::requests::{AnswerParams, Decision, RequestInfo};
 use crate::agents::AgentService;
@@ -197,6 +205,28 @@ fn incoming(requests: &[&RequestInfo], replaces: Option<u32>) -> (Incoming, Opti
     (n, allowable)
 }
 
+/// The notification for a message intake wants to send.
+fn message_incoming(m: &WaitingMessage, replaces: Option<u32>) -> Incoming {
+    let mut n = Incoming::agent(
+        m.project.clone(),
+        m.project_name.as_deref(),
+        format!("{} wants to send a message", m.agent_name),
+        format!(
+            "To {}. Open it to read it, and to send or decline it.",
+            cut(&clean_input(&m.to), FIT_CHARS)
+        ),
+    );
+    n.actions = vec![Action {
+        key: "default".into(),
+        label: "click to open".into(),
+    }];
+    n.timeout = Timeout::Never;
+    n.resident = true;
+    n.request = true;
+    n.replaces = replaces;
+    n
+}
+
 /// What the bridge asks the daemon to do for a click.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -209,6 +239,8 @@ struct Entry {
     id: u32,
     /// The agent's pending requests it was built from, oldest first.
     requests: Vec<i64>,
+    /// The card of the message it was built from, when it has no requests.
+    message: Option<u64>,
     /// The one request an Allow click may answer.
     allowable: Option<i64>,
     /// The notification is still open. A dismissed one is raised again only
@@ -233,8 +265,8 @@ impl Bridge {
     }
 
     /// Brings the notifications in line with the pending requests (oldest
-    /// first, as `agent.request.list` has them).
-    pub fn sync(&mut self, requests: &[RequestInfo]) {
+    /// first, as `agent.request.list` has them) and intake's messages.
+    pub fn sync(&mut self, requests: &[RequestInfo], messages: &[WaitingMessage]) {
         let mut groups: Vec<(&str, Vec<&RequestInfo>)> = Vec::new();
         // Design requests are left to the plan's toast.
         for r in requests.iter().filter(|r| r.kind != "design") {
@@ -244,10 +276,16 @@ impl Bridge {
             }
         }
 
+        let messages: Vec<&WaitingMessage> = messages
+            .iter()
+            .filter(|m| !groups.iter().any(|(agent, _)| *agent == m.agent))
+            .collect();
+
         let gone: Vec<String> = self
             .entries
             .keys()
             .filter(|agent| !groups.iter().any(|(a, _)| a == agent))
+            .filter(|agent| !messages.iter().any(|m| m.agent == **agent))
             .cloned()
             .collect();
         for agent in gone {
@@ -274,21 +312,40 @@ impl Bridge {
             }
             let replaces = known.map(|e| e.id);
             let (n, allowable) = incoming(&group, replaces);
-            match self.router.notify(n, Some(self.sink.clone())) {
-                Ok(id) => {
-                    self.entries.insert(
-                        agent.to_owned(),
-                        Entry {
-                            id,
-                            requests: ids,
-                            allowable,
-                            open: true,
-                        },
-                    );
-                }
-                Err(err) => {
-                    tracing::warn!("cannot notify for agent {agent}: {}", err.message);
-                }
+            self.notify(agent, n, ids, allowable, None);
+        }
+
+        for m in messages {
+            let known = self.entries.get(&m.agent);
+            if known.is_some_and(|e| e.message == Some(m.card)) {
+                continue;
+            }
+            let n = message_incoming(m, known.map(|e| e.id));
+            self.notify(&m.agent, n, Vec::new(), None, Some(m.card));
+        }
+    }
+
+    fn notify(
+        &mut self,
+        agent: &str,
+        n: Incoming,
+        requests: Vec<i64>,
+        allowable: Option<i64>,
+        message: Option<u64>,
+    ) {
+        match self.router.notify(n, Some(self.sink.clone())) {
+            Ok(id) => {
+                let entry = Entry {
+                    id,
+                    requests,
+                    message,
+                    allowable,
+                    open: true,
+                };
+                self.entries.insert(agent.to_owned(), entry);
+            }
+            Err(err) => {
+                tracing::warn!("cannot notify for agent {agent}: {}", err.message);
             }
         }
     }
@@ -338,7 +395,7 @@ pub async fn run(agents: Arc<AgentService>, hub: Arc<StateHub>, router: Arc<Noti
     let (mut updates, _) = hub.subscribe();
     let (sink, mut outcomes) = mpsc::unbounded_channel();
     let mut bridge = Bridge::new(router, sink);
-    bridge.sync(&agents.list_requests());
+    bridge.sync(&agents.list_requests(), &agents.waiting_messages());
     loop {
         tokio::select! {
             // Outcomes first: a click is handled before the part's change
@@ -368,10 +425,9 @@ pub async fn run(agents: Arc<AgentService>, hub: Arc<StateHub>, router: Arc<Noti
                 });
             }
             update = updates.recv() => match update {
-                Ok(u) if u.part == "agentRequests" => bridge.sync(&agents.list_requests()),
-                Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    bridge.sync(&agents.list_requests());
+                Ok(u) if u.part != "agentRequests" && u.part != "intake" => {}
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    bridge.sync(&agents.list_requests(), &agents.waiting_messages());
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             },
@@ -488,7 +544,7 @@ mod tests {
     #[tokio::test]
     async fn a_permission_toasts_with_allow_and_deny_and_never_times_out() {
         let mut f = Fixture::new();
-        f.bridge.sync(&[bash(7, "cargo test")]);
+        f.bridge.sync(&[bash(7, "cargo test")], &[]);
         let toasts = f.toasts();
         assert_eq!(toasts.len(), 1);
         let t = &toasts[0];
@@ -505,10 +561,10 @@ mod tests {
     #[tokio::test]
     async fn the_toast_goes_when_the_request_is_answered_elsewhere() {
         let mut f = Fixture::new();
-        f.bridge.sync(&[bash(7, "ls")]);
+        f.bridge.sync(&[bash(7, "ls")], &[]);
         let id = f.toasts()[0]["id"].as_u64().unwrap() as u32;
         assert!(f.bridge.router.is_open(id));
-        f.bridge.sync(&[]);
+        f.bridge.sync(&[], &[]);
         assert!(!f.bridge.router.is_open(id));
         assert!(f.history().is_empty());
     }
@@ -516,10 +572,10 @@ mod tests {
     #[tokio::test]
     async fn requests_from_one_agent_fold_into_one_toast_that_moves_on() {
         let mut f = Fixture::new();
-        f.bridge.sync(&[bash(1, "ls")]);
+        f.bridge.sync(&[bash(1, "ls")], &[]);
         let id = f.toasts()[0]["id"].as_u64().unwrap() as u32;
         f.bridge
-            .sync(&[bash(1, "ls"), bash(2, "pwd"), bash(3, "date")]);
+            .sync(&[bash(1, "ls"), bash(2, "pwd"), bash(3, "date")], &[]);
         let toasts = f.toasts();
         assert_eq!(toasts.len(), 1);
         assert_eq!(toasts[0]["id"], id);
@@ -538,14 +594,14 @@ mod tests {
                 decision: Decision::Allow
             }]
         );
-        f.bridge.sync(&[bash(2, "pwd"), bash(3, "date")]);
+        f.bridge.sync(&[bash(2, "pwd"), bash(3, "date")], &[]);
         let toasts = f.toasts();
         assert_eq!(toasts.len(), 1);
         assert_eq!(toasts[0]["id"], id);
         assert_eq!(toasts[0]["summary"], "flaky-test: 2 requests");
         assert_eq!(toasts[0]["body"], "pwd");
 
-        f.bridge.sync(&[bash(3, "date")]);
+        f.bridge.sync(&[bash(3, "date")], &[]);
         assert_eq!(f.toasts()[0]["summary"], "flaky-test wants to run Bash");
     }
 
@@ -571,27 +627,27 @@ mod tests {
     async fn a_design_then_its_plan_raise_one_toast() {
         let mut f = Fixture::new();
         // design_open in plan mode: the request waits on its card, quietly.
-        f.bridge.sync(&[design(5)]);
+        f.bridge.sync(&[design(5)], &[]);
         assert!(f.toasts().is_empty());
         assert!(f.history().is_empty());
         // ExitPlanMode: one toast, the plan's.
-        f.bridge.sync(&[design(5), plan(6)]);
+        f.bridge.sync(&[design(5), plan(6)], &[]);
         let toasts = f.toasts();
         assert_eq!(toasts.len(), 1);
         assert_eq!(toasts[0]["summary"], "flaky-test has a plan for you");
         assert_eq!(keys(&toasts[0]), ["default", "deny:6", "open"]);
         // Keep planning: the design request may stay, the toast goes with
         // the plan.
-        f.bridge.sync(&[design(5)]);
+        f.bridge.sync(&[design(5)], &[]);
         assert!(f.toasts().is_empty());
         assert!(f.history().is_empty());
         // Another request of the agent's still toasts, alone.
-        f.bridge.sync(&[design(5), bash(7, "ls")]);
+        f.bridge.sync(&[design(5), bash(7, "ls")], &[]);
         let toasts = f.toasts();
         assert_eq!(toasts.len(), 1);
         assert_eq!(toasts[0]["summary"], "flaky-test wants to run Bash");
         // And folds with the next plan.
-        f.bridge.sync(&[design(5), bash(7, "ls"), plan(8)]);
+        f.bridge.sync(&[design(5), bash(7, "ls"), plan(8)], &[]);
         assert_eq!(f.toasts()[0]["summary"], "flaky-test: 2 requests");
         assert_eq!(f.history().len(), 1);
     }
@@ -599,7 +655,7 @@ mod tests {
     #[tokio::test]
     async fn a_plan_toasts_with_keep_planning_and_open_never_allow() {
         let mut f = Fixture::new();
-        f.bridge.sync(&[plan(6)]);
+        f.bridge.sync(&[plan(6)], &[]);
         let t = f.toasts().remove(0);
         assert_eq!(t["summary"], "flaky-test has a plan for you");
         assert_eq!(t["body"], "Plan: Ship it\nApprove it in the agent window.");
@@ -618,7 +674,7 @@ mod tests {
     async fn requests_of_other_agents_get_toasts_of_their_own() {
         let mut f = Fixture::new();
         let other = request(9, "b", "Bash", json!({ "command": "ls" }));
-        f.bridge.sync(&[bash(1, "ls"), other]);
+        f.bridge.sync(&[bash(1, "ls"), other], &[]);
         let toasts = f.toasts();
         assert_eq!(toasts.len(), 2);
         assert_ne!(toasts[0]["id"], toasts[1]["id"]);
@@ -631,7 +687,7 @@ mod tests {
         q.kind = "question";
         q.summary = "Should the lock screen section go first?".into();
         q.target = None;
-        f.bridge.sync(&[q]);
+        f.bridge.sync(&[q], &[]);
         let t = f.toasts().remove(0);
         assert_eq!(t["summary"], "flaky-test has a question");
         assert_eq!(t["body"], "Should the lock screen section go first?");
@@ -643,7 +699,7 @@ mod tests {
     #[tokio::test]
     async fn clicking_the_body_opens_the_agent_window() {
         let mut f = Fixture::new();
-        f.bridge.sync(&[bash(1, "ls")]);
+        f.bridge.sync(&[bash(1, "ls")], &[]);
         let id = f.toasts()[0]["id"].as_u64().unwrap() as u32;
         assert_eq!(f.click(id, "default"), [Effect::Open { agent: "a".into() }]);
     }
@@ -684,7 +740,7 @@ mod tests {
         for r in cases {
             let mut f = Fixture::new();
             let id = r.id;
-            f.bridge.sync(&[r]);
+            f.bridge.sync(&[r], &[]);
             let t = f.toasts().remove(0);
             assert_eq!(
                 keys(&t),
@@ -710,7 +766,7 @@ mod tests {
         let mut f = Fixture::new();
         let mut r = bash(1, "ls");
         r.truncated = true;
-        f.bridge.sync(&[r]);
+        f.bridge.sync(&[r], &[]);
         let id = f.toasts()[0]["id"].as_u64().unwrap() as u32;
         assert_eq!(
             f.click(id, "deny:1"),
@@ -725,7 +781,7 @@ mod tests {
     #[tokio::test]
     async fn only_the_shown_request_can_be_answered() {
         let mut f = Fixture::new();
-        f.bridge.sync(&[bash(1, "ls"), bash(2, "rm -rf target")]);
+        f.bridge.sync(&[bash(1, "ls"), bash(2, "rm -rf target")], &[]);
         let id = f.toasts()[0]["id"].as_u64().unwrap() as u32;
         let outcome = |key: &str| Outcome::Action(key.into());
         assert!(f.bridge.on_outcome(id, &outcome("allow:2")).is_none());
@@ -738,7 +794,7 @@ mod tests {
     async fn agent_text_is_not_markup() {
         let mut f = Fixture::new();
         f.bridge
-            .sync(&[bash(1, "echo '<b>fine</b>' <a href=\"x\">")]);
+            .sync(&[bash(1, "echo '<b>fine</b>' <a href=\"x\">")], &[]);
         let t = f.toasts().remove(0);
         assert_eq!(t["body"], "echo '<b>fine</b>' <a href=\"x\">");
         // The markup the router publishes for the body is escaped, not a
@@ -749,24 +805,82 @@ mod tests {
     #[tokio::test]
     async fn a_dismissed_toast_stays_quiet_until_a_new_request() {
         let mut f = Fixture::new();
-        f.bridge.sync(&[bash(1, "ls"), bash(2, "pwd")]);
+        f.bridge.sync(&[bash(1, "ls"), bash(2, "pwd")], &[]);
         let id = f.toasts()[0]["id"].as_u64().unwrap() as u32;
         f.bridge.router.dismiss(id).unwrap();
         f.pump();
         // One of the two is answered elsewhere: nothing new, no toast.
-        f.bridge.sync(&[bash(2, "pwd")]);
+        f.bridge.sync(&[bash(2, "pwd")], &[]);
         assert!(f.toasts().is_empty());
         // A new request brings it back.
-        f.bridge.sync(&[bash(2, "pwd"), bash(3, "date")]);
+        f.bridge.sync(&[bash(2, "pwd"), bash(3, "date")], &[]);
         assert_eq!(f.toasts().len(), 1);
     }
 
     #[tokio::test]
     async fn an_unchanged_part_does_not_toast_again() {
         let mut f = Fixture::new();
-        f.bridge.sync(&[bash(1, "ls")]);
+        f.bridge.sync(&[bash(1, "ls")], &[]);
         f.toasts();
-        f.bridge.sync(&[bash(1, "ls")]);
+        f.bridge.sync(&[bash(1, "ls")], &[]);
         assert!(f.toasts().is_empty());
+    }
+
+    fn message(card: u64) -> WaitingMessage {
+        WaitingMessage {
+            agent: "in".into(),
+            agent_name: "strata intake".into(),
+            card,
+            to: "Drawer rows".into(),
+            project: Some("1".into()),
+            project_name: Some("strata".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_to_send_toasts_once_without_its_text_or_buttons() {
+        let mut f = Fixture::new();
+        f.bridge.sync(&[], &[message(3)]);
+        let t = f.toasts().remove(0);
+        assert_eq!(t["summary"], "strata intake wants to send a message");
+        assert_eq!(
+            t["body"],
+            "To Drawer rows. Open it to read it, and to send or decline it."
+        );
+        assert_eq!(keys(&t), ["default"]);
+        assert_eq!(t["timeoutMs"], Value::Null);
+        let id = t["id"].as_u64().unwrap() as u32;
+        // Neither a button it never had.
+        assert!(f.bridge.on_outcome(id, &Outcome::Action("deny:3".into())).is_none());
+        assert_eq!(f.click(id, "default"), [Effect::Open { agent: "in".into() }]);
+        f.bridge.sync(&[], &[message(3)]);
+        assert!(f.toasts().is_empty());
+        // Another card is told of; one answered anywhere takes it back.
+        f.bridge.sync(&[], &[message(4)]);
+        assert_eq!(f.toasts()[0]["id"], id);
+        f.bridge.sync(&[], &[]);
+        assert!(!f.bridge.router.is_open(id));
+        assert!(f.history().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dismissed_message_stays_quiet_and_requests_come_first() {
+        let mut f = Fixture::new();
+        f.bridge.sync(&[], &[message(3)]);
+        let id = f.toasts()[0]["id"].as_u64().unwrap() as u32;
+        f.bridge.router.dismiss(id).unwrap();
+        f.pump();
+        f.bridge.sync(&[], &[message(3)]);
+        assert!(f.toasts().is_empty());
+        // The conversation asks something too: one toast, then the other.
+        let ask = request(9, "in", "Bash", json!({ "command": "ls" }));
+        f.bridge.sync(&[ask], &[message(3)]);
+        let toasts = f.toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0]["summary"], "flaky-test wants to run Bash");
+        f.bridge.sync(&[], &[message(3)]);
+        let toasts = f.toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0]["summary"], "strata intake wants to send a message");
     }
 }
