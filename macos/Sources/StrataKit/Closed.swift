@@ -86,7 +86,9 @@ extension ClosedSession {
         if left == "transcriptOnly" { return "transcript only" }
         var parts: [String] = []
         if left == "branch" { parts.append("worktree missing") }
-        if let unmerged, unmerged > 0 {
+        if unmerged == nil {
+            parts.append("commits not counted")
+        } else if let unmerged, unmerged > 0 {
             parts.append(count(unmerged, "unmerged commit"))
         } else if let commits, commits > 0 {
             parts.append("merged")
@@ -95,7 +97,7 @@ extension ClosedSession {
         return parts.isEmpty ? "no changes" : parts.joined(separator: " · ")
     }
 
-    var hasWork: Bool { (unmerged ?? 0) > 0 || uncommitted == true }
+    var hasWork: Bool { (unmerged ?? 1) > 0 || uncommitted == true }
 
     func age(at now: Date) -> String {
         guard let at = closedAt ?? createdAt else { return "" }

@@ -117,7 +117,8 @@ final class InboxReview {
         Task {
             let fresh = await read(id)
             checking[id] = nil
-            if case .success(stat) = fresh { return start(action, on: agent, id, isLooking) }
+            // Nor may the row have shown another figure meanwhile.
+            if case .success(stat) = fresh, known[id]?.shownAt == seen.shownAt { return start(action, on: agent, id, isLooking) }
             finish(action, on: agent, fresh, isLooking)
         }
     }

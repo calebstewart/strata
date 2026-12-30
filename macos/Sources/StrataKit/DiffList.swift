@@ -308,6 +308,7 @@ extension ReviewModel.Key {
     init?(_ event: NSEvent) {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         switch (event.specialKey, event.charactersIgnoringModifiers) {
+        case (_, " ") where flags == .shift: self = .pageUp
         case _ where !flags.isEmpty: return nil
         case (.downArrow, _): self = .next
         case (.upArrow, _): self = .previous

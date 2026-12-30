@@ -156,6 +156,49 @@ private func settle() async { await pause(320) }
         #expect(Losses.closed(row).text.contains("could not count"))
     }
 
+    @Test func whatTheBranchLosesIsSaid() throws {
+        // Not counted is not none, and no other figure stands in for it.
+        var work = diff(commits: 0)
+        work.unmerged = nil
+        #expect(Losses.work(work).text.contains("could not count"))
+        #expect(!Losses.work(work).text.contains("every commit"))
+        work = diff(commits: 0)
+        work.unmerged = 2
+        work.checkedOut = .init(branch: "other")
+        work.designs = 1
+        let text = Losses.work(work).text
+        for part in ["on the branch other", "2 commits not", "1 design in .strata/", "Files git ignores"] {
+            #expect(text.contains(part), "\(part)")
+            #expect(Losses.work(work).question("b").contains(part), "\(part)")
+        }
+        #expect(!work.isSameWork(as: diff(commits: 0)))
+        #expect(Losses.work(diff(commits: 0)).question("b").contains("Files git ignores"))
+        let sent: Diff.CheckedOut = try decode(#"{"branch":null}"#)
+        #expect(sent.branch == nil)
+        var row = (try decode(servedClosed) as ClosedSessions).sessions[2]
+        row.unmerged = nil
+        #expect(row.leftText == "commits not counted · uncommitted changes")
+    }
+
+    @Test func spaceScrollsBothWays() throws {
+        func key(_ text: String, _ flags: NSEvent.ModifierFlags = []) throws -> ReviewModel.Key? {
+            ReviewModel.Key(
+                try #require(
+                    NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                        context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false,
+                        keyCode: 0)))
+        }
+        #expect(try key(" ") == .pageDown)
+        #expect(try key(" ", .shift) == .pageUp)
+        #expect(try key(" ", [.shift, .command]) == nil)
+        #expect(try key("x") == .letter("x"))
+        #expect(try key("x", .command) == nil)
+        #expect(try key("X", .shift) == nil)
+        #expect(try key("\u{1B}") == .escape)
+        #expect(try key("\u{F701}") == .next)
+    }
+
     @Test func whatDrawsAsNothingShows() {
         #expect(PlainLine("let a = 1").edits.isEmpty)
         #expect(PlainLine("a\tb").text == "a   b")
@@ -240,7 +283,7 @@ private func settle() async { await pause(320) }
             fake.calls = []
             fake.diff = diff("more for \(key)")
             _ = review.press(.letter(Character(key)))
-            await until { review.message?.text.contains("press \(key) again") == true }
+            await until { review.message?.text.contains("Press \(key) again") == true }
             #expect(fake.calls.isEmpty)
             #expect(review.diff == fake.diff)
             // Neither held, nor before it could be read.
@@ -251,6 +294,32 @@ private func settle() async { await pause(320) }
             _ = review.press(.letter(Character(key)))
             await until { fake.calls == [call] }
         }
+    }
+
+    @Test func aKeyPressedAtOnceSaysWhy() async {
+        fake.diff = diff()
+        review.show()
+        await until { review.diff != nil }
+        _ = review.press(.letter("m"))
+        #expect(review.message?.text == "The changes have only just come up. Press m again to merge.")
+    }
+
+    @Test func whatCameUpMeanwhileIsNotMerged() async throws {
+        await shown()
+        // The check is answered with what the key was pressed on, but only
+        // after something newer came up.
+        var isHeld = true
+        fake.onRead = { await until { !isHeld } }
+        _ = review.press(.letter("m"))
+        await pause()
+        fake.onRead = {}
+        fake.diff = diff("newer")
+        review.update(try agent("a", updated: 5))
+        await until { review.diff == diff("newer") }
+        isHeld = false
+        await until { review.message?.text.contains("again") == true }
+        #expect(fake.calls.isEmpty)
+        #expect(review.diff == diff("newer"))
     }
 
     @Test func nothingShownIsNotMerged() async {
@@ -492,6 +561,53 @@ private func settle() async { await pause(320) }
         var other = info
         other.worktree = nil
         #expect(Deletion(.session(other), in: 2, backend: backend) == nil)
+    }
+
+    @Test func cancelStopsADeleteThatStillLooks() async throws {
+        let deletion = try #require(Deletion(.session(try agent()), in: 2, backend: backend))
+        await until { deletion.isReady }
+        var (reads, isHeld) = (0, true)
+        fake.onRead = {
+            reads += 1
+            await until { !isHeld }
+        }
+        let deleting = Task { try await deletion.confirm() }
+        await until { reads == 1 }
+        #expect(!deletion.isSent)
+        deletion.cancel()
+        isHeld = false
+        #expect(try await deleting.value == false)
+        #expect(fake.calls.isEmpty)
+        // Nor can it be agreed to later.
+        #expect(try await deletion.confirm() == false)
+        #expect(fake.calls.isEmpty)
+    }
+
+    @Test func aDeleteThatIsSentSaysSo() async throws {
+        let deletion = try #require(Deletion(.session(try agent()), in: 2, backend: backend))
+        await until { deletion.isReady }
+        var isHeld = true
+        fake.onAct = { await until { !isHeld } }
+        let deleting = Task { try await deletion.confirm() }
+        await until { deletion.isSent }
+        #expect(deletion.text.contains("can't be stopped any more"))
+        isHeld = false
+        #expect(try await deleting.value)
+    }
+
+    @Test func aCardBehindTheChangesComesUpAnew() async throws {
+        let info: Agent = try decode(
+            #"{"id":"a","title":"T","projectId":2,"hosted":true,"state":"idle","worktree":"/w","branch":"b","proposal":{"id":1,"title":"T","branch":"t","brief":"B","proposedAt":1}}"#
+        )
+        model.update([info])
+        model.select(.agent("a"))
+        let card = try #require(model.card)
+        model.showChanges(true)
+        card.arrived = .now - .seconds(5)
+        model.update([info])
+        #expect(.now - card.arrived >= .seconds(5))
+        model.showChanges(false)
+        #expect(.now - card.arrived < ProposalModel.grace)
     }
 
     @Test func aClosedSessionWithoutItsWorktreeIsCounted() async throws {

@@ -16,6 +16,10 @@ final class Deletion {
     /// The work changed after it was shown.
     private(set) var hasChanged = false
     private(set) var isDeleting = false
+    /// The daemon was told: it can't be stopped any more.
+    private(set) var isSent = false
+    /// The question is gone, and what was agreed to in it.
+    private var isCancelled = false
     @ObservationIgnored private let project: Int?
     @ObservationIgnored private let backend: any ReviewBackend
     @ObservationIgnored private let most: Duration
@@ -72,23 +76,30 @@ final class Deletion {
     var isReady: Bool { losses != nil && !isDeleting }
 
     var text: String {
+        if isSent { return "\(title) is being deleted. This can't be stopped any more." }
         let lost = losses?.text ?? "Looking at what would be lost…"
         return about + "\n\n" + (hasChanged ? "It has changed since you were asked. " : "") + lost
     }
 
+    /// The question ended. Nothing is deleted after it, unless it is already.
+    func cancel() { isCancelled = true }
+
     /// Discards it, if what was shown is still all that is lost. Whether it
     /// did; else what is lost now is shown.
     func confirm() async throws -> Bool {
-        guard isReady, let agreed = losses else { return false }
+        guard isReady, !isCancelled, let agreed = losses else { return false }
         isDeleting = true
         defer { isDeleting = false }
         asks += 1
         let found = await Losses.read(agent, closedIn: project, backend, most: most)
+        guard !isCancelled else { return false }
         guard found.isSame(as: agreed) else {
             losses = found
             hasChanged = true
             return false
         }
+        isSent = true
+        defer { isSent = false }
         try await backend.discard(agent: agent)
         return true
     }
@@ -132,20 +143,24 @@ final class DeletionSheet: NSObject {
     /// `onError` may come after it was closed.
     static func ask(_ deletion: Deletion, on window: NSWindow, onError: @escaping @MainActor (String) -> Void) async {
         let sheet = DeletionSheet(deletion, onError: onError)
-        defer { sheet.monitor.map(NSEvent.removeMonitor) }
+        defer {
+            deletion.cancel()
+            sheet.monitor.map(NSEvent.removeMonitor)
+        }
         _ = await sheet.alert.beginSheetModal(for: window)
     }
 
     private func draw() {
-        let (text, isReady) = withObservationTracking {
-            (deletion.text, deletion.isReady)
+        let (text, isReady, isSent) = withObservationTracking {
+            (deletion.text, deletion.isReady, deletion.isSent)
         } onChange: { [weak self] in
             Task { @MainActor in self?.draw() }
         }
         alert.informativeText = text
         let delete = alert.buttons[1]
         delete.isEnabled = isReady
-        delete.title = deletion.isDeleting ? "Deleting…" : deletion.losses == nil ? "Looking…" : "Delete"
+        alert.buttons[0].title = isSent ? "Close" : "Cancel"
+        delete.title = isSent ? "Deleting…" : deletion.isDeleting ? "Checking…" : deletion.losses == nil ? "Looking…" : "Delete"
         if text != shown {
             shown = text
             shownAt = .now

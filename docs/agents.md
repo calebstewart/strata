@@ -114,7 +114,7 @@ Each of these opens the new session in the project's agent window. The branch na
 | `Ctrl+V` | Paste: the clipboard's image as an attachment when it has no text, else its text |
 | `Ctrl+Shift+S` | Scale down every attached image over the cap |
 
-**The tab menu** (⋯, or right-click a tab) has Stop, Close, Rename…, Open design… and Delete…. Delete removes the worktree, the branch and the agent. Before it does, it lists what will be lost: uncommitted changes, new files and unmerged commits. Its default button is Cancel.
+**The tab menu** (⋯, or right-click a tab) has Stop, Close, Rename…, Open design… and Delete…. Delete removes the worktree, the branch and the agent. Before it does, it lists what will be lost: uncommitted changes, new files, and commits on its branch that neither your checkout's branch nor another one has. If its worktree is on another branch, it says so: that branch stays. Its default button is Cancel.
 
 **The conversation.**
 
@@ -157,6 +157,7 @@ The **+ new** tab lists the project's closed sessions under the form, most recen
 - **merged**: everything it committed is in your checkout's branch;
 - **uncommitted changes**: work left in its worktree;
 - **worktree missing**: the directory was removed, but the branch is still there;
+- **commits not counted**: git could not say what is on the branch;
 - **transcript only**: the directory and the branch are both gone.
 
 **Reopen** puts the session back as a tab, with its title, model and mode, and nothing starts until you reply. Your next prompt continues the same conversation in its worktree, as it would after a stop. If the worktree is missing, Reopen makes it again from the branch. A transcript-only session reopens so you can read the conversation, but it can't continue.
@@ -246,6 +247,8 @@ Terminal agents get read-only toasts.
 | `z` | **Dismiss** the review, keeping the branch, so you can tell the agent what to do next | `strata agent dismiss <id>` |
 | `x` twice | **Discard** the worktree, branch and agent | `strata agent discard <id>` |
 | `j` `k`, `Space`, `Esc` | Next/previous file, scroll, back to the conversation | |
+
+Merge and rebase are refused while the agent's worktree is on another branch than its own, since the changes shown are then not the ones they would move. Discard is refused, with nothing removed, while the agent's branch is checked out somewhere else.
 
 #### Notes on lines
 
@@ -500,10 +503,10 @@ What else differs from Linux:
 - Merge, rebase and dismiss act on what you have seen. If the agent changed something since, the new changes show first and strata asks for the key again. In the inbox that goes by the row's figures.
 - `x` first says what would be lost: uncommitted changes, new files and commits that are not merged, as they are at that moment. The second press has to be a press of its own on the same agent. Another key, another session, a row that moved, or new work starts over. Holding a key never counts, nor does a press in the half second after something new shows.
 - If strata can't find out what would be lost, it says so. You can still discard.
-- Files that git ignores are not counted. They go with the worktree.
-- **Delete…**, in a session's menu, and **Discard…**, on a closed session, ask in a sheet that lists the same. `Enter` and `Esc` cancel it: only a click on **Delete** goes ahead. If the work changed meanwhile, the sheet shows it and asks again.
+- It also counts the agent's designs in `.strata/`, and says that the files git ignores go too, without counting those.
+- **Delete…**, in a session's menu, and **Discard…**, on a closed session, ask in a sheet that lists the same. `Enter` and `Esc` cancel it: only a click on **Delete** goes ahead. If the work changed meanwhile, the sheet shows it and asks again. Cancel works until the daemon is told to delete; the button then reads **Close**.
 - A refusal, such as a conflict or uncommitted changes in your checkout, shows in the window or the inbox with the daemon's reason. One that comes after you looked away shows when you are back.
-- A character that can't be seen, such as a zero-width space or one that turns the text around, shows as its code (`‹U+200B›`), in the diff, paths and messages.
+- A character that can't be seen, such as a zero-width space, shows as its code (`‹U+200B›`), in the diff, paths and messages. Control characters and those that turn the text around never get that far: strata takes them out of a diff, as on Linux.
 - There are no notes on lines and no pull requests yet.
 
 ### Designs on macOS

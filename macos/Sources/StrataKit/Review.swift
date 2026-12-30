@@ -60,8 +60,18 @@ public nonisolated struct Diff: Decodable, Equatable, Sendable {
     /// The branch the project's checkout is on, if it is on one.
     var target: String?
     var commits: Int
-    /// Commits that `target` does not have.
+    /// The commits a discard loses. The daemon sends none when it could not
+    /// count them.
     var unmerged: Int?
+    nonisolated struct CheckedOut: Decodable, Equatable, Sendable {
+        /// None for a commit on no branch.
+        var branch: String?
+    }
+    /// What the worktree is on instead of `branch`: then the files are that
+    /// work, and the branch goes unseen.
+    var checkedOut: CheckedOut?
+    /// The agent's designs, which git ignores.
+    var designs: Int?
     /// Commits of `target` that the branch does not have.
     var behind: Int
     var uncommitted: Bool
@@ -73,7 +83,7 @@ public nonisolated struct Diff: Decodable, Equatable, Sendable {
     /// The same work, going to the same branch.
     func isSameWork(as other: Diff) -> Bool {
         branch == other.branch && base == other.base && target == other.target && commits == other.commits
-            && unmerged == other.unmerged && uncommitted == other.uncommitted && stat == other.stat
+            && unmerged == other.unmerged && checkedOut == other.checkedOut && uncommitted == other.uncommitted && stat == other.stat
             && omittedFiles == other.omittedFiles && files.count == other.files.count
             && zip(files, other.files).allSatisfy(Self.isSame)
     }
@@ -234,7 +244,7 @@ nonisolated enum Losses: Equatable, Sendable {
     /// Whether what was agreed to lose is still all that is lost.
     func isSame(as other: Losses) -> Bool {
         switch (self, other) {
-        case (.work(let a), .work(let b)): a.isSameWork(as: b)
+        case (.work(let a), .work(let b)): a.isSameWork(as: b) && a.designs == b.designs
         case (.closed(let a), .closed(let b)): a == b
         // Neither said what it is.
         case (.unknown, .unknown): true
@@ -268,11 +278,25 @@ nonisolated enum Losses: Equatable, Sendable {
             if omitted > 0 { lines.append(count(omitted, "more changed file")) }
             // Such as one that takes back what was committed.
             if diff.uncommitted, changed + added + omitted == 0 { lines.append("uncommitted changes") }
-            let unmerged = diff.unmerged ?? diff.commits
-            if unmerged > 0 { lines.append("\(count(unmerged, "commit")) not merged into \(target)") }
+            if let unmerged = diff.unmerged {
+                if unmerged > 0 { lines.append("\(count(unmerged, "commit")) not merged into \(target)") }
+            } else {
+                lines.append("commits, if there are any: strata could not count them")
+            }
+            if let designs = diff.designs, designs > 0 { lines.append("\(count(designs, "design")) in .strata/") }
             return lines
         }
     }
+
+    /// The branch that goes is not what the changes show.
+    private var elsewhere: String? {
+        guard case .work(let diff) = self, let at = diff.checkedOut else { return nil }
+        guard let other = at.branch else { return "Its worktree is on no branch." }
+        return "Its worktree is on the branch \(other), which stays with its commits."
+    }
+
+    /// What no figure of the daemon's counts.
+    private static let ignored = "Files git ignores go with the worktree too."
 
     /// For a card, a line for each.
     var text: String {
@@ -287,10 +311,16 @@ nonisolated enum Losses: Equatable, Sendable {
             return "strata could not count its commits. Whatever is on the branch is lost for good."
         }
         guard lines.isEmpty else {
-            return "Lost for good:\n" + lines.map { "• " + $0 }.joined(separator: "\n")
+            let lost = "Lost for good:\n" + lines.map { "• " + $0 }.joined(separator: "\n")
+            guard case .work = self else { return lost }
+            return [elsewhere, lost, Self.ignored].compactMap(\.self).joined(separator: "\n\n")
         }
         if case .closed = self { return "Its worktree is gone already, and every commit is in \(target)." }
-        return "Nothing is uncommitted, and every commit is in \(target). Files git ignores go with the worktree."
+        return [elsewhere, safe, Self.ignored].compactMap(\.self).joined(separator: " ")
+    }
+
+    private var safe: String {
+        "Nothing is uncommitted, and every commit is in \(target) or on another branch."
     }
 
     /// What a second `x` does.
@@ -300,9 +330,8 @@ nonisolated enum Losses: Equatable, Sendable {
             return "strata could not find out what would be lost (\(why)). \(what), with whatever is in them."
         }
         guard let lines else { return "\(what). \(text)" }
-        return lines.isEmpty
-            ? "\(what). Nothing is uncommitted, and every commit is in \(target). Files git ignores go too."
-            : "\(what). Lost for good: \(lines.joined(separator: ", "))."
+        let lost = lines.isEmpty ? safe : "Lost for good: \(lines.joined(separator: ", "))."
+        return [what + ".", elsewhere, lost, Self.ignored].compactMap(\.self).joined(separator: " ")
     }
 
     /// Reads them now. The daemon runs git in the worktree, which can take a

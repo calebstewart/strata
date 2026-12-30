@@ -39,6 +39,7 @@ extension AgentModel {
             if review !== shown { review.hide() }
         }
         shown?.show()
+        noteShownCard()
         deletion?.update(all)
     }
 

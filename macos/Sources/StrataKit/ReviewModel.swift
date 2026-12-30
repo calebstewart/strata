@@ -186,7 +186,11 @@ final class ReviewModel {
             notice = ReviewNotice(text: error ?? "The changes are not shown yet.", isError: true)
             return
         }
-        guard shownAt.duration(to: .now) >= settling else { return askAgain(action) }
+        guard shownAt.duration(to: .now) >= settling else {
+            return askAgain(action, "The changes have only just come up.")
+        }
+        // Shown anew by whatever else is read meanwhile.
+        let shown = shownAt
         checking = action
         notice = nil
         let read = begin()
@@ -199,19 +203,16 @@ final class ReviewModel {
                 return say(ReviewNotice(text: StrataKit.text(of: error), isError: true))
             }
             checking = nil
-            guard fresh.isSameWork(as: seen) else {
+            guard fresh.isSameWork(as: seen), shown == shownAt else {
                 take(fresh, from: read)
-                return askAgain(action)
+                return askAgain(action, "The changes are not what they were. They are shown now.")
             }
             start(action)
         }
     }
 
-    private func askAgain(_ action: ReviewAction) {
-        say(
-            ReviewNotice(
-                text: "The changes are not what they were. They are shown now: press \(action.key) again to "
-                    + "\(action.verb).", isError: true))
+    private func askAgain(_ action: ReviewAction, _ why: String) {
+        say(ReviewNotice(text: "\(why) Press \(action.key) again to \(action.verb).", isError: true))
     }
 
     /// The first `x` says what would be lost, and only one pressed after
@@ -282,6 +283,7 @@ final class ReviewModel {
     var summary: String {
         guard let diff else { return isLoading ? "Loading the changes…" : "" }
         var parts = ["\(diff.branch) → \(target)", count(diff.commits, "commit"), diff.stat.text]
+        if let at = diff.checkedOut { parts.insert(at.branch.map { "on the branch \($0)" } ?? "on no branch", at: 0) }
         if diff.behind > 0 { parts.append("\(target) is \(count(diff.behind, "commit")) ahead") }
         if diff.uncommitted { parts.append("not all committed") }
         return parts.joined(separator: " · ")
