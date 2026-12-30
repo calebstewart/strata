@@ -78,6 +78,8 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
         /// It went as asked.
         var ok: Bool
         var text: String
+        /// The page on GitHub it is about.
+        var url: String?
     }
 
     /// A number or a string, by where it comes from.

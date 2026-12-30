@@ -30,8 +30,8 @@ extension FakeAgents: IssueBackend {
             issue: number, title: "Issue \(number)", branch: "issue-\(number)", brief: "Goal: \(number)",
             url: "https://github.com/\(repo)/issues/\(number)", taken: github.taken)
     }
-    func start(issue number: Int, of project: Int, _ card: Proposal) async throws -> String {
-        calls.append("start issue \(number)")
+    func start(issue number: Int, of project: Int, _ card: Proposal, from intake: String?) async throws -> String {
+        calls.append("start issue \(number)" + (intake.map { ", ending \($0)" } ?? ""))
         started.append(card)
         await onStart()
         if let refusal { throw refusal }
@@ -567,5 +567,6 @@ extension FakeAgents: IssueBackend {
         #expect(
             try sent(ProposalStart(card, project: 2, issue: 7))
                 == ["project": 2, "issue": 7, "title": "T", "branch": "b", "brief": "x"])
+        #expect(try sent(ProposalStart(card, project: 2, issue: 7, intake: "in"))?["intake"] as? String == "in")
     }
 }

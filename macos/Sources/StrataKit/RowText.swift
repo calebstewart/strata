@@ -171,6 +171,15 @@ nonisolated struct RowWriter: Sendable {
                 page.line(
                     (isQuiet ? "" : receipt.ok ? "✓ " : "✕ ") + receipt.text, style.hint,
                     isQuiet ? style.text3 : receipt.ok ? style.ok : style.error)
+                if let address = GithubReceipt.page(receipt.url) {
+                    page.add(
+                        NSMutableAttributedString(
+                            string: "open on GitHub ↗",
+                            attributes: [
+                                .font: style.hint, .foregroundColor: style.text3, .link: address,
+                                .toolTip: "\(address.absoluteString)\n⌘-click to open",
+                            ]))
+                }
             }
             return RowContent(text: page.text, shape: .bubble, share: 0.8, copy: item.text)
         case .reply:
