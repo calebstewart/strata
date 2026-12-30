@@ -1713,6 +1713,7 @@ Calls (open a project from a click) go over the same socket with another `id`, o
 - `core.ping`, `state.get`, `state.subscribe`
 - `project.open`, `project.close`, `project.previous`, `project.list`, `project.rename`, `project.forget`, `project.defaultMode`, `project.defaultModel`
 - `window.list`, `window.focus`, `window.toPrevious`
+- `space.toggle`, `terminal.open` and `wm.changed`, which only macOS has
 - `palette.rank`, `palette.record`, `palette.frecency`
 - `timer.start`, `timer.cancel`, `timer.answer`
 - `awake.set`, `awake.get`
@@ -1724,6 +1725,12 @@ What differs:
 - `project.close` leaves the project's windows on its workspace, which nothing then shows. `terminals` is always 0, since terminals are not restored.
 - A window's `address` is AeroSpace's window id, and its `class` is the app's bundle identifier.
 - Home's `open` is true while it has windows.
+
+### `space.toggle`
+
+Params: `{"name": "comms"}`. Shows the workspace `special:<name>` on the focused monitor, or focuses it where another monitor shows it, and opens those of its apps that have no window (the daemon config's `spaces`). An app with windows only on other workspaces gets them moved here. Apps open in the background; the first window in an empty space gets the focus, if the space still has it by then (within 20 s). When the space has the focus already, goes back to the project shown before it, else to Home. Returns `{"shown": bool}`, whether the space shows now; `-32001` for a space not configured. The spaces' keys run it.
+
+`project.previous` from a space goes back the same way.
 
 ### `terminal.open`
 

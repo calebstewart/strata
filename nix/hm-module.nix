@@ -62,7 +62,7 @@
 # hm/options.nix: a configuration for both imports this one module. The options
 # it reads are `enable`, `package`, `modifier`, `binds`, `keymap.enable`,
 # `terminal.package`, `sidecarPackage`, `appPackage`, `colors`,
-# `agents.host.enable`, `agents.host.claude`, and its own `aerospace.*` and `macos.*`.
+# `agents.host.enable`, `agents.host.claude`, `spaces`, and its own `aerospace.*` and `macos.*`.
 #
 # A feature that needs a key binding contributes it through
 # `programs.strata.binds.<name>`, not by writing Hyprland's `bind` itself.
@@ -120,6 +120,7 @@ in
     ./macos/hm-module.nix
     ./macos/aerospace.nix
     ./macos/keymap.nix
+    ./macos/spaces.nix
   ]
   ++ map onLinux [
     ./hm/services.nix

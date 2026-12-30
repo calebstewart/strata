@@ -704,6 +704,8 @@ Spaces belong to no project and slide over the current one, on the focused monit
 
 While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`. `Mod+Tab` closes it too, on any config, and never opens one: from a project it goes to the previous project.
 
+On macOS they work a little differently: see [Spaces on macOS](configuration.md#spaces-on-macos).
+
 ## Scratch terminal
 
 ``Mod+` `` drops a terminal over the current project, the way the palette opens: a glass box near the top of the screen over a dimmed desktop. Press it again, or click anywhere outside the box, to hide it.

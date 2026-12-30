@@ -150,6 +150,84 @@ in
         touch $out
       '';
 
+    # The spaces' keys, callbacks and apps.
+    hm-darwin-spaces =
+      let
+        refused =
+          spaces:
+          !(builtins.tryEval (home { programs.strata.spaces = spaces; }).activationPackage.drvPath).success;
+        settings = made: made.config.programs.aerospace.settings;
+        toggle = name: "exec-and-forget ${strata}/bin/strata call space.toggle '{\"name\":\"${name}\"}'";
+        rule = id: space: {
+          "if".app-id = id;
+          run = [ "move-node-to-workspace special:${space}" ];
+        };
+        default = home { };
+        own = {
+          "if".app-id = "com.apple.finder";
+          run = [ "layout floating" ];
+        };
+        made = home {
+          programs.aerospace.settings.on-window-detected = [ own ];
+          programs.strata.spaces = {
+            comms.apps = {
+              slack.appId = "com.tinyspeck.slackmacgap";
+              signal = {
+                appId = "org.whispersystems.signal-desktop";
+                autostart = false;
+              };
+            };
+            comms.classes = [ "com.apple.MobileSMS" ];
+            research.startOnToggle = false;
+            custom.notes = {
+              key = "B";
+              apps.notes.appId = "com.apple.Notes";
+            };
+          };
+        };
+        daemon = lib.last made.config.launchd.agents.strata-core.config.ProgramArguments;
+        without = home {
+          programs.strata.spaces = {
+            comms.enable = false;
+            research.enable = false;
+          };
+        };
+      in
+      assert (settings default).mode.main.binding.alt-c == toggle "comms";
+      assert (settings default).on-window-detected == [ (rule "com.google.Chrome" "research") ];
+      assert !(default.config.launchd.agents ? strata-spaces);
+      assert (settings made).mode.main.binding.alt-b == toggle "notes";
+      assert
+        (settings made).on-window-detected == [
+          own
+          (rule "org.whispersystems.signal-desktop" "comms")
+          (rule "com.tinyspeck.slackmacgap" "comms")
+          (rule "com.apple.MobileSMS" "comms")
+          (rule "com.google.Chrome" "research")
+          (rule "com.apple.Notes" "notes")
+        ];
+      assert
+        lib.drop 4 made.config.launchd.agents.strata-spaces.config.ProgramArguments == [
+          "com.tinyspeck.slackmacgap"
+          "com.apple.Notes"
+        ];
+      assert !(settings without ? on-window-detected);
+      assert !((settings without).mode.main.binding ? alt-r);
+      # The name alone is no bundle identifier.
+      assert refused { comms.apps.slack = "slack"; };
+      assert refused { comms.classes = [ "com.google.Chrome" ]; };
+      assert refused { custom.media = { }; };
+      pkgs.runCommand "hm-darwin-spaces" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        test -e ${made.activationPackage}
+        jq -e '.spaces == {
+          "comms": {"apps": ["org.whispersystems.signal-desktop", "com.tinyspeck.slackmacgap"]},
+          "notes": {"apps": ["com.apple.Notes"]},
+          "research": {"apps": []}
+        }' ${daemon}
+        grep -A2 on-window-detected ${made.activationPackage}/home-files/.aerospace.toml
+        touch $out
+      '';
+
     # AeroSpace as strata sets it up, and a user's own settings beside that.
     hm-darwin-aerospace =
       let

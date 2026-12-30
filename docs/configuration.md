@@ -191,6 +191,8 @@ programs.strata.spaces.custom.notes = {
 };
 ```
 
+On macOS these options take bundle identifiers, and have other defaults: see [Spaces on macOS](#spaces-on-macos).
+
 ## Scratch terminal
 
 | Option | Default | |
@@ -916,7 +918,7 @@ Enabling `programs.claude-code` gives `~/.claude/settings.json` to home-manager.
 
 ## macOS
 
-strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds`, `terminal.package`, `sidecarPackage`, `appPackage`, `colors`, `clipboard`, `agents.host.enable`, `agents.host.claude` and `agents.keepAwake`. The rest do nothing there. It also has its own:
+strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds`, `terminal.package`, `sidecarPackage`, `appPackage`, `colors`, `clipboard`, `spaces` ([below](#spaces-on-macos)), `agents.host.enable`, `agents.host.claude` and `agents.keepAwake`. The rest do nothing there. It also has its own:
 
 | Option | Default | |
 |---|---|---|
@@ -938,6 +940,7 @@ The keys, each a bind of the name given. `keymap.enable = false` drops them all.
 | `Mod+H` `J` `K` `L` | Focus the window that way, on the next monitor at the edge | `focus-left`, `-down`, `-up`, `-right` |
 | `Mod+Shift+H` `J` `K` `L` | Move the window that way | `move-column-left`, `move-window-down`, `move-window-up`, `move-column-right` |
 | `Mod+Tab`, `Mod+Shift+Tab` | The project this monitor showed before; send the window there and follow it | `previous-project`, `move-to-previous-project` |
+| `Mod+C`, `Mod+R` | Comms, research; again goes back to the project | `comms`, `research` |
 | `Mod+O`, `Mod+Shift+O` | Send the project, or the window, to the next monitor | `move-project-to-monitor`, `move-window-to-monitor` |
 | `Mod+Enter` | A terminal in the project's directory | `terminal` |
 | `Mod+Q`, `Mod+Shift+F`, `Mod+Shift+Space` | Close, fill the monitor, float | `close-window`, `fullscreen`, `toggle-floating` |
@@ -947,6 +950,29 @@ The keys, each a bind of the name given. `keymap.enable = false` drops them all.
 | `Mod+Shift+;` | Service mode: `R` flattens the layout, `F` floats, `Backspace` closes all other windows, `Esc` reads the config again | `service-mode` |
 
 strata's other settings for AeroSpace: one workspace for Home on each monitor, 1 on the main one and 2 on the second; no gaps but the status line's; the mouse follows the focus to another monitor; and an app hidden with `Cmd+H` comes back. It also has macOS keep separate spaces for each monitor, which applies from the next login, and turns off showing the desktop at a click on it.
+
+### Spaces on macOS
+
+The [spaces](#spaces) are AeroSpace workspaces that belong to no project. One takes the place of the project on the focused monitor. Its key again, or `Mod+Tab`, goes back to the project; `Esc` does not, as AeroSpace cannot pass a key on to the app. A space the other monitor shows is focused there.
+
+Apps are named by bundle identifier (`osascript -e 'id of app "Slack"'`):
+
+```nix
+programs.strata.spaces.comms.apps = {
+  slack.appId = "com.tinyspeck.slackmacgap";
+  signal.appId = "org.whispersystems.signal-desktop";
+};
+```
+
+- **Every window of a space's app goes to the space**, wherever it was opened. So a link opened from a project takes you to research.
+- **Comms** starts with no apps. Those you name open in the background at login, unless their `autostart` is off, and with the key when they have no window.
+- **Research** is Google Chrome as it is, with your own profiles, opened with the key. For another browser, set `spaces.research.apps.browser.appId`. `research.package`, `dataDir`, `extraArgs` and `autostart` do nothing here.
+- **Media** and your own work the same way. `media.apps.spotify` is Spotify's own app.
+- **`classes`** are bundle identifiers too, of apps whose windows go to the space but which it does not open.
+
+Your own `on-window-detected` callbacks come first, and AeroSpace runs only the first that matches a window.
+
+### Strata.app
 
 Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with the main mode of your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it.
 

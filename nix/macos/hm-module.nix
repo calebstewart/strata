@@ -11,6 +11,10 @@ let
   terminal = lib.getName cfg.terminal.package;
   host = cfg.agents.host;
   app = cfg.macos.app;
+  spaces = {
+    inherit (cfg.spaces) comms research media;
+  }
+  // cfg.spaces.custom;
   theme = import ../theme.nix { inherit lib; };
   logs = "${config.home.homeDirectory}/Library/Logs";
 
@@ -152,6 +156,10 @@ in
                   agentsKeepAwake = {
                     inherit (cfg.agents.keepAwake) enable maxHours;
                   };
+                  # What each one's key opens (./spaces.nix).
+                  spaces = lib.mapAttrs (_: space: {
+                    apps = lib.optionals space.startOnToggle (map (app: app.appId) (lib.attrValues space.apps));
+                  }) (lib.filterAttrs (_: space: space.enable) spaces);
                 }
                 // lib.optionalAttrs (config.programs.gh.enable or false) {
                   gh = lib.getExe config.programs.gh.package;

@@ -262,12 +262,13 @@ final class FakeClips: ClipSource {
         backend.open = [
             Window(address: "7", app: "com.mitchellh.ghostty", title: "vim", workspace: "beta", project: 2),
             Window(address: "8", app: "com.apple.Notes", title: "", workspace: "3"),
+            Window(address: "9", app: "slack", title: "general", workspace: "special:comms"),
         ]
         apps.apps = [Self.notes]
         model.open()
         await settle()
-        #expect(names == ["beta", "gamma", "vim", "com.apple.Notes", "Notes", "alpha"])
-        #expect(others.map(\.hint) == ["open", "closed", "beta", "workspace 3", "app", "here"])
+        #expect(names == ["beta", "gamma", "vim", "com.apple.Notes", "general", "Notes", "alpha"])
+        #expect(others.map(\.hint) == ["open", "closed", "beta", "workspace 3", "comms", "app", "here"])
         await model.choose("window 7")
         #expect(backend.focused == ["7"])
         model.open()
