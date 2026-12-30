@@ -8,6 +8,8 @@ private nonisolated struct Laid: @unchecked Sendable {
     /// Behind the text, for a prompt.
     var bubble: NSRect?
     var height: CGFloat
+    /// It waits for the user: a card is drawn, not the text.
+    var isCard = false
 }
 
 /// A conversation, as a table with one text view per row. SwiftUI's lists
@@ -18,6 +20,8 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
     private nonisolated static let gap: CGFloat = 12
 
     var onAction: (RowAction) -> Void = { _ in }
+    /// The card of a row that waits for the user.
+    var card: (Item) -> Card? = { _ in nil }
     /// The user scrolled up to the first row.
     var onEarlier: () -> Void = {}
     /// Typing here belongs in the reply box.
@@ -25,9 +29,11 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     private let writer: RowWriter
     private let scroll = NSScrollView()
-    private let table = NSTableView()
+    private let table = CardTable()
     private var conversation = Conversation()
     private var rows: [Laid] = []
+    /// Kept while their rows wait, with what is typed in them.
+    private var cards: [String: CardHost] = [:]
     private var width: CGFloat = 0
     /// Follow what arrives: the user is at the end.
     private(set) var isPinned = true
@@ -74,6 +80,8 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
         case .all:
             keepingPlace {
                 rows = measure(conversation.rows)
+                let ids = Set(rows.lazy.filter(\.isCard).map(\.id))
+                cards = cards.filter { ids.contains($0.key) }
                 table.reloadData()
             }
         case .appended:
@@ -176,8 +184,34 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     // MARK: Measuring
 
+    private var inner: CGFloat { max(120, width - 2 * Self.margin) }
+
+    /// The card's height, or `nil` when the row is only text.
+    private func measureCard(of item: Item, in inner: CGFloat) -> CGFloat? {
+        guard let card = card(item) else {
+            cards[item.id] = nil
+            return nil
+        }
+        if cards[item.id]?.model !== card.model {
+            let id = item.id
+            cards[id] = CardHost(card) { [weak self] in self?.resized(id, to: $0) }
+        }
+        return cards[item.id]?.height(in: inner)
+    }
+
+    /// What is in a card changed.
+    private func resized(_ id: String, to height: CGFloat) {
+        guard let index = rows.lastIndex(where: { $0.id == id }), rows[index].isCard,
+            abs(rows[index].height - Self.gap - height) > 0.5
+        else { return }
+        keepingPlace {
+            rows[index].height = height + Self.gap
+            table.noteHeightOfRows(withIndexesChanged: [index + 1])
+        }
+    }
+
     private func measure(_ items: [Item]) -> [Laid] {
-        let inner = max(120, width - 2 * Self.margin)
+        let inner = inner
         let jobs = items.map { item in
             (
                 item,
@@ -203,7 +237,14 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
             laid[index] = Self.lay(
                 writer.content(of: item, context), of: item, in: inner, context, writer)
         }
-        return (0..<jobs.count).compactMap { laid[$0] }
+        return (0..<jobs.count).compactMap { index in
+            guard var row = laid[index] else { return nil }
+            if let height = measureCard(of: items[index], in: inner) {
+                row.isCard = true
+                row.height = height + Self.gap
+            }
+            return row
+        }
     }
 
     private nonisolated static func lay(
@@ -271,19 +312,38 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
             view.addSubview(note)
             return view
         }
+        let laid = rows[row - 1]
+        if laid.isCard, let card = cards[laid.id] {
+            let view = CardRow()
+            card.view.frame = NSRect(x: Self.margin, y: 0, width: inner, height: laid.height - Self.gap)
+            card.view.autoresizingMask = [.height]
+            view.addSubview(card.view)
+            return view
+        }
         let id = NSUserInterfaceItemIdentifier("text")
         let view = table.makeView(withIdentifier: id, owner: nil) as? RowView ?? RowView(style: writer.style)
         view.identifier = id
         view.onAction = { [weak self] in self?.onAction($0) }
         view.text.onKey = { [weak self] in self?.onKey($0) }
-        let laid = rows[row - 1]
         view.show(laid.content, text: laid.text, bubble: laid.bubble)
         return view
     }
 }
 
+/// Its cards' fields take the keyboard at the first click, though a row is
+/// never selected.
+private final class CardTable: NSTableView {
+    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
+        true
+    }
+}
+
+private final class CardRow: NSView {
+    override var isFlipped: Bool { true }
+}
+
 /// Lays text out as a row's text view will.
-private nonisolated struct Ruler {
+nonisolated struct Ruler {
     private let storage: NSTextStorage
     private let manager = NSLayoutManager()
     private let container: NSTextContainer
@@ -465,7 +525,7 @@ private final class CopyButton: NSButton {
 
 /// A row's text. It can be selected and copied, as plain text; a click runs
 /// its action; and typing goes to the reply box.
-private final class RowTextView: NSTextView, NSTextViewDelegate {
+final class RowTextView: NSTextView, NSTextViewDelegate {
     var onAction: (RowAction) -> Void = { _ in }
     var onKey: (NSEvent) -> Void = { _ in }
 

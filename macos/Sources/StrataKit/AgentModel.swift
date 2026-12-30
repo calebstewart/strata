@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import SwiftUI
 
 /// What an agent window asks of the daemon.
 public protocol AgentBackend: AnyObject {
@@ -17,6 +18,12 @@ public protocol AgentBackend: AnyObject {
     func forget(agent: String) async throws
     func rename(agent: String, to title: String) async throws
     func resumeAtReset(agent: String, _ on: Bool) async throws
+    /// Whether this answered the request: it was not answered already.
+    func answer(_ answer: RequestAnswer) async throws -> Bool
+    /// What approving the agent's plan asks for by default.
+    func approval(of agent: String) async throws -> Approval
+    /// Lets in a message the session holds, and returns what became of it.
+    func deliver(held key: String, to agent: String) async throws -> String
 }
 
 extension Daemon: AgentBackend {
@@ -31,6 +38,10 @@ extension Daemon: AgentBackend {
     }
 
     private nonisolated struct Spawned: Decodable, Sendable { var agent: String }
+
+    private nonisolated struct Answered: Decodable, Sendable { var answered: Bool }
+
+    private nonisolated struct Delivered: Decodable, Sendable { var outcome: String }
 
     private nonisolated struct Unsent: Decodable, Sendable {
         nonisolated struct Prompt: Decodable, Sendable { var text: String? }
@@ -79,6 +90,19 @@ extension Daemon: AgentBackend {
     public func resumeAtReset(agent: String, _ on: Bool) async throws {
         try await run("agent.resumeAtReset", Resume(id: agent, on: on))
     }
+
+    public func answer(_ answer: RequestAnswer) async throws -> Bool {
+        try await call("agent.request.answer", answer, returning: Answered.self).answered
+    }
+
+    public func approval(of agent: String) async throws -> Approval {
+        try await call("agent.design.approval", ["agent": agent])
+    }
+
+    public func deliver(held key: String, to agent: String) async throws -> String {
+        try await call("agent.held.deliver", ["id": agent, "key": key], returning: Delivered.self)
+            .outcome
+    }
 }
 
 /// One conversation: what the daemon sent of it, and the list that draws it,
@@ -90,14 +114,24 @@ final class ConversationModel {
     let agent: String
     let list: ConversationList
     private(set) var state = Conversation()
+    /// What waits for the user, by its row.
+    private(set) var requests: [String: RequestModel] = [:]
+    private var held: [String: HeldModel] = [:]
+    /// The requests that wait changed.
+    var onRequests: () -> Void = {}
+    /// A plan's button: whether to approve it.
+    var onPlan: (RequestModel, Bool) -> Void = { _, _ in }
     private let backend: any AgentBackend
+    private let theme: Theme
     private var isLoading = false
     private var hasAll = false
 
     init(agent: String, backend: any AgentBackend, theme: Theme) {
         self.agent = agent
         self.backend = backend
+        self.theme = theme
         list = ConversationList(theme: theme)
+        list.card = { [weak self] in self?.card(of: $0) }
         list.onAction = { [weak self] in self?.act($0) }
         list.onKey = { [weak list] event in (list?.window as? AgentWindow)?.type(event) }
         list.onEarlier = { [weak self] in self?.loadEarlier() }
@@ -119,8 +153,71 @@ final class ConversationModel {
     func receive(_ event: MessageEvent) {
         if case .history = event { hasAll = false }
         let change = state.add(event)
+        followRequests()
         list.show(state, change)
     }
+
+    /// The requests that wait, oldest first.
+    var waiting: [RequestModel] { state.rows.compactMap { requests[$0.id] } }
+
+    private func followRequests() {
+        let rows = state.rows.filter { ($0.request != nil || $0.held != nil) && !state.isClosed($0) }
+        let before = requests
+        requests = [:]
+        for row in rows {
+            guard let request = row.request else { continue }
+            // Sent again after a reconnect, it keeps what was typed. One
+            // that is not the same must not have what was seen of another.
+            if let known = before[row.id], known.request == request {
+                requests[row.id] = known
+            } else {
+                requests[row.id] = make(request)
+            }
+        }
+        let holds = held
+        held = [:]
+        for row in rows {
+            guard let hold = row.held else { continue }
+            held[row.id] = holds[row.id].flatMap { $0.held == hold ? $0 : nil } ?? make(hold, row: row.id)
+        }
+        let gone = before.filter { requests[$0.key] !== $0.value }
+        // Its field had the keyboard.
+        if gone.values.contains(where: \.isGivingReason) { focusReply() }
+        if !gone.isEmpty || requests.count != before.count { onRequests() }
+    }
+
+    private func make(_ request: Item.Request) -> RequestModel {
+        let model = RequestModel(request, of: agent, backend: backend)
+        model.onDone = { [weak self] in self?.focusReply() }
+        model.onPlan = { [weak self, unowned model] in self?.onPlan(model, $0) }
+        if model.kind == .plan {
+            model.loadApproval()
+            // There is no viewer that has all of it.
+            if request.truncated == true { model.fetch(tries: 5) }
+        }
+        return model
+    }
+
+    private func make(_ hold: Item.Held, row: String) -> HeldModel {
+        let model = HeldModel(hold, of: agent, backend: backend)
+        model.onDone = { [weak self] in self?.focusReply() }
+        model.onLeave = { [weak self] in self?.act(.toggle(row + ":away")) }
+        return model
+    }
+
+    private func card(of item: Item) -> Card? {
+        guard state.isWaiting(item) else { return nil }
+        let onKey = { [weak list] (event: NSEvent) in _ = (list?.window as? AgentWindow)?.type(event) }
+        if let model = requests[item.id] {
+            return Card(
+                model: model, view: AnyView(RequestCard(model: model, theme: theme, onKey: onKey)))
+        }
+        return held[item.id].map {
+            Card(model: $0, view: AnyView(HeldCard(model: $0, theme: theme)))
+        }
+    }
+
+    private func focusReply() { (list.window as? AgentWindow)?.focusReply() }
 
     private func act(_ action: RowAction) {
         switch action {
@@ -130,7 +227,7 @@ final class ConversationModel {
             else { return }
             list.reopen(state, row: row.id)
             // The click took the keyboard.
-            (list.window as? AgentWindow)?.focusReply()
+            focusReply()
         case .fetch(let call):
             Task {
                 let result: Result<FullCall, any Error>
@@ -186,6 +283,8 @@ public final class AgentModel {
     /// Tabs whose prompt is on its way.
     private(set) var sending: Set<Tab> = []
     private(set) var isConnected = false
+    /// The request the reply box answers, by agent.
+    private var asking: [String: RequestModel] = [:]
     /// What went wrong last, by tab.
     private var errors: [Tab: String] = [:]
     var isRenaming = false
@@ -234,11 +333,26 @@ public final class AgentModel {
 
     var isBusy: Bool { agent.map { AgentStatus(agent: $0, now: .now).isBusy } ?? false }
 
+    /// The question or plan that waits, which the reply box answers.
+    var asked: RequestModel? {
+        guard let agent, agent.isHosted, let id = agent.id else { return nil }
+        return asking[id]
+    }
+
+    var plan: RequestModel? { asked.flatMap { $0.kind == .plan ? $0 : nil } }
+
     /// The conversation of the tab shown.
     func conversation(of id: String) -> ConversationModel {
         if let known = conversations[id] { return known }
         let conversation = ConversationModel(agent: id, backend: backend, theme: theme)
         conversations[id] = conversation
+        conversation.onRequests = { [weak self, unowned conversation] in
+            let waiting = conversation.waiting
+            self?.asking[id] = waiting.first(where: \.isOneQuestion) ?? waiting.first { $0.kind == .plan }
+        }
+        conversation.onPlan = { [weak self] plan, approve in
+            Task { await self?.answer(plan, approve: approve) }
+        }
         if isConnected { conversation.follow() }
         return conversation
     }
@@ -257,6 +371,7 @@ public final class AgentModel {
         if mine != before { sessions = mine }
         for id in conversations.keys where !mine.contains(where: { $0.id == id }) {
             conversations[id] = nil
+            asking[id] = nil
             drafts[.agent(id)] = nil
             errors[.agent(id)] = nil
         }
@@ -292,6 +407,7 @@ public final class AgentModel {
             Task { try? await backend.unfollow(agent: id) }
         }
         conversations = [:]
+        asking = [:]
         isRenaming = false
         hasChosen = false
     }
@@ -352,6 +468,55 @@ public final class AgentModel {
         let typed = draft
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isReadOnly else { return }
+        if let asked {
+            if asked.kind == .plan { return await answer(asked, approve: false) }
+            return await send(typed, from: tab) {
+                try await asked.send(RequestAnswer(id: asked.request.id, text: text))
+                    ? nil : "That question was already answered."
+            }
+        }
+        await send(typed, from: tab) {
+            switch tab {
+            case .new:
+                let id = try await self.backend.spawn(in: self.path, prompt: text)
+                // Not when the user has gone to another tab meanwhile.
+                if self.selected == .new { self.show(id) }
+            case .agent(let id):
+                try await self.backend.prompt(agent: id, text)
+            }
+            return nil
+        }
+    }
+
+    /// Approves the plan or keeps planning, with what the reply box holds.
+    func answer(_ plan: RequestModel, approve: Bool) async {
+        let tab = Tab.agent(plan.agent)
+        guard !sending.contains(tab), !plan.isAnswering else { return }
+        guard !approve || plan.isWhole else {
+            errors[tab] = "See the plan in full before approving."
+            return
+        }
+        let typed = drafts[tab] ?? ""
+        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = trimmed.isEmpty ? nil : trimmed
+        let id = plan.request.id
+        let answer =
+            approve
+            ? RequestAnswer(
+                id: id, decision: .approvePlan, text: text, pullRequest: plan.approval?.pullRequest,
+                codeReview: plan.approval?.codeReview, notes: [])
+            : RequestAnswer(id: id, decision: .deny, reason: text)
+        await send(typed, from: tab) {
+            try await plan.send(answer) ? nil : "That plan was already answered."
+        }
+        if selected == tab { onFocus() }
+    }
+
+    /// Sends what was typed, which stays in the box when `call` fails or says
+    /// why it did not go.
+    private func send(
+        _ typed: String, from tab: Tab, _ call: @MainActor () async throws -> String?
+    ) async {
         sending.insert(tab)
         errors[tab] = nil
         defer {
@@ -359,14 +524,9 @@ public final class AgentModel {
             restoreUnsent()
         }
         do {
-            switch tab {
-            case .new:
-                let id = try await backend.spawn(in: path, prompt: text)
-                sent(typed, from: tab)
-                // Not when the user has gone to another tab meanwhile.
-                if selected == .new { show(id) }
-            case .agent(let id):
-                try await backend.prompt(agent: id, text)
+            if let refusal = try await call() {
+                errors[tab] = refusal
+            } else {
                 sent(typed, from: tab)
             }
         } catch {

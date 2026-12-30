@@ -205,24 +205,27 @@ nonisolated struct RowWriter: Sendable {
             let failed = item.isError == true
             page.line(turnEnd(item), style.hint, failed ? style.error : style.text3)
         case .request:
-            let summary = item.request?.summary ?? ""
-            if let outcome = context.outcome {
-                page.line("\(outcome.capitalized) · \(summary)", style.hint, style.text3)
-            } else {
-                page.boxed(card(style.attention)) {
-                    page.line("Waiting on you", style.strong, style.attention)
-                    page.line(summary, style.hint, style.foreground)
-                    page.line(
-                        "Answer it with `strata agent requests` and `strata agent answer`.",
-                        style.hint, style.text3)
+            let what =
+                switch item.request?.kind {
+                case "design", "plan": ""
+                case "question": "Question: "
+                default: "Permission: "
                 }
-            }
+            let about = what + (item.request?.summary ?? item.request?.tool ?? "")
+            page.line(
+                about.replacing("\n", with: " ") + " · " + (context.outcome ?? "waiting"), style.hint,
+                style.text3)
         case .peerHeld:
             let from = item.held?.from ?? "another session"
             if let outcome = context.outcome {
-                page.line("✉ Message from \(from): \(outcome)", style.hint, style.text3)
+                let isDelivered = outcome == "delivered"
+                page.line(
+                    (isDelivered ? "✉" : "✗") + " Message from \(from) " + Self.end(ofHeld: outcome),
+                    style.hint, isDelivered ? style.text3 : style.error)
             } else {
-                page.line("✉ Message from \(from) is held", style.hint, style.attention)
+                page.line(
+                    "✉ Message from \(from) is held · show", style.hint, style.attention,
+                    action: .toggle(item.id + ":away"))
             }
         case .peerHeldClosed, .toolResult, .requestClosed:
             page.line(
@@ -242,6 +245,17 @@ nonisolated struct RowWriter: Sendable {
                 .font: style.label, .foregroundColor: style.text3, .paragraphStyle: layout,
                 .rowAction: RowAction.toggle(part), .cursor: NSCursor.pointingHand,
             ])
+    }
+
+    private static func end(ofHeld outcome: String) -> String {
+        switch outcome {
+        case "delivered": "delivered."
+        case "expired": "expired before it was delivered."
+        case "refused": "was refused."
+        case "discarded": "was discarded."
+        case "ended": "went with its session, undelivered."
+        default: "was dropped."
+        }
     }
 
     private func turnEnd(_ item: Item) -> String {

@@ -192,9 +192,12 @@ public nonisolated struct Ranked: Decodable, Equatable, Sendable {
 /// An error the daemon answered with, or that kept a call from reaching it.
 public nonisolated struct CallError: Error, Equatable, Decodable, Sendable {
     public var message: String
+    /// JSON-RPC's, of an error the daemon answered with.
+    public var code: Int?
 
-    public init(message: String) {
+    public init(message: String, code: Int? = nil) {
         self.message = message
+        self.code = code
     }
 
     static let disconnected = CallError(message: "strata is not running")
