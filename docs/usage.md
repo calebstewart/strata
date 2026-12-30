@@ -1,4 +1,6 @@
-# Using strata
+# Using strata on Linux
+
+This page is about the Hyprland desktop. On a Mac, read [Using strata on macOS](macos.md) instead.
 
 How to use strata day to day. Agents have their own guide in [agents.md](agents.md), and every option is listed in [configuration.md](configuration.md).
 
@@ -6,7 +8,7 @@ How to use strata day to day. Agents have their own guide in [agents.md](agents.
 
 ## First run
 
-After a home-manager switch, [log in](#logging-in) to Hyprland. `strata.target` starts with the graphical session and runs four services: `strata-core` (the daemon), the shell, the lock screen and, with Claude Code enabled, the agent host.
+[Install](install.md#linux) has the flake, the home-manager module and what starts. After a home-manager switch, [log in](#logging-in) to Hyprland, then:
 
 ```sh
 strata ping                 # is strata-core up?
@@ -15,7 +17,7 @@ strata project open ~/src/app   # create the project and switch to it
 
 Press `Mod+Enter` for a terminal in the project, and hold `Super` to see the overlay.
 
-If something is missing, look in the logs. `journalctl --user -u strata-core` covers the daemon and `-u strata-shell` covers the UI. On Hyprland 0.57 or newer, set `wayland.windowManager.hyprland.configType = "lua"`. Without it the module warns that Hyprland ignores the config it writes.
+If something is missing, look in the [logs](install.md#first-run-on-linux).
 
 ## Logging in
 
@@ -226,7 +228,7 @@ The status line is the 3px line along the top of each monitor:
 
 **Hover** the line for a moment and a strip of labels slides down: project names, the battery, with the power profile when it is not Balanced and "held at limit" while the charge limit stops charging, what the unread and agent segments mean, and what is in use by whom ("Microphone: Discord"). Click a project's slot or label to switch to it.
 
-On macOS the overlay is smaller and has another key: see [The overlay on macOS](configuration.md#the-overlay-on-macos).
+On macOS the overlay is smaller and has another key: see [Overlay](macos.md#overlay) in the macOS guide.
 
 **Hold `Super`** (the [overlay key](configuration.md#overlay)) and a shade pulls down on the focused monitor, at once. Super still reaches apps and other binds while held, so a Super chord shows the shade for as long as Super is down; [`overlay.holdDelay`](configuration.md#overlay) makes it wait instead. It has the following. Which sliders and tiles it shows, and their order, can be [chosen](configuration.md#overlay); by default it shows all of them but VPN.
 
@@ -706,7 +708,7 @@ Spaces belong to no project and slide over the current one, on the focused monit
 
 While a space is shown, `Esc` closes it and returns you to where you were. Everywhere else `Esc` reaches the app as usual. This needs `configType = "lua"`. `Mod+Tab` closes it too, on any config, and never opens one: from a project it goes to the previous project.
 
-On macOS they work a little differently: see [Spaces on macOS](configuration.md#spaces-on-macos).
+On macOS they work a little differently: see [Spaces](macos.md#spaces) in the macOS guide.
 
 ## Scratch terminal
 

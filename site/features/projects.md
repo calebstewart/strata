@@ -1,6 +1,6 @@
 # Projects
 
-A project is a git repository with its own Hyprland workspace, terminals and agents. Switching project switches all of them at once. Each project is one workspace, and the status line along the top of the screen is its tab bar. Hyprland's numbered workspaces, where you land after login, are all one project too: [Home](#home-is-where-you-start).
+A project is a git repository with its own workspace, terminals and agents. Switching project switches all of them at once. Each project is one workspace, and the status line along the top of the screen is its tab bar. Hyprland's numbered workspaces, where you land after login, are all one project too: [Home](#home-is-where-you-start).
 
 ## One workspace per repository
 
@@ -36,6 +36,18 @@ Your home directory is a project of its own, Home, and it owns every numbered wo
 ## Colours that never look like alerts
 
 Projects get their colours in order, and a colour is freed when its project closes. Cyan, mauve and the battery colours are never handed out, so a project can't be mistaken for unread mail or an agent waiting on you.
+
+## On macOS
+
+A project has an AeroSpace workspace of its own, and the same keys go between them. The status line is there too, on every monitor: a slot per project, then cyan for work to review, red for a failed agent and mauve for one that needs you.
+
+On a display with a notch, macOS puts no windows beside the camera housing. strata uses that strip for the project's name and the time, and the project names fade in there when the pointer rests on it.
+
+- **An empty project opens a terminal**, not its agent window.
+- **Terminals aren't restored** after a restart.
+- **Close, rename and forget** are in the `strata` command, not in the palette.
+
+[Projects](../../docs/macos.md#projects) and the [status line](../../docs/macos.md#status-line) in the macOS guide have the rest.
 
 ## In the documentation
 

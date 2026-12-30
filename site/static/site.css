@@ -598,3 +598,49 @@ code, pre, .mono { font-family: var(--font-mono); }
 .ill .lay .p { color: var(--ok); } .ill .lay .b { color: var(--accent); } .ill .lay .d { color: var(--text-3); }
 .ill .lay .cur { display: inline-block; width: 7px; height: 1.2em; vertical-align: text-bottom; background: var(--foreground); }
 .ill .lay-badge { position: absolute; top: calc(3px + var(--space-m)); right: var(--space-m); z-index: 3; width: 44px; height: 44px; border-radius: var(--radius-card); display: grid; place-items: center; font: 600 13px var(--font-sans); color: var(--foreground); }
+
+/* ---------- two systems ---------- */
+.plats { max-width: 1180px; margin: 0 auto; padding: 32px 56px 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-l); }
+.plat { display: flex; flex-direction: column; border-radius: var(--radius-panel); border: 1px solid var(--surface-high); background: var(--surface); overflow: hidden; }
+.plat-fig { height: 300px; overflow: hidden; border-bottom: 1px solid var(--surface-high); }
+.plat-fig .desk { height: 300px !important; }
+.plat-fig .desk.mac { height: 420px !important; zoom: .715; }
+.plat-in { padding: 18px 20px 20px; display: flex; flex-direction: column; flex: 1; }
+.plat-in h2 { margin: 0 0 6px; font-size: 24px; font-weight: 400; letter-spacing: -.02em; }
+.plat-in p { margin: 0 0 8px; color: var(--text-2); font-size: 14.5px; }
+.plat-in strong { color: var(--foreground); font-weight: 600; }
+.plat-in .req { color: var(--text-3); font-size: 13px; }
+.plat-in .ctas { margin-top: auto; padding-top: 10px; }
+.early { font-size: 12px; letter-spacing: 0; vertical-align: 4px; margin-left: 4px; padding: 2px 9px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); }
+.plats-in { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+.plat-chip { font-size: 12.5px; padding: 1px 10px; border-radius: 999px; border: 1px solid var(--muted); color: var(--text-2); }
+.plat-chip:hover { color: var(--foreground); text-decoration: none; }
+.side small { color: var(--text-3); font-size: 11.5px; }
+@media (max-width: 860px) { .plats { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .plats { padding: 24px 20px 0; } .bar { height: auto; min-height: 52px; flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; } .nav { flex-wrap: wrap; gap: 4px 14px; order: 3; width: 100%; } }
+
+/* macOS (macos/Sources/StrataKit): the strip beside the notch, black with
+   the housing drawn in it; the names under the pointer; the overlay */
+.ill .nstrip { position: relative; display: flex; justify-content: space-between; align-items: center; height: 32px; padding: 0 12px; background: black; color: white; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.ill .nstrip > i { position: absolute; left: 50%; top: 0; width: 116px; height: 26px; transform: translateX(-50%); background: black; border-radius: 0 0 9px 9px; box-shadow: 0 0 0 1px color-mix(in srgb, white 16%, black); }
+.ill .nstrip > span { max-width: calc(50% - 72px); overflow: hidden; text-overflow: ellipsis; }
+.ill .nstrip small { font: 11.5px var(--font-mono); color: var(--text-3); margin: 0 10px 0 6px; }
+.ill .nstrip > span:last-child small { font: inherit; color: color-mix(in srgb, white 65%, black); margin: 0 10px 0 0; }
+.ill .nstrip b { font-weight: 500; } .ill .nstrip u { text-decoration: none; font-weight: 400; color: var(--text-2); }
+.ill .nstrip .at { color: var(--attention); font-weight: 400; }
+.ill .nstrip.sf { background: var(--surface); }
+.ill .mwins { display: grid; grid-template-columns: 1.5fr 1fr; gap: 1px; background: var(--muted); }
+.ill .mwins .win { min-width: 0; }
+.ill .mwins .aw { min-width: 0; }
+.ill .lights { display: inline-flex; gap: 6px; margin: 0 10px 0 4px; flex: none; }
+.ill .lights i { width: 10px; height: 10px; border-radius: 50%; background: var(--error); }
+.ill .lights i:nth-child(2) { background: var(--warn); } .ill .lights i:nth-child(3) { background: var(--ok); }
+.ill .macs { padding: 6px 20px 44px; }
+.ill .macs .lab { font: 11px var(--font-mono); color: var(--text-3); margin: 14px 0 6px; }
+.ill .macs .strip { position: relative; top: 0; }
+.ill .macs .strip .tabs { margin-top: 0; }
+.ill .macs .strip small { font: 11.5px var(--font-mono); color: var(--text-3); margin-left: 4px; }
+.ill .maco { padding-bottom: 40px; }
+.ill .mshade { border-top: none; border-radius: 0 0 var(--radius-panel) var(--radius-panel); overflow: hidden; padding-bottom: 18px; }
+.ill .mag { margin: 16px 20px 0; }
+.ill .mac-pal .kd { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 12px; }

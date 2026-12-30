@@ -20,6 +20,10 @@ A secret strata can't recognise, such as a password copied out of a text file, i
 
 The history lives in memory, with images on a tmpfs. Locking the screen drops all of it, and nothing is kept while the screen is locked. "Clear clipboard history" in the palette empties it at any time.
 
+## On macOS
+
+The same key and list, in memory only and dropped when the Mac locks. Copies marked as secret the way Mac password managers do it are never kept, nor are those made while one is in front, nor those from your iPhone or iPad. macOS asks once whether Strata may read what other apps copy. See [Clipboard history](../../docs/macos.md#clipboard-history) in the macOS guide.
+
 ## In the documentation
 
 - [Clipboard history](../../docs/usage.md#clipboard-history): the keys, the preview and the size caps.

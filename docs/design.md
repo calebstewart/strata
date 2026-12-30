@@ -4,7 +4,12 @@ The decisions behind strata as it is built, and why. How to use it is in [usage.
 
 ## Goal
 
-A Hyprland desktop for someone who lives in a terminal and a browser and runs coding agents all day. It should waste no space and look calm. It targets a Framework 13 and a Framework Desktop, on NixOS with home-manager.
+A desktop for someone who lives in a terminal and a browser and runs coding agents all day. It should waste no space and look calm.
+
+- **On Linux** it is a whole Hyprland desktop. It targets a Framework 13 and a Framework Desktop, on NixOS with home-manager.
+- **On macOS** it adds projects, agents and a palette to the Mac's own desktop, and leaves to macOS what macOS does well. It targets one Mac with two external monitors, set up with home-manager.
+
+This page describes the Linux desktop, and says where macOS differs. The two share the socket protocol, the `strata` command, the agent code (`strata-agents`), the agent host, and the store, projects and timers in `strata-base`. On macOS a daemon of its own, `strata-core-macos`, drives AeroSpace instead of Hyprland, and Strata.app, in Swift, draws every surface.
 
 ## Principles
 

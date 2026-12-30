@@ -27,7 +27,7 @@
 
   <g font-family="Inter" fill="#cdd6f4">
     <text x="430" y="318" font-size="132" font-weight="600" letter-spacing="-4">strata</text>
-    <text x="434" y="392" font-size="36" fill="#a6adc8">A calm, gapless Hyprland desktop</text>
+    <text x="434" y="392" font-size="36" fill="#a6adc8">A calm, gapless desktop</text>
     <text x="434" y="440" font-size="36" fill="#a6adc8">for terminals, a browser and coding agents.</text>
   </g>
 </svg>

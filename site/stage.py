@@ -11,7 +11,8 @@ README.md, docs/*.md and site/features/*.md, as site/pages.toml lists them:
 - site/features/*.md become the Features section (content/features/):
   short, hand-written pages that show one feature and link into the docs;
 - each page gets front matter (title, order, its source file, and a docs
-  page's sidebar group or a feature's summary, key and card figure); its
+  page's sidebar group or a feature's summary, keys, card figure and
+  whether macOS has it, which must agree with its "On macOS" section); its
   own `# Title` line is dropped, as the template prints the title;
 - every heading gets an explicit id, slugged as GitHub does, so the anchors
   the docs already link to (written for GitHub) work on the site too;
@@ -262,6 +263,14 @@ def stage(repo, out, rev):
             ],
         )
     for weight, page in enumerate(features, start=1):
+        if page.get("macos") not in ("yes", "partly", "no"):
+            raise StageError(f"site/features/{page['source']}: `macos` must be yes, partly or no")
+        has_section = "on-macos" in anchors[f"site/features/{page['source']}"]
+        if has_section != (page["macos"] != "no"):
+            raise StageError(
+                f"site/features/{page['source']}: `macos` is {page['macos']}, "
+                f"but there is {'an' if has_section else 'no'} \"On macOS\" section"
+            )
         if not page.get("figure"):
             raise StageError(f"site/features/{page['source']}: a feature needs a figure, its first is its card's")
         write(
@@ -272,6 +281,8 @@ def stage(repo, out, rev):
                 f"description = {toml_str(page['summary'])}",
                 "[extra]",
                 f"key = {toml_str(page.get('key', ''))}",
+                f"macos = {toml_str(page['macos'])}",
+                f"macos_key = {toml_str(page.get('macos_key', ''))}",
                 f"figure = {toml_str(illustration(site, page['figure'][0]['name']))}",
                 f"source = {toml_str('site/features/' + page['source'])}",
             ],

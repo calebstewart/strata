@@ -191,7 +191,7 @@ programs.strata.spaces.custom.notes = {
 };
 ```
 
-On macOS these options take bundle identifiers, and have other defaults: see [Spaces on macOS](#spaces-on-macos).
+On macOS these options take bundle identifiers, and have other defaults: see [Spaces](macos.md#spaces) in the macOS guide.
 
 ## Scratch terminal
 
@@ -918,7 +918,9 @@ Enabling `programs.claude-code` gives `~/.claude/settings.json` to home-manager.
 
 ## macOS
 
-strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601)) uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds`, `terminal.package`, `sidecarPackage`, `appPackage`, `colors`, `clipboard`, `spaces` ([below](#spaces-on-macos)), `overlay.holdDelay`, `agents.host.enable`, `agents.host.claude` and `agents.keepAwake`. The rest do nothing there. It also has its own:
+How to use strata on a Mac is in [its own guide](macos.md), and [Install](install.md#macos) gets it running.
+
+strata's macOS version uses the same module, `homeModules.default`. Of the options above it reads `enable`, `package`, `modifier`, `keymap.enable`, `binds`, `terminal.package`, `sidecarPackage`, `appPackage`, `colors`, `clipboard`, `spaces` ([with bundle identifiers](macos.md#spaces)), `overlay.holdDelay`, `agents.host.enable`, `agents.host.claude` and `agents.keepAwake`. The rest do nothing there. It also has its own:
 
 | Option | Default | |
 |---|---|---|
@@ -932,120 +934,21 @@ strata's macOS version ([#601](https://github.com/calebstewart/strata/issues/601
 | `macos.hideDock` | `true` | Have the Dock hide until the pointer reaches its edge. Applies from the next login, or after `killall Dock` |
 | `macos.terminalCommand` | from `terminal.package` | Opens a project's first terminal; `{dir}` is its directory. `null`, the default for Ghostty, asks the running Ghostty for a window, and macOS asks once whether strata may control it |
 
-The keys, each a bind of the name given. `keymap.enable = false` drops them all.
+The keys and their binds are [in the guide](macos.md#keys).
 
-| Keys | | Binds |
-|---|---|---|
-| `Mod+Space`, `Mod+V` | The palette, the clipboard's history | `palette`, `clipboard` |
-| hold ``Mod+` `` | The [overlay](#the-overlay-on-macos) | `overlay` |
-| `Mod+H` `J` `K` `L` | Focus the window that way, on the next monitor at the edge | `focus-left`, `-down`, `-up`, `-right` |
-| `Mod+Shift+H` `J` `K` `L` | Move the window that way | `move-column-left`, `move-window-down`, `move-window-up`, `move-column-right` |
-| `Mod+Tab`, `Mod+Shift+Tab` | The project this monitor showed before; send the window there and follow it | `previous-project`, `move-to-previous-project` |
-| `Mod+C`, `Mod+R` | Comms, research; again goes back to the project | `comms`, `research` |
-| `Mod+O`, `Mod+Shift+O` | Send the project, or the window, to the next monitor | `move-project-to-monitor`, `move-window-to-monitor` |
-| `Mod+Enter` | A terminal in the project's directory | `terminal` |
-| `Mod+Q`, `Mod+Shift+F`, `Mod+Shift+Space` | Close, fill the monitor, float | `close-window`, `fullscreen`, `toggle-floating` |
-| `Mod+-`, `Mod+=` | Narrower, wider (shorter, taller when stacked) | `column-narrower`, `column-wider` |
-| `Mod+/`, `Mod+,` | Tiles, or an accordion; again turns it the other way | `layout-tiles`, `layout-accordion` |
-| `Mod+Shift+R`, `P`, `W` | Copy a picture of a region, the screen, a window | `screenshot-region`, `-screen`, `-window` |
-| `Mod+Shift+;` | Service mode: `R` flattens the layout, `F` floats, `Backspace` closes all other windows, `Esc` reads the config again | `service-mode` |
-
-strata's other settings for AeroSpace: one workspace for Home on each monitor, 1 on the main one and 2 on the second; no gaps but the status line's; the mouse follows the focus to another monitor; and an app hidden with `Cmd+H` comes back. It also has macOS keep separate spaces for each monitor, which applies from the next login, and turns off showing the desktop at a click on it.
+`agents.host.enable` runs the [agent host](agents.md#on-macos). If Claude Code is not installed by `programs.claude-code`, only `agents.host.enable = true` is needed as long as `claude` is on your login shell's `PATH`.
 
 ### Spaces on macOS
 
-The [spaces](#spaces) are AeroSpace workspaces that belong to no project. One takes the place of the project on the focused monitor. Its key again, or `Mod+Tab`, goes back to the project; `Esc` does not, as AeroSpace cannot pass a key on to the app. A space the other monitor shows is focused there.
-
-Apps are named by bundle identifier (`osascript -e 'id of app "Slack"'`):
-
-```nix
-programs.strata.spaces.comms.apps = {
-  slack.appId = "com.tinyspeck.slackmacgap";
-  signal.appId = "org.whispersystems.signal-desktop";
-};
-```
-
-- **Every window of a space's app goes to the space**, wherever it was opened. So a link opened from a project takes you to research.
-- **Comms** starts with no apps. Those you name open in the background at login, unless their `autostart` is off, and with the key when they have no window.
-- **Research** is Google Chrome as it is, with your own profiles, opened with the key. For another browser, set `spaces.research.apps.browser.appId`. `research.package`, `dataDir`, `extraArgs` and `autostart` do nothing here.
-- **Media** and your own work the same way. `media.apps.spotify` is Spotify's own app.
-- **`classes`** are bundle identifiers too, of apps whose windows go to the space but which it does not open.
-
-Your own `on-window-detected` callbacks come first, and AeroSpace runs only the first that matches a window.
+The `spaces` options take bundle identifiers here, and have other defaults: see [Spaces](macos.md#spaces) in the macOS guide.
 
 ### Strata.app
 
-Strata.app runs as the launchd agent `strata-app`, which logs to `~/Library/Logs/strata-app.log`. It holds its keys itself, so a key it shares with the main mode of your own AeroSpace settings is an error, and one another app holds (Raycast's is `Option+Space` until changed) may not reach it.
-
-The palette searches projects, windows, apps and power actions, ranked as on Linux by match and by what you pick often. `Enter` opens the selected one, `↓` `↑`, `Ctrl+N` `Ctrl+P` or `Ctrl+J` `Ctrl+K` move, and `Esc` or a click outside closes. An absolute path (`/…` or `~/…`) opens as a project. Apps come from `/Applications`, `~/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications` and the folders directly in them, and the Finder; one that is running comes to the front instead of starting again. Without the daemon, only apps and actions that do not need it are listed.
-
-Agents are in it as on Linux: "Go to" each session, with its project and state, "New agent in" each project (type the prompt, `Tab` for the branch's name), "Project intake in" each project, "Reopen" for each closed session, and ["Search conversations…"](usage.md#searching-conversations). Designs and handing off are not there yet. To give the search a key, set a bind's `app` to `conversations`.
-
-The power actions are Lock, Sleep, Restart, Shut down and Log out, with showing or hiding the menu bar beside them. Until something is typed they come last, however often you use them, so that `Enter` alone never locks the Mac. Restart, Shut down and Log out take a second `Enter`; typing or moving takes the first one back. macOS then asks every app to quit, and one with unsaved work can call it off. The first time, macOS asks whether Strata may control loginwindow. If the palette closed meanwhile, allowing it starts nothing: choose the action again. It may ask again after an update of strata, as it knows the app only by its exact build. If you refused, allow it under System Settings › Privacy & Security › Automation.
-
-**Keep awake** is in the palette as on Linux ("Keep awake", "Keep awake for 1 hour", "Stop keeping awake") and in `strata awake`. While it is on, neither the Mac nor its screens sleep for want of input. Behind the lock the screens go off as usual and the Mac stays up. It outlasts a restart of the daemon, not a log out. With `agents.keepAwake.enable`, whose default here is `agents.host.enable`, an agent session that works keeps the Mac up but not the screens, by [Linux's rules](usage.md#lock-and-idle). The palette names the sessions. `pmset -g assertions` shows both, under `strata-core-macos`. Closing the lid and choosing Sleep still put the Mac to sleep.
-
-[Timers and alarms](usage.md#timers-and-alarms) are typed into the palette as on Linux: `timer 10m tea`, `alarm 7:30`. One that rings shows a card in the top right corner of the focused monitor, with a sound, until you snooze or dismiss it. It is Strata's own card, not a macOS notification, so macOS's focus modes do not hold it back and it shows while you share the screen. A restart of the daemon drops the cards still open.
-
-`Mod+V` shows the [clipboard's history](usage.md#clipboard-history): what was copied since the Mac was last unlocked, in memory only. `Enter` puts a clip back on the clipboard, `Shift+Delete` forgets it, and `Esc` closes or goes back to the search. What is never kept differs a little from Linux:
-
-- Copies marked as secret, transient or generated the way [nspasteboard.org](https://nspasteboard.org) describes, as password managers do.
-- Copies made while a password manager is in front. `clipboard.excludeClasses` takes bundle identifiers here; the default has Passwords, Keychain Access, 1Password, Bitwarden, LastPass and KeePassXC.
-- Copies that Chromium says are from one of `clipboard.excludeSources`.
-- Copies from your iPhone or iPad (Universal Clipboard): which app they are from is not known.
-
-macOS can ask before an app reads what another one copied, the first time right after you copy something. If you refuse, or it asks every time, nothing is kept and the palette says so: allow Strata under System Settings › Privacy & Security › Paste from Other Apps.
-
-The status line is 3px along the top of every monitor, or directly above the windows on a display with a camera housing (a notch):
-
-- **Projects**: one part per open project in its own colour, bright for the one this monitor shows and dim for the rest. Home is grey and comes last. A click shows the project on that monitor, or goes to the monitor that shows it already. Clicks do nothing while the menu bar shows.
-- **Cyan**: an agent finished, and you have not reviewed its work yet.
-- **Red**: an agent failed.
-- **Pulsing mauve**: an agent needs you. It is steady with macOS's Reduce Motion on.
-
-It is empty while the daemon is not running, and gone on a monitor that shows an app in macOS's full screen. It has no battery or camera segment as on Linux.
-
-**Beside the notch**, where macOS puts no windows, the strip above the line is black, with the project this display shows on the left and the date and time on the right.
-
-**Hover** the line, or that strip, for a moment to see the names of its parts: each project with its number of windows, and how many agents are to review, failed or need you. Click a project to show it. In the strip the names fade in where the project and the time were, on both sides of the notch and never under it. On other displays they slide down over the top of the windows, as on Linux, and leave when the pointer does. Where names have little room, the number of windows goes first.
-
-While the menu bar shows, there is no strip and nothing to hover: the line is just under the menu bar on a display with a notch.
-
-With `macos.hideMenuBar`, Strata turns on macOS's own "automatically hide the menu bar" and makes the bar transparent, so that the pointer at the top edge does not show it. The status line and the strip beside a notch take the clicks there. The menus still open from the keyboard (`Ctrl+F2`), and "Show or hide the menu bar" in the palette brings the bar back until Strata next starts. The transparency is a private macOS call: if an update of macOS breaks it, the bar shows when the pointer reaches the top. Auto-hide stays on when you turn the option off or remove Strata: turn it off under System Settings › Menu Bar.
-
-Not there: apps' own actions ("Firefox: New Private Window"), which macOS apps do not declare; and the names of the apps that hold off a restart or sleep, on the power actions or on keep awake. Sleep does not wait for them.
-
-`agents.host.enable` runs the agent host as the launchd agent `strata-sidecar`, which logs to `~/Library/Logs/strata-sidecar.log`. See [Agents](agents.md#on-macos) for what hosted agents lack there. The daemon and the agent host start through a login `zsh`, so agents have the `PATH` your terminal has. If Claude Code is not installed by `programs.claude-code`, only `agents.host.enable = true` is needed as long as `claude` is on that `PATH`.
+What it draws is in the macOS guide: the [status line](macos.md#status-line), the [palette](macos.md#palette), the [clipboard's history](macos.md#clipboard-history), and the [menu bar and Dock](macos.md#menu-bar-and-dock).
 
 ### The overlay on macOS
 
-Hold ``Option+` `` and a shade comes down on the focused monitor, over full-screen apps too. Let go of either key and it leaves. It never takes the keyboard.
-
-- **Along the top**, the status line with its names, as when you hover it: beside the notch on a display that has one. A click on a project shows it.
-- **The clock and date.**
-- **Keep awake.** A click turns it on, until turned off, or off. It reads **Held** while an agent that works keeps the Mac up.
-- **Timer**, while one runs: the soonest.
-- **Spend**: what agents spent this week and each project's share, or the 5-hour and weekly [usage limits](agents.md#usage-limits) once an agent has reported them.
-- **Battery**, on a Mac that has one.
-- **Agents**, those that need you first. A click opens the session, or the project of an agent in a terminal.
-
-It also leaves when you go to another app, project or monitor, open one of Strata's other surfaces, when the screen locks or sleeps, and after 20 seconds without a click. It then stays away until the key is released.
-
-If it never shows, another app may hold the key for itself, which macOS does not tell Strata: give one of them another key. If it closes too early or stays too long, `~/Library/Logs/strata-app.log` has a line for each time it closed, with the reason.
-
-The key is a bind like the others. macOS tells an app about a modifier held alone only with the Input Monitoring permission, so `overlay.key` does nothing here. To hold a single key, use one that types nothing, or map a spare key to it with Karabiner:
-
-```nix
-programs.strata.binds.overlay = {
-  key = "f13";
-  mods = [ ];
-};
-programs.strata.overlay.holdDelay = 200;  # milliseconds; 0, the default, shows it at once
-```
-
-With the default key, the US keyboard's ``Option+` `` no longer types a grave accent: hold the letter instead, or change the key.
-
-Linux's other tiles are not there: Control Centre has Wi-Fi, Bluetooth, sound and brightness.
+Its key is a bind, `binds.overlay`, and `overlay.key` does nothing here: see [Overlay](macos.md#overlay) in the macOS guide.
 
 ## Packages
 

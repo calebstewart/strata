@@ -41,6 +41,12 @@ To ask for changes first, pin a note to a line or a range of lines in Changes. N
 
 Agents you run with `claude` in a terminal show up in the status line and overlay too, through Claude Code's hooks. strata never answers their prompts for them.
 
+## On macOS
+
+Agents work the same way, in a worktree each: project intake, the agent window, the inbox, review with notes on lines, and pull requests. The agent window is an ordinary window that AeroSpace tiles, with the Mac's own shortcuts, such as `Cmd+N` for a new agent.
+
+Not there: answering from your phone, memory limits, suggested replies, and agents in terminals unless you add Claude Code's hooks by hand. See [Agents on macOS](../../docs/agents.md#on-macos).
+
 ## In the documentation
 
 - [Hosted agents](../../docs/agents.md#hosted-agents): worktrees, login and settings.

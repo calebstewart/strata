@@ -8,7 +8,7 @@
 # with @/, so nothing is root-absolute.
 base_url = "https://calebstew.art/strata"
 title = "strata"
-description = "A tiling desktop environment for Hyprland, built around terminals, a browser and agents."
+description = "Terminals, a browser and coding agents, organised into projects. A Hyprland desktop on Linux, and projects and agents over the Mac's own desktop on macOS."
 default_language = "en"
 
 compile_sass = false
@@ -33,4 +33,4 @@ skip_prefixes = ["https://github.com/calebstewart/strata/"]
 repo = "https://github.com/calebstewart/strata"
 rev = "@REV@"
 # Sidebar groups, in order; each page names its group (site/pages.toml).
-groups = ["Guide", "Reference"]
+groups = ["Start", "Guide", "Reference"]

@@ -1,0 +1,7 @@
+{#- Where a feature works: `f` is its page. Each links to its part of it. -#}
+<span class="plats-in">
+  <a class="plat-chip" href="{{ f.permalink }}">Linux{% if f.extra.macos == "no" %} only{% endif %}{% if f.extra.macos_key and f.extra.key %} · {{ f.extra.key }}{% endif %}</a>
+  {%- if f.extra.macos != "no" %}
+  <a class="plat-chip" href="{{ f.permalink }}#on-macos">{% if f.extra.macos == "partly" %}Partly on macOS{% else %}macOS{% endif %}{% if f.extra.macos_key %} · {{ f.extra.macos_key }}{% endif %}</a>
+  {%- endif %}
+</span>

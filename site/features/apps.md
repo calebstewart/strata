@@ -2,6 +2,8 @@
 
 The apps you already use work with strata without any setup. They take its colours, they ask for the camera and for global keys on one card, they pick files in the palette, and the status line shows when they're using your camera, microphone or screen.
 
+Linux only. macOS has permissions, file dialogs and menu bar items of its own, which strata [leaves alone](../../docs/macos.md#left-to-macos).
+
 ## They ask on one card
 
 When an app wants the camera, or keys that work everywhere (Discord's push to talk, a media player's play/pause), strata shows a card headed by the app's name. `Enter` allows and `Esc` denies. `Enter` only counts half a second after the card appears, so an `Enter` you were typing in a chat doesn't grant the camera.
