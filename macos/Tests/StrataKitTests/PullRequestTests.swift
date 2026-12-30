@@ -23,7 +23,8 @@ extension FakeAgents: PullRequestBackend {
         await pulls.onDraft()
         if let refusal = pulls.refusal { throw refusal }
         return PullRequestDraft(
-            draft: number, branch: "b", base: "main", repo: "o/r", commits: 1, existing: pulls.existing,
+            draft: number, branch: "b", base: "main", repo: "o/r", commits: 1,
+            unseen: .init(commits: 0, subjects: []), existing: pulls.existing,
             title: pulls.existing == nil ? "Draft \(number)" : nil, body: pulls.existing == nil ? "Why" : nil,
             written: true)
     }
@@ -64,13 +65,17 @@ private func settle() async { await pause(320) }
     @Test func theDaemonsAnswersAreRead() throws {
         // As the daemon sent them for a scratch repository.
         let draft: PullRequestDraft = try decode(
-            #"{"base":"main","body":"Why:\n\n- it overlapped","branch":"lock-footer","commits":1,"draft":1798616328966,"existing":null,"repo":"o/r","title":"Move the lock footer up","written":true}"#)
+            #"{"base":"main","body":"Why:\n\n- it overlapped","branch":"lock-footer","commits":1,"draft":1798616328966,"existing":null,"repo":"o/r","title":"Move the lock footer up","unseen":{"commits":0,"subjects":[]},"written":true}"#)
         #expect(draft.draft == 1_798_616_328_966)
-        #expect(draft.question == "Push lock-footer to origin and open a pull request into main?")
+        #expect(draft.question == "Push lock-footer to origin and open a pull request of 1 commit into main?")
+        #expect(draft.warning == nil)
         #expect(draft.hint == "o/r · press o again to open it on GitHub, Esc to cancel")
         let update: PullRequestDraft = try decode(
-            #"{"base":"main","body":null,"branch":"lock-footer","commits":2,"draft":2,"existing":{"number":7,"url":"https://github.com/o/r/pull/7"},"repo":"o/r","title":null,"written":false}"#)
+            #"{"base":"main","body":null,"branch":"lock-footer","commits":2,"draft":2,"existing":{"number":7,"url":"https://github.com/o/r/pull/7"},"repo":"o/r","title":null,"unseen":{"commits":2,"subjects":["Mine"]},"written":false}"#)
         #expect(update.question == "Push 2 commits to lock-footer's pull request #7?")
+        #expect(
+            update.warning
+                == "Includes 2 commits that Changes does not show, which origin's main does not have: “Mine”, 1 more")
         #expect(update.hint == "o/r · press o again to push, Esc to cancel")
         let opened: OpenedPullRequest = try decode(
             #"{"base":"main","existing":false,"number":7,"pushed":1,"url":"https://github.com/o/r/pull/7"}"#)

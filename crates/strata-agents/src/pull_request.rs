@@ -20,6 +20,9 @@
 //!   the call fails, it is the session's title and the brief. Either way it
 //!   is untrusted: one clean line for the title, plain text for the body,
 //!   both bounded. The user reads it before it is sent.
+//! - **Only what was shown is pushed**, and only to the repository shown:
+//!   see [`push`]. Commits that go though the agent's diff does not show
+//!   them (the checkout's branch has them, `origin` does not) are named.
 //! - **Nothing is forced, and nothing is read as an option.** `git push`
 //!   never forces (a branch that moved on `origin` is refused); `gh` gets
 //!   every value as `--flag=value` and the body on its input. Neither waits
@@ -35,6 +38,7 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -54,6 +58,8 @@ pub const MAX_BODY_CHARS: usize = 8000;
 /// Commit subjects and changed files the model is shown, at most.
 const MAX_COMMITS: usize = 50;
 const MAX_FILES: usize = 100;
+/// Subjects a draft names of the commits the diff does not show, at most.
+const MAX_UNSEEN: usize = 5;
 /// How long a repository's readiness is kept before it is checked again.
 pub const READY_FOR: Duration = Duration::from_secs(300);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -61,6 +67,9 @@ const GH_TIMEOUT: Duration = Duration::from_secs(60);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Output read from git or gh, at most (the rest is drained).
 const MAX_OUTPUT: usize = 64 * 1024;
+/// How long output is waited for once the program has ended: something it
+/// left running may hold it open for good.
+const DRAIN: Duration = Duration::from_secs(2);
 
 /// What `agent.pullRequest.draft` returns: what `agent.pullRequest` would
 /// do, for the user to confirm.
@@ -74,8 +83,10 @@ pub struct Draft {
     pub base: String,
     /// `owner/name` on github.com.
     pub repo: String,
-    /// Commits the push sends.
+    /// Commits a new pull request has, or that the push adds to an open one.
     pub commits: u64,
+    /// Those of them that the agent's diff does not show.
+    pub unseen: Unseen,
     /// The pull request already open from the branch, which the push
     /// updates; then there is no `title` or `body`.
     pub existing: Option<PullRequest>,
@@ -86,15 +97,28 @@ pub struct Draft {
     pub written: bool,
 }
 
+/// Commits a pull request has beside the agent's own: the diff starts at
+/// the newest commit the agent took from the checkout's branch, which may
+/// have some that `origin` does not.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Unseen {
+    pub commits: u64,
+    /// The newest [`MAX_UNSEEN`] ones' subjects, cleaned.
+    pub subjects: Vec<String>,
+}
+
 /// A draft as kept for `agent.pullRequest`.
 #[derive(Debug, Clone)]
 pub struct Written {
     /// [`Draft::draft`].
     id: i64,
     /// What the draft showed, which the send must still match: the
-    /// branch's commit, the branch it goes into, the repository, and the
-    /// open pull request it updates (its number), if any.
+    /// branch's commit, the branch it goes into, the repository, the open
+    /// pull request it updates (its number), if any, and the commits that
+    /// go, of which it named those the diff does not show.
     tip: String,
+    commits: u64,
+    unseen: Vec<String>,
     base: String,
     repo: String,
     existing: Option<u64>,
@@ -123,10 +147,40 @@ struct Plan {
     /// `refs/remotes/origin/<base>`.
     remote_base: String,
     repo: Repo,
+    /// Where the branch is pushed to, which names `repo`.
+    address: String,
     tip: String,
     /// Commits `origin`'s base does not have.
+    ahead: u64,
+    /// Those of them its branch does not have either.
     pushed: u64,
+    /// The commits that go and that the agent's diff does not show.
+    unseen: Vec<String>,
     existing: Option<PullRequest>,
+}
+
+impl Plan {
+    /// [`Draft::commits`].
+    fn commits(&self) -> u64 {
+        match self.existing {
+            Some(_) => self.pushed,
+            None => self.ahead,
+        }
+    }
+
+    fn written(&self, id: i64, title: String, body: String) -> Written {
+        Written {
+            id,
+            tip: self.tip.clone(),
+            commits: self.commits(),
+            unseen: self.unseen.clone(),
+            base: self.base.clone(),
+            repo: self.repo.to_string(),
+            existing: self.existing.as_ref().map(|p| p.number),
+            title,
+            body,
+        }
+    }
 }
 
 // ---- Running git and gh ----
@@ -137,20 +191,45 @@ struct Ran {
     stderr: Vec<u8>,
 }
 
-/// Reads at most [`MAX_OUTPUT`] bytes of `pipe`, and drains the rest.
-fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut out = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = (&mut pipe).take(MAX_OUTPUT as u64).read_to_end(&mut out);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-        }
-        out
-    })
+/// What a thread reads from a pipe, and when it has all of it.
+struct Reader {
+    out: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+}
+
+impl Reader {
+    /// Reads at most [`MAX_OUTPUT`] bytes of `pipe`, and drains the rest.
+    fn new<R: Read + Send + 'static>(pipe: Option<R>) -> Self {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let (tell, done) = mpsc::channel();
+        let kept = out.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0; 8192];
+            if let Some(mut pipe) = pipe {
+                while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                    let mut kept = kept.lock().unwrap();
+                    let room = MAX_OUTPUT - kept.len();
+                    kept.extend_from_slice(&chunk[..n.min(room)]);
+                }
+            }
+            let _ = tell.send(());
+        });
+        Self { out, done }
+    }
+
+    /// What there is once all is read, or at `deadline`.
+    fn finish(self, deadline: Instant) -> Vec<u8> {
+        let _ = self
+            .done
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        std::mem::take(&mut *self.out.lock().unwrap())
+    }
 }
 
 /// Runs `cmd` in its own process group with `input` on its stdin (or
-/// none), stopping the whole group after `timeout`.
+/// none), stopping the whole group after `timeout`. What it leaves running
+/// when it ends by itself (a hook's own background job) is left alone, and
+/// not waited for.
 fn run_timed(
     mut cmd: Command,
     input: Option<&str>,
@@ -172,8 +251,8 @@ fn run_timed(
             let _ = stdin.write_all(text.as_bytes());
         });
     }
-    let out = reader(child.stdout.take());
-    let err = reader(child.stderr.take());
+    let out = Reader::new(child.stdout.take());
+    let err = Reader::new(child.stderr.take());
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -189,10 +268,11 @@ fn run_timed(
             Err(e) => return Err(format!("cannot wait for {what}: {e}")),
         }
     };
+    let deadline = Instant::now() + DRAIN;
     Ok(Ran {
         ok: status.success(),
-        stdout: out.join().unwrap_or_default(),
-        stderr: err.join().unwrap_or_default(),
+        stdout: out.finish(deadline),
+        stderr: err.finish(deadline),
     })
 }
 
@@ -352,6 +432,61 @@ fn find_open(
         .find_map(|l| parse_url(&l.url, repo).filter(|p| p.number == l.number)))
 }
 
+/// The one address `git push origin` goes to, if it is `repo`'s: origin may
+/// have others for pushing, and the card names `repo`.
+fn push_address(git: &str, dir: &Path, repo: &Repo) -> Result<String, RpcError> {
+    let urls = worktree::git(
+        git,
+        dir,
+        &["remote", "get-url", "--push", "--all", "origin"],
+    )
+    .map_err(|e| refused(format!("cannot read where origin is pushed to: {e}")))?;
+    let mut urls = urls.lines();
+    let (Some(url), None) = (urls.next(), urls.next()) else {
+        return Err(refused(
+            "origin has more than one push address (remote.origin.pushurl): a pull request needs its branch pushed to one repository",
+        ));
+    };
+    // Never repeated in a refusal: it may hold a password.
+    let to = Repo::of_push(url).map_err(refused)?;
+    if !to.is(repo) {
+        return Err(refused(format!(
+            "origin is read from {repo} but pushed to {to} (remote.origin.pushurl): the branch has to be in {repo} to open a pull request there"
+        )));
+    }
+    // git rewrites the address again when it is given it. [`push`] has a rule
+    // that beats every shorter one, but not one as long that comes first.
+    let rules = review::run_ok(
+        git,
+        dir,
+        &["config", "-z", "--get-regexp", r"^url\..*\.insteadof$"],
+    )
+    .unwrap_or_default();
+    let is_taken = rules
+        .split(|&b| b == 0)
+        .filter_map(|rule| rule.splitn(2, |&b| b == b'\n').nth(1))
+        .any(|prefix| prefix == url.as_bytes());
+    if is_taken {
+        return Err(refused(
+            "git's url.*.insteadOf settings send origin's push address on to another: nothing can be pushed as shown",
+        ));
+    }
+    Ok(url.to_owned())
+}
+
+/// The commits of `tip` that go with a pull request though the agent's diff,
+/// which starts at [`worktree::diff_base`], does not show them, newest
+/// first: `not` are the refs `origin` has already.
+fn unseen(git: &str, w: &Worktree, tip: &str, not: &[&str]) -> Result<Vec<String>, RpcError> {
+    let base = worktree::base_of(git, Path::new(&w.path), tip, w);
+    let mut args = vec!["rev-list", "--end-of-options", &base];
+    let not: Vec<String> = not.iter().map(|r| format!("^{r}")).collect();
+    args.extend(not.iter().map(String::as_str));
+    args.push("--");
+    let out = worktree::git(git, Path::new(&w.repo), &args).map_err(RpcError::internal)?;
+    Ok(out.lines().map(str::to_owned).collect())
+}
+
 /// Everything checked, nothing changed.
 fn prepare(git: &str, gh: &str, w: &Worktree) -> Result<Plan, RpcError> {
     review::check_tree(git, w)?;
@@ -361,6 +496,7 @@ fn prepare(git: &str, gh: &str, w: &Worktree) -> Result<Plan, RpcError> {
     let target = review::target(git, w)?;
     let base = review::short(&target);
     let repo = Repo::of_checkout(git, dir).map_err(|e| refused(e.message))?;
+    let address = push_address(git, dir, &repo)?;
     let remote_base = format!("refs/remotes/origin/{base}");
     if review::commit_of(git, dir, &remote_base).is_err() {
         return Err(refused(format!(
@@ -379,10 +515,11 @@ fn prepare(git: &str, gh: &str, w: &Worktree) -> Result<Plan, RpcError> {
         )));
     }
     let remote_branch = format!("refs/remotes/origin/{}", w.branch);
-    let pushed = match review::commit_of(git, dir, &remote_branch) {
-        Ok(_) => review::count(git, dir, &format!("{remote_branch}..{tip}"))
-            .map_err(RpcError::internal)?,
-        Err(_) => ahead,
+    let is_pushed = review::commit_of(git, dir, &remote_branch).is_ok();
+    let pushed = if is_pushed {
+        review::count(git, dir, &format!("{remote_branch}..{tip}")).map_err(RpcError::internal)?
+    } else {
+        ahead
     };
     let existing = find_open(gh, dir, &repo, &w.branch, w.pull_request.as_ref())?;
     if let (Some(pr), 0) = (&existing, pushed) {
@@ -391,14 +528,37 @@ fn prepare(git: &str, gh: &str, w: &Worktree) -> Result<Plan, RpcError> {
             w.branch, pr.number, pr.url
         )));
     }
+    // An open pull request has what is on its branch already.
+    let mut on_origin = vec![remote_base.as_str()];
+    if existing.is_some() && is_pushed {
+        on_origin.push(&remote_branch);
+    }
+    let unseen = unseen(git, w, &tip, &on_origin)?;
     Ok(Plan {
         base,
         remote_base,
         repo,
+        address,
         tip,
+        ahead,
         pushed,
+        unseen,
         existing,
     })
+}
+
+/// [`Plan::unseen`], for the user.
+fn describe_unseen(git: &str, w: &Worktree, commits: &[String]) -> Unseen {
+    let subjects = commits.iter().take(MAX_UNSEEN).map(|commit| {
+        let args = ["log", "-1", "--format=%s", "--end-of-options", commit, "--"];
+        let subject = review::run_ok(git, Path::new(&w.repo), &args).unwrap_or_default();
+        title::clean_line(&review::text(&subject), 100)
+            .unwrap_or_else(|| commit.chars().take(12).collect())
+    });
+    Unseen {
+        commits: commits.len() as u64,
+        subjects: subjects.collect(),
+    }
 }
 
 /// The commit subjects and changed files the model writes from.
@@ -477,23 +637,75 @@ fn numstat_files(out: &[u8]) -> Vec<Value> {
     files
 }
 
-/// Pushes `tip` to `origin` under the branch's name, setting that as the
-/// branch's upstream. Never forced. The commit is named, not the branch,
-/// which something in the worktree may have moved since it was checked.
-fn push(git: &str, w: &Worktree, tip: &str) -> Result<(), RpcError> {
+/// Settings for one run of git, after all others, also those the daemon's
+/// environment has.
+fn with_settings(cmd: &mut Command, settings: &[(String, &str)]) {
+    let before: usize = std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    for (i, (key, value)) in settings.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{}", before + i), key)
+            .env(format!("GIT_CONFIG_VALUE_{}", before + i), value);
+    }
+    cmd.env("GIT_CONFIG_COUNT", (before + settings.len()).to_string());
+}
+
+/// Pushes the checked commit to the checked address under the branch's
+/// name, setting that as the branch's upstream. Never forced.
+///
+/// Nothing else goes, and nowhere else, whatever the repository's settings
+/// say, which the agent's worktree shares and may change at any time. So
+/// the commit is named, not the branch, and the push is to a remote of its
+/// own that only this run of git knows: `remote.origin.*` (`pushurl`,
+/// `mirror`, `push`, ...) does not apply to it, nor would a remote that is
+/// named like the address. Its `fetch` has git keep `origin`'s
+/// remote-tracking branch, which later drafts count from.
+fn push(git: &str, w: &Worktree, plan: &Plan) -> Result<(), RpcError> {
     let dir = Path::new(&w.repo);
-    let spec = format!("{tip}:refs/heads/{}", w.branch);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let remote = format!("strata-origin-{nanos}");
+    let spec = format!("{}:refs/heads/{}", plan.tip, w.branch);
+    let tracked = format!("+refs/heads/{0}:refs/remotes/origin/{0}", w.branch);
     let mut cmd = worktree::command(git, dir);
-    cmd.args(["push", "--porcelain", "origin", &spec])
-        .envs(review::QUIET.iter().copied())
-        .env("SSH_ASKPASS_REQUIRE", "never");
+    with_settings(
+        &mut cmd,
+        &[
+            (format!("remote.{remote}.url"), &plan.address),
+            (format!("remote.{remote}.pushurl"), &plan.address),
+            (format!("remote.{remote}.fetch"), &tracked),
+            // The longest prefix wins, so no other rule rewrites it.
+            (format!("url.{}.insteadOf", plan.address), &plan.address),
+            // An empty one takes back those before it.
+            ("push.pushOption".into(), ""),
+        ],
+    );
+    cmd.args([
+        "push",
+        "--porcelain",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+        "--no-signed",
+        &remote,
+        &spec,
+    ])
+    .envs(review::QUIET.iter().copied())
+    .env("SSH_ASKPASS_REQUIRE", "never");
     let ran = run_timed(cmd, None, PUSH_TIMEOUT, "git push").map_err(RpcError::internal)?;
     if ran.ok {
         tracing::info!("pushed {} to origin from {}", w.branch, w.repo);
-        // git sets an upstream itself only when it pushes a branch by name.
-        let upstream = format!("--set-upstream-to=origin/{}", w.branch);
-        if let Err(err) = review::run_ok(git, dir, &["branch", &upstream, "--", &w.branch]) {
-            tracing::warn!("cannot set the upstream of {}: {err}", w.branch);
+        // Not with `git branch`, which refuses an upstream that origin's
+        // `fetch` leaves out, as in a clone of a single branch.
+        for (key, value) in [
+            ("remote", "origin".to_owned()),
+            ("merge", format!("refs/heads/{}", w.branch)),
+        ] {
+            let key = format!("branch.{}.{key}", w.branch);
+            if let Err(err) = review::run_ok(git, dir, &["config", "--replace-all", &key, &value]) {
+                tracing::warn!("cannot set the upstream of {}: {err}", w.branch);
+            }
         }
         return Ok(());
     }
@@ -504,7 +716,9 @@ fn push(git: &str, w: &Worktree, tip: &str) -> Result<(), RpcError> {
     )))
 }
 
-/// `gh pr create`: the pull request's URL and number.
+/// `gh pr create`: the pull request's URL and number. When gh fails, or
+/// does not say, the pull request may be there all the same: it is looked
+/// for once.
 fn create(
     gh: &str,
     w: &Worktree,
@@ -521,22 +735,35 @@ fn create(
         &format!("--title={title}"),
         "--body-file=-",
     ];
-    let out = run_gh(gh, Path::new(&w.repo), &args, Some(body)).map_err(|e| {
-        refused(format!(
-            "pushed {} to origin, but gh did not open the pull request: {e}",
+    let dir = Path::new(&w.repo);
+    let mut cmd = gh_command(gh, dir);
+    cmd.args(args);
+    // Whether gh itself said that there is none.
+    let (why, is_certain) = match run_timed(cmd, Some(body), GH_TIMEOUT, "gh pr create") {
+        Ok(ran) if ran.ok => {
+            let out = String::from_utf8_lossy(&ran.stdout);
+            if let Some(pr) = out.lines().rev().find_map(|l| parse_url(l, &plan.repo)) {
+                return Ok(pr);
+            }
+            ("gh did not say where".to_owned(), false)
+        }
+        Ok(ran) => (said(&ran, "gh pr create"), true),
+        Err(err) => (err, false),
+    };
+    match find_open(gh, dir, &plan.repo, &w.branch, None) {
+        Ok(Some(pr)) => {
+            tracing::warn!("found {} open after gh failed: {why}", pr.url);
+            Ok(pr)
+        }
+        Ok(None) if is_certain => Err(refused(format!(
+            "pushed {} to origin, but gh did not open the pull request: {why}",
             w.branch
-        ))
-    })?;
-    let out = String::from_utf8_lossy(&out);
-    out.lines()
-        .rev()
-        .find_map(|l| parse_url(l, &plan.repo))
-        .ok_or_else(|| {
-            RpcError::internal(format!(
-                "gh opened a pull request from {} but did not say where",
-                w.branch
-            ))
-        })
+        ))),
+        _ => Err(refused(format!(
+            "pushed {} to origin, but it is not known whether the pull request was opened ({why}): it may be open, so look on GitHub first",
+            w.branch
+        ))),
+    }
 }
 
 /// Refused because what was shown no longer holds, which `data` says, so
@@ -576,6 +803,8 @@ fn open(
     let shown = t.tip == plan.tip
         && t.base == plan.base
         && t.repo == plan.repo.to_string()
+        && t.commits == plan.commits()
+        && t.unseen == plan.unseen
         && t.existing == plan.existing.as_ref().map(|p| p.number);
     if !shown {
         return Err(changed(format!(
@@ -583,7 +812,7 @@ fn open(
             w.branch
         )));
     }
-    push(git, w, &plan.tip)?;
+    push(git, w, &plan)?;
     let (pr, existing) = match plan.existing.clone() {
         Some(pr) => (pr, true),
         None => (create(gh, w, &plan, &t.title, &t.body)?, false),
@@ -715,32 +944,28 @@ impl AgentService {
                 .await
                 .map_err(|e| RpcError::internal(format!("agent.pullRequest.draft failed: {e}")))??
         };
+        let unseen = {
+            let (git, t, commits) = (git.clone(), tree.clone(), plan.unseen.clone());
+            tokio::task::spawn_blocking(move || describe_unseen(&git, &t, &commits))
+                .await
+                .map_err(|e| RpcError::internal(format!("agent.pullRequest.draft failed: {e}")))?
+        };
         let mut draft = Draft {
             draft: number,
             branch: tree.branch.clone(),
             base: plan.base.clone(),
             repo: plan.repo.to_string(),
-            commits: plan.pushed,
+            commits: plan.commits(),
+            unseen,
             existing: plan.existing.clone(),
             title: None,
             body: None,
             written: false,
         };
-        if let Some(pr) = &plan.existing {
+        if plan.existing.is_some() {
             // Nothing to write; the send still checks it pushes what this
             // showed.
-            self.keep_draft(
-                id,
-                Written {
-                    id: number,
-                    tip: plan.tip.clone(),
-                    base: plan.base.clone(),
-                    repo: plan.repo.to_string(),
-                    existing: Some(pr.number),
-                    title: String::new(),
-                    body: String::new(),
-                },
-            );
+            self.keep_draft(id, plan.written(number, String::new(), String::new()));
             return Ok(draft);
         }
 
@@ -798,18 +1023,7 @@ impl AgentService {
             }
         };
         let body = closing(body, issue);
-        self.keep_draft(
-            id,
-            Written {
-                id: number,
-                tip: plan.tip.clone(),
-                base: plan.base.clone(),
-                repo: plan.repo.to_string(),
-                existing: None,
-                title: title.clone(),
-                body: body.clone(),
-            },
-        );
+        self.keep_draft(id, plan.written(number, title.clone(), body.clone()));
         draft.title = Some(title);
         draft.body = Some(body);
         draft.written = written;
@@ -882,6 +1096,60 @@ mod tests {
         ] {
             assert_eq!(parse_url(url, &repo()), None, "{url}");
         }
+    }
+
+    #[test]
+    fn a_push_goes_only_to_an_address_read_in_one_way() {
+        for url in [
+            "https://github.com/o/r.git",
+            "https://me:pw%23@github.com/O/R",
+            "git@github.com:o/r.git",
+            "ssh://git@github.com:22/o/r",
+        ] {
+            let to = Repo::of_push(url).unwrap();
+            assert!(
+                to.is(&Repo {
+                    owner: "o".into(),
+                    name: "r".into()
+                }),
+                "{url}"
+            );
+        }
+        for url in [
+            "/tmp/github.com:o/r",
+            "file://github.com/o/r",
+            "http://github.com/o/r",
+            "helper://github.com/o/r",
+            "ext::github.com:o/r",
+            // curl connects to example.com.
+            "https://example.com#@github.com/o/r",
+            "https://example.com?@github.com/o/r",
+            "https://github.com@example.com/o/r",
+        ] {
+            assert!(Repo::of_push(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn output_held_open_after_the_end_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("leaves-one");
+        strata_base::test_support::write_executable(
+            &program,
+            "#!/bin/sh\nsleep 15 &\necho out\necho err >&2\n",
+        );
+        let start = Instant::now();
+        let ran = run_timed(Command::new(&program), None, Duration::from_secs(60), "it").unwrap();
+        assert!(ran.ok);
+        assert_eq!(
+            (&ran.stdout[..], &ran.stderr[..]),
+            (&b"out\n"[..], &b"err\n"[..])
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

@@ -518,7 +518,8 @@ pub fn diff_base(program: &str, w: &Worktree) -> String {
     base_of(program, Path::new(&w.path), "HEAD", w)
 }
 
-fn base_of(program: &str, dir: &Path, head: &str, w: &Worktree) -> String {
+/// [`diff_base`] of the commit `head`.
+pub(super) fn base_of(program: &str, dir: &Path, head: &str, w: &Worktree) -> String {
     let repo = Path::new(&w.repo);
     let mut candidates = Vec::new();
     if let Ok(branch) = git(program, repo, &["symbolic-ref", "--quiet", "HEAD"]) {

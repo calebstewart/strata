@@ -24,8 +24,16 @@ public nonisolated struct PullRequestDraft: Decodable, Equatable, Sendable {
     var base: String
     /// `owner/name`
     var repo: String
-    /// Commits the push sends.
+    /// Commits a new one has, or that the push adds to an open one.
     var commits: Int
+    nonisolated struct Unseen: Decodable, Equatable, Sendable {
+        var commits: Int
+        /// The first ones'. Anyone may have written them.
+        var subjects: [String]
+    }
+    /// Those of them that the changes do not show: the checkout's branch has
+    /// them, and origin does not.
+    var unseen: Unseen
     /// The open pull request that the push updates. It keeps its text.
     var existing: PullRequest?
     var title: String?
@@ -37,7 +45,16 @@ public nonisolated struct PullRequestDraft: Decodable, Equatable, Sendable {
         if let existing {
             return "Push \(count(commits, "commit")) to \(branch)'s pull request #\(existing.number)?"
         }
-        return "Push \(branch) to origin and open a pull request into \(base)?"
+        return "Push \(branch) to origin and open a pull request of \(count(commits, "commit")) into \(base)?"
+    }
+
+    /// What goes beside the changes, if anything.
+    var warning: String? {
+        guard unseen.commits > 0 else { return nil }
+        let more = unseen.commits - unseen.subjects.count
+        let named = unseen.subjects.map { "“\($0)”" } + (more > 0 ? ["\(more) more"] : [])
+        return "Includes \(count(unseen.commits, "commit")) that Changes does not show, which origin's \(base) does not "
+            + "have: \(named.joined(separator: ", "))"
     }
 
     var hint: String {

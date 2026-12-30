@@ -552,7 +552,9 @@ PanelWindow {
                 return;
             }
             confirmPr = { id: a.id, draft: d };
-            notice = d.existing ? "Press o again to push " + (d.commits === 1 ? "1 commit" : d.commits + " commits") + " to " + d.branch + "'s pull request #" + d.existing.number + "." : "Press o again to push " + d.branch + " and open “" + d.title + "” into " + d.base + ".";
+            const commits = d.commits === 1 ? "1 commit" : d.commits + " commits";
+            const unseen = Reviews.unseenText(d);
+            notice = (d.existing ? "Press o again to push " + commits + " to " + d.branch + "'s pull request #" + d.existing.number + "." : "Press o again to push " + d.branch + " and open “" + d.title + "” (" + commits + ") into " + d.base + ".") + (unseen ? "\n" + unseen : "");
         });
         if (started) {
             writingPr = a.id;

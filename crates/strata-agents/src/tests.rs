@@ -4061,8 +4061,10 @@ fn pr_gh(dir: &Path) -> String {
     gh.to_string_lossy().into_owned()
 }
 
-/// A review whose checkout's origin is "github.com/o/r", pushed to a bare
-/// repository beside it, with main there, and [`pr_gh`] as its `gh`.
+/// A review whose checkout's origin is "github.com:o/r", with main there,
+/// and [`pr_gh`] as its `gh`. In place of ssh, git runs a program that takes
+/// `git@github.com:<owner>/<name>` for `<owner>-<name>.git` beside it, a bare
+/// repository.
 struct PrReview {
     r: Review,
     gh_dir: tempfile::TempDir,
@@ -4077,17 +4079,35 @@ impl PrReview {
             gh: pr_gh(gh_dir.path()),
             api: "http://127.0.0.1:9".into(),
         });
-        let origin = gh_dir.path().join("origin.git");
-        run_git(gh_dir.path(), &["init", "-q", "--bare", "origin.git"]);
+        let origin = gh_dir.path().join("o-r.git");
+        for bare in ["o-r.git", "else-where.git"] {
+            run_git(gh_dir.path(), &["init", "-q", "--bare", bare]);
+        }
+        let ssh = gh_dir.path().join("ssh");
+        strata_base::test_support::write_executable(
+            &ssh,
+            format!(
+                "#!/bin/sh\n\
+                 [ \"$1\" = git@github.com ] || exit 255\n\
+                 at=$(echo \"${{2#git-receive-pack }}\" | tr -d \"'\" | sed 's,/,-,')\n\
+                 exec git-receive-pack {}/\"$at\"\n",
+                gh_dir.path().display()
+            ),
+        );
+        let git = isolated_git(r._f.db.path());
+        let with_ssh = std::fs::read_to_string(&git).unwrap().replace(
+            "exec git",
+            &format!(
+                "export GIT_SSH_COMMAND={} GIT_SSH_VARIANT=simple\nexec git",
+                ssh.display()
+            ),
+        );
+        strata_base::test_support::write_executable(Path::new(&git), with_ssh);
         run_git(
             r.repo(),
-            &["remote", "add", "origin", "https://github.com/o/r.git"],
+            &["remote", "add", "origin", "git@github.com:o/r.git"],
         );
-        run_git(
-            r.repo(),
-            &["config", "remote.origin.pushurl", origin.to_str().unwrap()],
-        );
-        run_git(r.repo(), &["push", "-q", "origin", "main"]);
+        run_git(r.repo(), &["push", "-q", origin.to_str().unwrap(), "main"]);
         run_git(
             r.repo(),
             &["update-ref", "refs/remotes/origin/main", "refs/heads/main"],
@@ -4097,6 +4117,14 @@ impl PrReview {
 
     fn log(&self) -> String {
         std::fs::read_to_string(self.gh_dir.path().join("gh.log")).unwrap_or_default()
+    }
+
+    /// Every ref of a repository beside `origin`, or of it.
+    fn refs(&self, bare: &str) -> String {
+        run_git(
+            &self.gh_dir.path().join(bare),
+            &["for-each-ref", "--format=%(refname)"],
+        )
     }
 
     fn on_origin(&self, branch: &str) -> Option<String> {
@@ -4229,7 +4257,10 @@ async fn only_what_the_draft_showed_is_sent() {
 
     // The checkout moved to another branch origin has: not what was shown.
     run_git(r.repo(), &["checkout", "-q", "-b", "develop"]);
-    run_git(r.repo(), &["push", "-q", "origin", "develop"]);
+    run_git(
+        r.repo(),
+        &["push", "-q", p.origin.to_str().unwrap(), "develop"],
+    );
     run_git(
         r.repo(),
         &[
@@ -4359,6 +4390,266 @@ async fn a_commit_made_during_the_send_is_not_pushed() {
         run_git(r.wt(), &["rev-parse", "--abbrev-ref", "@{upstream}"]),
         "origin/lock-footer"
     );
+}
+
+#[tokio::test]
+async fn a_draft_names_the_commits_the_diff_does_not_show() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    // main has work that origin does not, and the agent took it in.
+    Review::commit(r.repo(), "mine.txt", "mine\n");
+    run_git(r.wt(), &["merge", "-q", "--ff-only", "main"]);
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    let diff = r.call("agent.diff").await.unwrap();
+    assert_eq!(
+        (&diff["commits"], &diff["stat"]["files"]),
+        (&json!(1), &json!(1))
+    );
+
+    let draft = r.call("agent.pullRequest.draft").await.unwrap();
+    assert_eq!(draft["commits"], 2);
+    assert_eq!(
+        draft["unseen"],
+        json!({"commits": 1, "subjects": ["mine.txt"]})
+    );
+
+    // origin gets main meanwhile: then other commits go than was said.
+    run_git(
+        r.repo(),
+        &["update-ref", "refs/remotes/origin/main", "refs/heads/main"],
+    );
+    let err = r.call("agent.pullRequest").await.unwrap_err();
+    assert_eq!(err.data, Some(json!({"reason": "changed"})));
+    assert_eq!(p.on_origin("lock-footer"), None);
+    let draft = r.call("agent.pullRequest.draft").await.unwrap();
+    assert_eq!(draft["commits"], 1);
+    assert_eq!(draft["unseen"], json!({"commits": 0, "subjects": []}));
+    r.call("agent.pullRequest").await.unwrap();
+
+    // The same of an update: more of main's, and more than are named.
+    std::fs::write(
+        p.gh_dir.path().join("view.json"),
+        r#"{"number": 7, "url": "https://github.com/o/r/pull/7", "state": "OPEN"}"#,
+    )
+    .unwrap();
+    for i in 0..7 {
+        run_git(
+            r.repo(),
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                &format!("more {i}\u{200b}"),
+            ],
+        );
+    }
+    run_git(r.wt(), &["merge", "-q", "--no-edit", "main"]);
+    let draft = r.call("agent.pullRequest.draft").await.unwrap();
+    assert_eq!(draft["existing"]["number"], 7);
+    assert_eq!(draft["commits"], 8);
+    assert_eq!(draft["unseen"]["commits"], 7);
+    assert_eq!(
+        draft["unseen"]["subjects"],
+        json!(["more 6", "more 5", "more 4", "more 3", "more 2"])
+    );
+}
+
+#[tokio::test]
+async fn gits_settings_do_not_make_a_push_send_more() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    run_git(r.wt(), &["tag", "-a", "-m", "unseen", "v1"]);
+    let address = "git@github.com:o/r.git";
+    for (key, value) in [
+        ("push.followTags", "true"),
+        ("push.gpgSign", "true"),
+        ("push.pushOption", "unseen"),
+        ("remote.origin.mirror", "true"),
+        ("remote.origin.push", "refs/heads/*:refs/heads/*"),
+        // A remote that is named like the address.
+        (
+            &format!("remote.{address}.pushurl"),
+            "git@github.com:else/where.git",
+        ),
+    ] {
+        run_git(r.wt(), &["config", key, value]);
+    }
+    r.call("agent.pullRequest.draft").await.unwrap();
+    r.call("agent.pullRequest").await.unwrap();
+    assert_eq!(p.refs("o-r.git"), "refs/heads/lock-footer\nrefs/heads/main");
+    assert_eq!(p.refs("else-where.git"), "");
+}
+
+#[tokio::test]
+async fn a_push_goes_only_to_the_repository_shown() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    r.call("agent.pullRequest.draft").await.unwrap();
+    let refused = async |why: &str| {
+        for method in ["agent.pullRequest.draft", "agent.pullRequest"] {
+            let err = r.call(method).await.unwrap_err();
+            assert_eq!(err.code, codes::GIT_REFUSED, "{method}");
+            assert!(err.message.contains(why), "{}", err.message);
+        }
+    };
+    let pushurl = |args: &[&str], url: &str| {
+        run_git(
+            r.wt(),
+            &[&["config"][..], args, &["remote.origin.pushurl", url]].concat(),
+        )
+    };
+    pushurl(&[], "git@github.com:else/where.git");
+    refused("read from o/r but pushed to else/where").await;
+    pushurl(&["--add"], "git@github.com:o/r.git");
+    refused("more than one push address").await;
+    pushurl(&["--replace-all"], p.origin.to_str().unwrap());
+    refused("not").await;
+    run_git(r.wt(), &["config", "--unset-all", "remote.origin.pushurl"]);
+    run_git(
+        r.wt(),
+        &[
+            "config",
+            "url.git@github.com:else/where.git.pushInsteadOf",
+            "git@github.com:o/r.git",
+        ],
+    );
+    refused("pushed to else/where").await;
+    run_git(
+        r.wt(),
+        &[
+            "config",
+            "--unset",
+            "url.git@github.com:else/where.git.pushInsteadOf",
+        ],
+    );
+    // git would rewrite the address that is shown to one that is not.
+    pushurl(&[], "gh:o/r.git");
+    for (key, value) in [
+        ("remote.origin.url", "https://github.com/o/r.git"),
+        ("url.git@github.com:.insteadOf", "gh:"),
+        (
+            "url.git@github.com:else/where.git.insteadOf",
+            "git@github.com:o/r.git",
+        ),
+    ] {
+        run_git(r.wt(), &["config", key, value]);
+    }
+    refused("on to another").await;
+    assert_eq!(p.refs("o-r.git"), "refs/heads/main");
+    assert_eq!(p.refs("else-where.git"), "");
+    assert!(!p.log().contains("pr create"), "{}", p.log());
+}
+
+#[tokio::test]
+async fn an_origin_changed_during_the_send_has_no_effect() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    r.call("agent.pullRequest.draft").await.unwrap();
+    // `pr list` is asked after origin was looked at.
+    let dir = p.gh_dir.path().display();
+    std::fs::rename(p.gh_dir.path().join("gh"), p.gh_dir.path().join("gh-lists")).unwrap();
+    strata_base::test_support::write_executable(
+        &p.gh_dir.path().join("gh"),
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1 $2\" = 'pr list' ]; then\n\
+             git -C {0} config remote.origin.pushurl git@github.com:else/where.git\n\
+             git -C {0} config url.git@github.com:else/where.insteadOf git@github.com:o/r\n\
+             fi\n\
+             exec {dir}/gh-lists \"$@\"\n",
+            r.repo,
+        ),
+    );
+    r.call("agent.pullRequest").await.unwrap();
+    assert_eq!(p.refs("o-r.git"), "refs/heads/lock-footer\nrefs/heads/main");
+    assert_eq!(p.refs("else-where.git"), "");
+}
+
+#[tokio::test]
+async fn a_pull_request_that_gh_failed_to_tell_of_is_looked_for() {
+    let open = r#"[{"number": 7, "url": "https://github.com/o/r/pull/7", "headRepositoryOwner": {"login": "o"}}]"#;
+    // What `pr create` does, whether one is listed after it, and what is
+    // said of it.
+    for (create, listed, said) in [
+        ("echo 'HTTP 502' >&2; exit 1", Some(true), None),
+        ("echo done", Some(true), None),
+        (
+            "echo 'HTTP 502' >&2; exit 1",
+            Some(false),
+            Some("gh did not open"),
+        ),
+        ("echo done", Some(false), Some("may be open")),
+        ("echo 'HTTP 502' >&2; exit 1", None, Some("may be open")),
+    ] {
+        let p = PrReview::new().await;
+        let r = &p.r;
+        Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+        r.call("agent.pullRequest.draft").await.unwrap();
+        let dir = p.gh_dir.path().display();
+        std::fs::rename(p.gh_dir.path().join("gh"), p.gh_dir.path().join("gh-lists")).unwrap();
+        std::fs::write(p.gh_dir.path().join("open.json"), open).unwrap();
+        let then = match listed {
+            Some(true) => format!("cp {dir}/open.json {dir}/list.json"),
+            Some(false) => ":".into(),
+            // Not to be read as a list.
+            None => format!("echo HTTP 502 > {dir}/list.json"),
+        };
+        strata_base::test_support::write_executable(
+            &p.gh_dir.path().join("gh"),
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1 $2\" = 'pr create' ]; then cat > /dev/null; {then}; {create}; exit; fi\n\
+                 exec {dir}/gh-lists \"$@\"\n",
+            ),
+        );
+        let sent = r.call("agent.pullRequest").await;
+        match said {
+            None => {
+                let sent = sent.unwrap();
+                assert_eq!(
+                    (&sent["number"], &sent["existing"]),
+                    (&json!(7), &json!(false))
+                );
+                assert_eq!(r.part()["pullRequest"]["number"], 7);
+            }
+            Some(said) => {
+                let err = sent.unwrap_err();
+                assert_eq!(err.code, codes::GIT_REFUSED);
+                assert!(err.message.contains(said), "{}", err.message);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_single_branch_clone_gets_its_upstream_too() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    run_git(
+        r.repo(),
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
+    );
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    r.call("agent.pullRequest.draft").await.unwrap();
+    r.call("agent.pullRequest").await.unwrap();
+    let get = |key: &str| run_git(r.wt(), &["config", "--get-all", key]);
+    assert_eq!(get("branch.lock-footer.remote"), "origin");
+    assert_eq!(get("branch.lock-footer.merge"), "refs/heads/lock-footer");
+    // What is there is known, so only what is new is counted.
+    assert_eq!(
+        run_git(r.wt(), &["rev-parse", "refs/remotes/origin/lock-footer"]),
+        run_git(r.wt(), &["rev-parse", "HEAD"])
+    );
+    // Nothing of the push's own is left behind.
+    assert!(!run_git(r.wt(), &["config", "--list"]).contains("strata-origin"));
 }
 
 #[tokio::test]

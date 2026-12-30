@@ -2885,12 +2885,34 @@ fn pr_summary(draft: &Value) -> String {
     } else {
         format!("{commits} commits")
     };
+    let unseen = draft["unseen"]["commits"].as_u64().unwrap_or(0);
+    let unseen = (unseen > 0).then(|| {
+        let mut line = format!(
+            "  Includes {unseen} commit{} not in the agent's changes, which origin's {} does not have:",
+            if unseen == 1 { "" } else { "s" },
+            text("base")
+        );
+        let subjects = draft["unseen"]["subjects"].as_array();
+        let subjects = subjects.map(Vec::as_slice).unwrap_or_default();
+        for subject in subjects.iter().filter_map(Value::as_str) {
+            line += &format!("\n    {}", clean(subject));
+        }
+        if unseen > subjects.len() as u64 {
+            line += &format!("\n    and {} more", unseen - subjects.len() as u64);
+        }
+        line
+    });
     if let Some(n) = draft["existing"]["number"].as_u64() {
-        return format!(
+        let question = format!(
             "Push {commits} to {}'s pull request #{n} in {}?",
             text("branch"),
             text("repo")
         );
+        return [Some(question), unseen]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n");
     }
     let mut lines = vec![
         format!(
@@ -2902,6 +2924,9 @@ fn pr_summary(draft: &Value) -> String {
         format!("  Title: {}", text("title")),
         "  Body:".to_owned(),
     ];
+    if let Some(unseen) = unseen {
+        lines.insert(1, unseen);
+    }
     let body = draft["body"].as_str().unwrap_or("");
     lines.extend(body.lines().map(|l| format!("    {}", clean(l))));
     if draft["written"] == false {
@@ -3824,6 +3849,15 @@ mod tests {
         assert_eq!(
             pr_summary(&existing),
             "Push 1 commit to fix's pull request #7 in o/r?"
+        );
+        let more = json!({
+            "branch": "fix", "repo": "o/r", "base": "main", "commits": 4,
+            "existing": {"url": "https://github.com/o/r/pull/7", "number": 7},
+            "unseen": {"commits": 3, "subjects": ["Mine\u{1b}", "Too"]}
+        });
+        assert_eq!(
+            pr_summary(&more),
+            "Push 4 commits to fix's pull request #7 in o/r?\n  Includes 3 commits not in the agent's changes, which origin's main does not have:\n    Mine \n    Too\n    and 1 more"
         );
     }
 

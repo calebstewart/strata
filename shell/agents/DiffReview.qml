@@ -1365,9 +1365,20 @@ FocusScope {
                         width: parent.width
                         wrapMode: Text.Wrap
                         textFormat: Text.PlainText
-                        text: prColumn.d ? Reviews.confirmText(prColumn.d) : "Push " + (root.agent ? root.agent.branch : "the branch") + " to origin and open a pull request into " + root.target + "?"
+                        text: prColumn.d ? Reviews.confirmText(prColumn.d) : root.pr ? "Push " + (root.agent ? root.agent.branch : "the branch") + " to its pull request, or open a new one?" : "Push " + (root.agent ? root.agent.branch : "the branch") + " to origin and open a pull request into " + root.target + "?"
                         color: Theme.warn
                         font: Theme.withFont(Theme.label, { weight: Font.DemiBold })
+                    }
+
+                    Text {
+                        objectName: "pullRequestUnseen"
+                        visible: text !== ""
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: Reviews.unseenText(prColumn.d)
+                        color: Theme.error
+                        font: Theme.label
                     }
 
                     Text {
@@ -1472,7 +1483,7 @@ FocusScope {
 
                 ChatButton {
                     visible: root.canPr
-                    label: root.prDraft ? "o  Pull request: sure?" : root.prWriting ? "o  Pull request: writing…" : root.pr ? "o  Push to PR #" + root.pr.number + "…" : "o  Pull request into " + root.target + "…"
+                    label: root.prDraft ? "o  Pull request: sure?" : root.prWriting ? "o  Pull request: writing…" : root.pr ? "o  Update or open a pull request…" : "o  Pull request into " + root.target + "…"
                     tone: Theme.accent
                     primary: !!root.prDraft
                     available: !root.working && (!!root.prDraft || !root.acting)

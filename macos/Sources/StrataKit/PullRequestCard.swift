@@ -17,6 +17,7 @@ struct PullRequestCard: View {
             if let shown = ask.shown {
                 if let note = shown.note { line(note, label, theme.error) }
                 line(shown.draft.question, label.weight(.semibold), theme.warn)
+                if let warning = shown.draft.warning { line(warning, label, theme.error) }
                 if let title = shown.draft.title {
                     line(title, label, theme.foreground)
                     if let body = shown.draft.body, !body.isEmpty {

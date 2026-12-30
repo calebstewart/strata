@@ -136,7 +136,8 @@ struct ReviewView: View {
                 PullRequestCard(
                     ask: review.ask,
                     question: review.pullRequest == nil
-                        ? "Push \(review.branch) to origin and open a pull request into \(review.target)?" : nil,
+                        ? "Push \(review.branch) to origin and open a pull request into \(review.target)?"
+                        : "Push \(review.branch) to its pull request, or open a new one?",
                     theme: theme)
             }
             if let message = review.message ?? error.map({ ReviewNotice(text: $0, isError: true) }) {
@@ -183,7 +184,9 @@ struct ReviewView: View {
             ? "Pull request: sure?"
             : review.ask.isWriting
                 ? "Pull request: writing…"
-                : review.pullRequest.map { "Push to PR #\($0.number)…" } ?? "Pull request into \(review.target)…"
+                // The last one may be merged or closed.
+                : review.pullRequest == nil
+                    ? "Pull request into \(review.target)…" : "Update or open a pull request…"
         return CardButton(title: "o  \(title)", isPrimary: isShown, theme: theme, tone: theme.accent) {
             review.act(.pullRequest)
             review.list.focus()

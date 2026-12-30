@@ -81,8 +81,14 @@ pkgs.runCommand "strata-review-notes-test"
 
         function draft(agent, done) {
             drafted++;
-            done(null, { draft: drafted, branch: "strata/fix", base: "main", repo: "o/r", commits: 1, existing: null, title: "Fix it", body: "Why", written: true });
+            done(null, { draft: drafted, branch: "strata/fix", base: "main", repo: "o/r", commits: 2, unseen: unseen, existing: null, title: "Fix it", body: "Why", written: true });
             return true;
+        }
+
+        property var unseen: ({ commits: 0, subjects: [] })
+
+        function unseenText(d) {
+            return d && d.unseen.commits > 0 ? "Includes " + d.unseen.subjects.join(", ") : "";
         }
 
         function confirmText(d) {

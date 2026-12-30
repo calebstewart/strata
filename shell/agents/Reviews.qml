@@ -82,7 +82,19 @@ Singleton {
         const commits = d.commits === 1 ? "1 commit" : d.commits + " commits";
         if (d.existing)
             return "Push " + commits + " to " + d.branch + "'s pull request #" + d.existing.number + "?";
-        return "Push " + d.branch + " to origin and open a pull request into " + d.base + "?";
+        return "Push " + d.branch + " to origin and open a pull request of " + commits + " into " + d.base + "?";
+    }
+
+    // What goes with it that the diff does not show, or "": commits of the
+    // checkout's branch that origin does not have.
+    function unseenText(d) {
+        const n = d?.unseen?.commits ?? 0;
+        if (n === 0)
+            return "";
+        const named = (d.unseen.subjects ?? []).map(s => "“" + s + "”");
+        if (n > named.length)
+            named.push((n - named.length) + " more");
+        return "Includes " + (n === 1 ? "1 commit" : n + " commits") + " that Changes does not show, which origin's " + d.base + " does not have: " + named.join(", ");
     }
 
     function describe(action, agent, r) {
