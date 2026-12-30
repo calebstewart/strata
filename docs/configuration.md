@@ -996,16 +996,22 @@ The power actions are Lock, Sleep, Restart, Shut down and Log out, with showing 
 
 macOS can ask before an app reads what another one copied, the first time right after you copy something. If you refuse, or it asks every time, nothing is kept and the palette says so: allow Strata under System Settings › Privacy & Security › Paste from Other Apps.
 
-The status line is 3px along the top of every monitor:
+The status line is 3px along the top of every monitor, or directly above the windows on a display with a camera housing (a notch):
 
 - **Projects**: one part per open project in its own colour, bright for the one this monitor shows and dim for the rest. Home is grey and comes last. A click shows the project on that monitor, or goes to the monitor that shows it already. Clicks do nothing while the menu bar shows.
 - **Cyan**: an agent finished, and you have not reviewed its work yet.
 - **Red**: an agent failed.
 - **Pulsing mauve**: an agent needs you. It is steady with macOS's Reduce Motion on.
 
-It is empty while the daemon is not running, and gone on a monitor that shows an app in macOS's full screen. It has no labels to hover for, and no battery or camera segment as on Linux; the [overlay](#the-overlay-on-macos) names its parts.
+It is empty while the daemon is not running, and gone on a monitor that shows an app in macOS's full screen. It has no battery or camera segment as on Linux.
 
-With `macos.hideMenuBar`, Strata turns on macOS's own "automatically hide the menu bar" and makes the bar transparent, so that the pointer at the top edge does not show it. The menus still open from the keyboard (`Ctrl+F2`), and "Show or hide the menu bar" in the palette brings the bar back until Strata next starts. The transparency is a private macOS call: if an update of macOS breaks it, the bar shows when the pointer reaches the top. Auto-hide stays on when you turn the option off or remove Strata: turn it off under System Settings › Menu Bar.
+**Beside the notch**, where macOS puts no windows, the strip above the line is black, with the project this display shows on the left and the date and time on the right.
+
+**Hover** the line, or that strip, for a moment to see the names of its parts: each project with its number of windows, and how many agents are to review, failed or need you. Click a project to show it. In the strip the names fade in where the project and the time were, on both sides of the notch and never under it. On other displays they slide down over the top of the windows, as on Linux, and leave when the pointer does. Where names have little room, the number of windows goes first.
+
+While the menu bar shows, there is no strip and nothing to hover: the line is just under the menu bar on a display with a notch.
+
+With `macos.hideMenuBar`, Strata turns on macOS's own "automatically hide the menu bar" and makes the bar transparent, so that the pointer at the top edge does not show it. The status line and the strip beside a notch take the clicks there. The menus still open from the keyboard (`Ctrl+F2`), and "Show or hide the menu bar" in the palette brings the bar back until Strata next starts. The transparency is a private macOS call: if an update of macOS breaks it, the bar shows when the pointer reaches the top. Auto-hide stays on when you turn the option off or remove Strata: turn it off under System Settings › Menu Bar.
 
 Not there: apps' own actions ("Firefox: New Private Window"), which macOS apps do not declare; and the names of the apps that hold off a restart or sleep, on the power actions or on keep awake. Sleep does not wait for them.
 
@@ -1015,7 +1021,7 @@ Not there: apps' own actions ("Firefox: New Private Window"), which macOS apps d
 
 Hold ``Option+` `` and a shade comes down on the focused monitor, over full-screen apps too. Let go of either key and it leaves. It never takes the keyboard.
 
-- **Along the top**, the status line with its names: each project, with its number of windows, and how many agents are to review, failed or need you. A click on a project shows it.
+- **Along the top**, the status line with its names, as when you hover it: beside the notch on a display that has one. A click on a project shows it.
 - **The clock and date.**
 - **Keep awake.** A click turns it on, until turned off, or off. It reads **Held** while an agent that works keeps the Mac up.
 - **Timer**, while one runs: the soonest.

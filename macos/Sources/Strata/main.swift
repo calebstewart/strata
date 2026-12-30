@@ -135,6 +135,7 @@ let overlay = Overlay(
 overlay.onOpenSession = { project, agent in
     Task { await agentWindows.open(project: project, agent: agent) }
 }
+overlay.onShownChange = { statusLine?.isOverlayUp = $0 }
 
 palette.onOpenChange = { open in
     if open, let screen = focusedScreen(aerospace) {
@@ -207,8 +208,8 @@ for bind in config.binds {
         log("cannot use \(keys) for the \(bind.app.rawValue)")
     }
 }
-menuBar.onChange = { statusLine?.takesClicks = $0 }
-statusLine?.takesClicks = menuBar.isHidden
+menuBar.onChange = { statusLine?.isMenuBarHidden = $0 }
+statusLine?.isMenuBarHidden = menuBar.isHidden
 if config.hideMenuBar {
     menuBar.hide()
 }

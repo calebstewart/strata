@@ -49,12 +49,26 @@ nonisolated enum StatusSegment: Equatable, Sendable {
     /// The width of an agents' segment, as a share of the line.
     static let share = 0.1
 
-    /// Where each of `segments` is: its start and width. The agents' are at
-    /// the right end, and the projects share the rest.
-    static func layout(_ segments: [Self], width: Double) -> [(x: Double, width: Double)] {
+    /// Where a segment is on the line, and where its name goes: the same, but
+    /// for one that a camera housing is in the way of.
+    struct Place: Equatable {
+        var x: Double
+        var width: Double
+        var labelX: Double
+        var labelWidth: Double
+    }
+
+    /// Where each of `segments` is. The agents' are at the right end, and the
+    /// projects share the rest.
+    static func layout(_ segments: [Self], width: Double, notch: Notch? = nil) -> [Place] {
         let projects = segments.count { if case .project = $0 { true } else { false } }
         let signals = Double(segments.count - projects)
         let signal = width * share
+        if let notch {
+            return layout(
+                projects: projects, signals: segments.count - projects, of: signal, width: width,
+                around: notch)
+        }
         let gaps = Double(max(0, segments.count - 1)) * gap
         let project =
             projects == 0 ? 0 : max(0, (width - signals * signal - gaps) / Double(projects))
@@ -62,29 +76,98 @@ nonisolated enum StatusSegment: Equatable, Sendable {
         return segments.map { segment in
             let own = if case .project = segment { project } else { signal }
             defer { x += own + gap }
-            return (x, own)
+            return Place(x: x, width: own, labelX: x, labelWidth: own)
         }
+    }
+
+    /// No name is under the housing: the projects fill the space left of it,
+    /// and then what the agents leave of the right. The line, which is below
+    /// it, has no hole.
+    private static func layout(
+        projects: Int, signals: Int, of signal: Double, width: Double, around notch: Notch
+    ) -> [Place] {
+        let free = width - notch.right - Double(signals) * (signal + gap)
+        func share(of room: Double, _ count: Int) -> Double {
+            count == 0 ? .infinity : max(0, (room - Double(count - 1) * gap) / Double(count))
+        }
+        // As many on the left as make the narrowest the widest.
+        var left = projects
+        var most = -1.0
+        for count in (0...projects).reversed() {
+            let narrowest = min(share(of: notch.left, count), share(of: free, projects - count))
+            if narrowest > most { (left, most) = (count, narrowest) }
+        }
+        var places = (0..<projects).map { index in
+            let isLeft = index < left
+            let own = isLeft ? share(of: notch.left, left) : share(of: free, projects - left)
+            let x =
+                isLeft
+                ? Double(index) * (own + gap) : notch.right + Double(index - left) * (own + gap)
+            return Place(x: x, width: own, labelX: x, labelWidth: own)
+        }
+        let first = width - Double(signals) * (signal + gap) + gap
+        places += (0..<signals).map { index in
+            let x = first + Double(index) * (signal + gap)
+            return Place(x: x, width: signal, labelX: x, labelWidth: signal)
+        }
+        guard left > 0 else { return places }
+        if left < projects {
+            let middle = (notch.left + notch.right) / 2
+            let end = places[left].x + places[left].width
+            places[left - 1].width = middle - gap / 2 - places[left - 1].x
+            places[left].x = middle + gap / 2
+            places[left].width = end - places[left].x
+        } else {
+            places[left - 1].width = (signals > 0 ? first - gap : width) - places[left - 1].x
+        }
+        return places
+    }
+}
+
+/// A camera housing, from the left and the top edge of its screen.
+nonisolated struct Notch: Equatable, Sendable {
+    var left: Double
+    /// Where the space beside it goes on.
+    var right: Double
+    /// Of the strip it is in, where macOS puts no windows.
+    var height: Double
+}
+
+extension NSScreen {
+    var notch: Notch? {
+        guard safeAreaInsets.top > 0, let left = auxiliaryTopLeftArea,
+            let right = auxiliaryTopRightArea
+        else { return nil }
+        return Notch(
+            left: left.width, right: frame.width - right.width,
+            // A menu bar that shows may be a little taller.
+            height: max(safeAreaInsets.top, frame.maxY - visibleFrame.maxY))
     }
 }
 
 /// The status line on every monitor.
 public final class StatusLine {
     /// AeroSpace's top gap keeps as much free (nix/macos/aerospace.nix).
-    static let height = 3.0
+    nonisolated static let height = 3.0
 
     private let theme: Theme
     /// A project's part of the line was clicked, on the monitor of that name.
     private let open: (Int, String) -> Void
     private var panels: [StatusPanel] = []
-    private var projects: [Project] = []
-    private var agents: [Agent] = []
-    private var monitors: [AeroSpace.Monitor] = []
-    private var connected = false
+    private var source = OverlayContent.Source()
 
-    /// Whether a click switches project. Not while the menu bar shows: its
-    /// menus are to be reached at the top edge too.
-    public var takesClicks = true {
-        didSet { for panel in panels { panel.ignoresMouseEvents = !takesClicks } }
+    /// While the menu bar shows, its menus are to be reached: the line takes
+    /// no pointer, and beside a camera housing there is only the line.
+    public var isMenuBarHidden = true {
+        didSet { if isMenuBarHidden != oldValue { place() } }
+    }
+
+    /// The overlay has the names itself.
+    public var isOverlayUp = false {
+        didSet {
+            guard isOverlayUp != oldValue else { return }
+            for panel in panels { panel.isOverlayUp = isOverlayUp }
+        }
     }
 
     public init(theme: Theme, open: @escaping (Int, String) -> Void) {
@@ -106,14 +189,12 @@ public final class StatusLine {
 
     /// Without the daemon the line is empty: what it showed may be wrong.
     public func update(connected: Bool) {
-        self.connected = connected
+        source.isConnected = connected
         draw()
     }
 
     public func update(_ parts: Parts) {
-        projects = parts.projects ?? projects
-        agents = parts.agents ?? agents
-        monitors = parts.aerospace?.monitors ?? monitors
+        source.update(parts)
         draw()
     }
 
@@ -125,13 +206,12 @@ public final class StatusLine {
         }
         let fullScreen = SkyLight.fullScreenDisplays()
         for (panel, screen) in zip(panels, screens) {
-            panel.ignoresMouseEvents = !takesClicks
-            panel.place(on: screen)
             // Not over a video. No collection behaviour keeps a panel of an
             // app without a Dock icon out of a full-screen space.
             let covered =
                 fullScreen.contains(SkyLight.everyDisplay)
                 || screen.displayIdentifier.map(fullScreen.contains) ?? false
+            panel.place(on: screen, takesPointer: isMenuBarHidden && !covered)
             if covered { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
         }
         draw()
@@ -139,21 +219,14 @@ public final class StatusLine {
 
     private func draw() {
         for panel in panels {
-            // Both name a monitor as macOS does, equal ones with a number.
-            let monitor = monitors.first { $0.name == panel.monitor }
-            panel.line.segments =
-                connected
-                ? StatusSegment.all(projects: projects, monitor: monitor, agents: agents) : []
+            panel.show(source.isConnected ? OverlayContent.tabs(source, on: panel.line.monitor) : [])
         }
     }
 }
 
-private final class StatusPanel: NSPanel {
-    let line: StatusLineView
-    var monitor: String { line.monitor }
-
-    init(theme: Theme, open: @escaping (Int, String) -> Void) {
-        line = StatusLineView(theme: theme, open: open)
+/// A window at the top edge, on every space, that never has the keyboard.
+class StripPanel: NSPanel {
+    init(theme: Theme) {
         super.init(
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
             defer: false)
@@ -164,46 +237,173 @@ private final class StatusPanel: NSPanel {
             .canJoinAllSpaces, .stationary, .ignoresCycle,
         ]
         animationBehavior = .none
-        backgroundColor = NSColor(Color(hex: theme.surface))
         hasShadow = false
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         // Hiding Strata puts its agent windows away, not this.
         canHide = false
-        contentView = line
+        appearance = NSAppearance(named: theme.dark ? .darkAqua : .aqua)
     }
+
+    override var canBecomeKey: Bool { false }
 
     /// macOS keeps other windows below the menu bar.
     override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
+}
 
-    func place(on screen: NSScreen) {
-        line.monitor = screen.localizedName
-        let area = screen.frame
-        setFrame(
-            NSRect(
-                x: area.minX, y: area.maxY - StatusLine.height, width: area.width,
-                height: StatusLine.height),
-            display: true)
+/// The line of one monitor, with the strip beside its camera housing above
+/// it, and its names under the pointer.
+final class StatusPanel: StripPanel {
+    let line: StatusLineView
+    let strip = StripModel()
+    let hover: StatusHover
+    /// The names, where there is no strip for them.
+    let peek: PeekPanel
+    private let host: NSView
+    private let surface: NSColor
+
+    var isOverlayUp = false {
+        didSet {
+            // Nothing tells of a pointer that was there all along.
+            hover.isAllowed = !isOverlayUp
+            // At the top edge the pointer is on the frame's own.
+            if !isOverlayUp, !ignoresMouseEvents, NSMouseInRect(NSEvent.mouseLocation, frame, false) {
+                hover.entered(.line)
+            }
+        }
+    }
+
+    init(theme: Theme, hover: StatusHover = .init(), open: @escaping (Int, String) -> Void) {
+        self.hover = hover
+        surface = NSColor(Color(hex: theme.surface))
+        line = StatusLineView(theme: theme, open: open)
+        peek = PeekPanel(theme: theme, open: open)
+        host = InertHost(rootView: StripView(model: strip, theme: theme))
+        super.init(theme: theme)
+        line.addSubview(host)
+        contentView = line
+        line.onPointer = { [weak hover] in $0 ? hover?.entered(.line) : hover?.exited(.line) }
+        peek.target.onPointer = { [weak hover] in $0 ? hover?.entered(.peek) : hover?.exited(.peek) }
+        hover.onChange = { [weak self] in self?.showNames($0) }
+    }
+
+    /// With `isStrip`, all of the strip that a camera housing is in.
+    static func frame(in area: NSRect, notch: Notch?, isStrip: Bool) -> NSRect {
+        let above = notch?.height ?? 0
+        return NSRect(
+            x: area.minX, y: area.maxY - above - StatusLine.height, width: area.width,
+            height: StatusLine.height + (isStrip ? above : 0))
+    }
+
+    func place(on screen: NSScreen, takesPointer: Bool) {
+        place(
+            in: screen.frame, notch: screen.notch, monitor: screen.localizedName,
+            takesPointer: takesPointer)
+    }
+
+    func place(in area: NSRect, notch: Notch?, monitor: String, takesPointer: Bool) {
+        let isStrip = notch != nil && takesPointer
+        let place = Self.frame(in: area, notch: notch, isStrip: isStrip)
+        if place != frame || takesPointer == ignoresMouseEvents { hover.close() }
+        line.monitor = monitor
+        line.notch = notch
+        peek.target.monitor = monitor
+        ignoresMouseEvents = !takesPointer
+        strip.notch = isStrip ? notch : nil
+        strip.width = area.width
+        backgroundColor = isStrip ? .black : surface
+        setFrame(place, display: true)
+        host.isHidden = !isStrip
+        host.frame = NSRect(
+            x: 0, y: StatusLine.height, width: area.width,
+            height: max(0, place.height - StatusLine.height))
+        peek.place(in: area)
+    }
+
+    func show(_ tabs: [OverlayContent.Tab]) {
+        line.segments = tabs.map(\.segment)
+        peek.target.segments = line.segments
+        if strip.tabs != tabs { strip.tabs = tabs }
+        if peek.model.tabs != tabs { peek.model.tabs = tabs }
+    }
+
+    private func showNames(_ shown: Bool) {
+        if strip.notch == nil { return peek.show(shown) }
+        withAnimation(StatusHover.isStill ? nil : .easeOut(duration: StatusHover.fade)) {
+            strip.isOpen = shown
+        }
+    }
+
+    override func close() {
+        hover.close()
+        peek.close()
+        super.close()
+    }
+}
+
+/// Knows which project is under the pointer.
+class SegmentTarget: NSView {
+    var segments: [StatusSegment] = []
+    var notch: Notch?
+    var monitor = ""
+    var onPointer: (Bool) -> Void = { _ in }
+    private let open: (Int, String) -> Void
+
+    init(open: @escaping (Int, String) -> Void) {
+        self.open = open
+        super.init(frame: .zero)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var places: [StatusSegment.Place] {
+        StatusSegment.layout(segments, width: bounds.width, notch: notch)
+    }
+
+    /// The project at `point`, to go to. Above the line it is the one whose
+    /// name is there, so that none is under a camera housing.
+    func project(at point: CGPoint) -> Int? {
+        let isLine = notch == nil || point.y < StatusLine.height
+        for (segment, place) in zip(segments, places) {
+            let (x, width) =
+                isLine ? (place.x, place.width) : (place.labelX, place.labelWidth)
+            if case .project(let id, _, _) = segment, point.x >= x, point.x < x + width { return id }
+        }
+        return nil
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseEntered(with event: NSEvent) { onPointer(true) }
+    override func mouseExited(with event: NSEvent) { onPointer(false) }
+
+    override func mouseDown(with event: NSEvent) {
+        // A second open would not know of the terminal the first one starts.
+        guard event.clickCount == 1 else { return }
+        if let id = project(at: convert(event.locationInWindow, from: nil)) { open(id, monitor) }
     }
 }
 
 /// Core Animation draws it, so the pulse costs the app nothing.
-final class StatusLineView: NSView {
-    var segments: [StatusSegment] = [] {
+final class StatusLineView: SegmentTarget {
+    override var segments: [StatusSegment] {
         didSet { if segments != oldValue { update() } }
     }
-
-    var monitor = ""
+    override var notch: Notch? {
+        didSet { if notch != oldValue { update() } }
+    }
 
     private static let dim: Float = 0.45
     private let theme: Theme
-    private let open: (Int, String) -> Void
     private var layers: [StatusSegment.Key: CALayer] = [:]
 
     init(theme: Theme, open: @escaping (Int, String) -> Void) {
         self.theme = theme
-        self.open = open
-        super.init(frame: .zero)
+        super.init(open: open)
         wantsLayer = true
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil,
@@ -229,12 +429,10 @@ final class StatusLineView: NSView {
             gone.removeFromSuperlayer()
             layers[key] = nil
         }
-        for (segment, place) in zip(
-            segments, StatusSegment.layout(segments, width: bounds.width))
-        {
+        for (segment, place) in zip(segments, places) {
             let layer = layers[segment.key] ?? CALayer()
             // Colours fade; places do not slide.
-            let frame = CGRect(x: place.x, y: 0, width: place.width, height: bounds.height)
+            let frame = CGRect(x: place.x, y: 0, width: place.width, height: StatusLine.height)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.frame = frame
@@ -279,22 +477,5 @@ final class StatusLineView: NSView {
         // Else a sleep of the display ends it.
         pulse.isRemovedOnCompletion = false
         layer.add(pulse, forKey: "pulse")
-    }
-
-    /// The project at `x`, to go to.
-    func project(at x: Double) -> Int? {
-        let places = StatusSegment.layout(segments, width: bounds.width)
-        for (segment, place) in zip(segments, places) where x >= place.x && x < place.x + place.width {
-            if case .project(let id, _, _) = segment { return id }
-        }
-        return nil
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        // A second open would not know of the terminal the first one starts.
-        guard event.clickCount == 1 else { return }
-        if let id = project(at: convert(event.locationInWindow, from: nil).x) { open(id, monitor) }
     }
 }

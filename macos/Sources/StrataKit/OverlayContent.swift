@@ -122,7 +122,7 @@ nonisolated struct OverlayContent: Equatable {
 
     // MARK: the status line
 
-    private static func tabs(_ source: Source, on name: String) -> [Tab] {
+    static func tabs(_ source: Source, on name: String) -> [Tab] {
         // Both name a monitor as macOS does, equal ones with a number.
         let monitor = source.monitors.first { $0.name == name }
         return StatusSegment.all(projects: source.projects, monitor: monitor, agents: source.agents)
@@ -297,8 +297,10 @@ nonisolated struct OverlayLayout: Equatable {
     static let space = 24.0
 
     var size: CGSize
-    /// The strip along the top that a camera housing takes.
-    var housing = 0.0
+    var notch: Notch?
+
+    /// The names are beside a camera housing, not under it.
+    var tabRow: Double { notch.map { $0.height + StatusLine.height } ?? Self.tabs }
 
     var most: Double { (size.height * 0.6).rounded() }
 
@@ -311,8 +313,7 @@ nonisolated struct OverlayLayout: Equatable {
 
     /// All but the agents' rows.
     private var fixed: Double {
-        housing + Self.tabs + Self.space + Self.header + 16 + Self.boxHeading + Self.boxEnd
-            + Self.space
+        tabRow + Self.space + Self.header + 16 + Self.boxHeading + Self.boxEnd + Self.space
     }
 
     var columns: Int { min(3, max(1, Int(size.width / 640))) }

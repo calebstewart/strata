@@ -556,7 +556,7 @@ private final class FakeOverlayBackend: OverlayBackend {
         overlay.onOpenSession = { opened.append("\($0) \($1)") }
         press()
         let layout = overlay.model.layout
-        let row = layout.housing + OverlayLayout.tabs + OverlayLayout.space + OverlayLayout.header + 16
+        let row = layout.tabRow + OverlayLayout.space + OverlayLayout.header + 16
             + OverlayLayout.boxHeading + OverlayLayout.row / 2
         try await click(x: 120, fromTop: row)
         #expect(opened == ["2 a"] && backend.calls.isEmpty)
@@ -567,7 +567,7 @@ private final class FakeOverlayBackend: OverlayBackend {
     @Test func keepAwakeSaysWhyItFailed() async throws {
         backend.error = CallError(message: "macOS refused")
         press()
-        let header = overlay.model.layout.housing + OverlayLayout.tabs + OverlayLayout.space
+        let header = overlay.model.layout.tabRow + OverlayLayout.space
         try await click(x: 480, fromTop: header + 44)
         #expect(backend.calls == ["awake-on"])
         #expect(overlay.hold.isShown && overlay.model.content.tiles[0].detail == "macOS refused")

@@ -13,6 +13,7 @@ extension Daemon: OverlayBackend {}
 /// The overlay: a shade on the focused monitor while a key is held.
 public final class Overlay {
     public var onOpenSession: (_ project: Int, _ agent: String) -> Void = { _, _ in }
+    public var onShownChange: (Bool) -> Void = { _ in }
 
     /// What was done just before the press may be told of only after it: that
     /// does not close the overlay yet.
@@ -134,6 +135,7 @@ public final class Overlay {
     // MARK: up and down
 
     private func show() {
+        onShownChange(true)
         source.awakeError = nil
         chargeRead = .distantPast
         shown = .now
@@ -151,7 +153,7 @@ public final class Overlay {
             return false
         }
         monitor = screen.localizedName
-        model.layout = OverlayLayout(size: screen.frame.size, housing: screen.safeAreaInsets.top)
+        model.layout = OverlayLayout(size: screen.frame.size, notch: screen.notch)
         draw(at: .now)
         panel.show(on: screen, height: height)
         return true
@@ -166,6 +168,7 @@ public final class Overlay {
     private var height: Double { model.layout.height(for: model.content.chips.count) }
 
     private func hide(_ why: String) {
+        onShownChange(false)
         // For when it closes too early or too late: whether macOS tells of
         // the key, and repeats it.
         log(
