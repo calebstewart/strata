@@ -67,6 +67,8 @@ final class RequestModel {
     @ObservationIgnored var onDone: () -> Void = {}
     /// A plan is answered with what the reply box holds.
     @ObservationIgnored var onPlan: (_ approve: Bool) -> Void = { _ in }
+    /// Brings the design's window to the front. Whether there is one.
+    @ObservationIgnored var onDesign: () -> Bool = { false }
 
     init(
         _ request: Item.Request, of agent: String, backend: any AgentBackend,
@@ -100,21 +102,26 @@ final class RequestModel {
     var hasChosen: Bool { !choices.isEmpty && !choices.contains(where: \.isEmpty) }
 
     /// The page to approve. A design that is opened while the plan waits
-    /// takes its place.
-    private var page: ShownDesigns.Page {
-        guard kind == .plan else { return .init(path: nil, isOwn: false) }
-        return designs.plans[request.id.text]
-            ?? .init(path: request.target, isOwn: request.ownDesign == true)
+    /// takes its place, and stays it when it is closed.
+    private var page: ShownDesigns.Page? {
+        guard kind == .plan else { return nil }
+        return designs.plans[request.id.text] ?? .init(request)
     }
 
-    var planPath: String? { page.path.flatMap { $0.isEmpty ? nil : $0 } }
-    var isOwnDesign: Bool { kind == .plan && page.isOwn }
+    var planPath: String? { page?.path.flatMap { $0.isEmpty ? nil : $0 } }
+    var isOwnDesign: Bool { page?.isOwn == true }
 
-    /// The page, while it is the design the agent shows.
+    /// The page, while it is the design the agent shows. A plan's own page
+    /// has one name for every plan: it must have been written from this one.
     var shownPlan: Design? {
-        guard let path = planPath, let design = designs.all[agent], design.path == path else { return nil }
+        guard let path = planPath, let design = designs.all[agent], design.path == path,
+            isOwnDesign || design.planRequest.map(String.init) == request.id.text
+        else { return nil }
         return design
     }
+
+    /// There is a page, and no window with it.
+    var hidesPage: Bool { planPath != nil && (shownPlan == nil || !designs.windows.contains(agent)) }
 
     /// The plan is on its card as text: only when asked for, where there is
     /// a page with all of it.
@@ -122,14 +129,29 @@ final class RequestModel {
         showsText ?? (planPath == nil || !isOwnDesign && request.truncated == true)
     }
 
-    var hasPlanText: Bool { kind == .plan && input?.string(at: "plan") != nil }
+    var hasPlanText: Bool {
+        kind == .plan && input?.string(at: "plan")?.contains { !$0.isWhitespace } == true
+    }
 
-    /// The user has what they approve in front of them, as it is now.
+    /// The user was given what they approve, as it is now: the page is loaded
+    /// in its window, or the text is on the card.
     var canApprove: Bool {
         guard kind == .plan else { return false }
-        let isLoaded = shownPlan.map(designs.isLoaded) ?? false
-        if isOwnDesign { return isLoaded && isWhole }
-        return isLoaded && request.truncated != true || isTextOpen && isWhole
+        let isSeen = shownPlan.map(designs.isSeen) ?? false
+        if isOwnDesign { return isSeen && isWhole }
+        return isSeen && request.truncated != true || isTextOpen && hasPlanText && isWhole
+    }
+
+    /// Why a plan that is whole can't be approved yet.
+    var whyNot: String? {
+        guard kind == .plan, isWhole, !canApprove else { return nil }
+        let what = isOwnDesign ? "design" : "plan"
+        if planPath == nil {
+            return "It has no text and no design is open, so there is nothing to approve. Open its design "
+                + "from the palette, or keep planning."
+        }
+        if page?.closed != nil { return "The design was closed. Show it again before approving it." }
+        return hidesPage ? "See the \(what) before approving it." : "The \(what)'s page is not loaded yet."
     }
 
     private var input: JSON? { fullInput ?? request.input }
@@ -230,11 +252,17 @@ final class RequestModel {
 
     /// Shows the plan's page as the agent's design.
     func showPlan() {
-        guard let path = planPath else { return }
+        guard let page, let path = planPath else { return }
         error = nil
+        // Only its window is out of sight.
+        if shownPlan != nil, onDesign() { return }
         Task {
             do {
-                try await backend.open(designAt: path, of: agent)
+                if let closed = page.closed {
+                    try await backend.open(design: closed.design, of: agent)
+                } else {
+                    try await backend.open(designAt: path, of: agent)
+                }
             } catch {
                 self.error = text(of: error)
             }

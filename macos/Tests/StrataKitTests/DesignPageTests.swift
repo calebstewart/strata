@@ -317,6 +317,8 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
         #expect(listener.heard == [])
         let rtc: String? = await page(design, "typeof RTCPeerConnection")
         #expect(rtc == "undefined")
+        let transport: String? = await page(design, "typeof WebTransport")
+        #expect(transport == "undefined")
 
         // The same page gets them once they are allowed, so they were asked for.
         _ = try await open(text, remote: true)
@@ -363,6 +365,27 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
         // A place in the page is no other page.
         let hash: String? = await page(design, "location.hash = '#there'; location.hash")
         #expect(hash == "#there")
+    }
+
+    @Test func itsMenuLoadsNothing() async throws {
+        let menu = NSMenu()
+        for name in [
+            "OpenLink", "OpenLinkInNewWindow", "DownloadLinkedFile", "CopyLink", "DownloadImage",
+            "OpenImageInNewWindow", "OpenFrameInNewWindow", "SearchWeb", "Copy", "LookUp", "Reload",
+        ] {
+            let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
+            item.identifier = .init("WKMenuItemIdentifier" + name)
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "new in some WebKit", action: nil, keyEquivalent: ""))
+        let design = try await open(html: "x")
+        let event = try #require(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        design.view.willOpenMenu(menu, with: event)
+        #expect(menu.items.map(\.title) == ["CopyLink", "Copy", "LookUp"])
     }
 
     @Test func framesHaveOnlyWhatIsInThePage() async throws {

@@ -29,6 +29,8 @@ public nonisolated struct Design: Decodable, Equatable, Sendable {
     var lastOpenedAt: Double
     var remote: Bool
     var approved: Bool
+    /// A plan's page: the request it was written from.
+    var planRequest: Int?
     var notes: [Note]
 }
 
@@ -113,15 +115,25 @@ extension Daemon: DesignBackend {
     }
 }
 
-/// The designs shown now, and which of them the user has on screen as they
-/// are. A plan is approved by that.
+/// The designs shown now, and which of them are loaded, as they are now, in a
+/// window that is not minimised. A plan is approved by that; whether another
+/// window or workspace hides it is not known.
 @Observable
 public final class ShownDesigns {
     /// What a plan asks to have approved. The daemon changes it while the
     /// plan waits: a design that is opened takes the place of the plan's page.
     struct Page: Equatable {
         var path: String?
+        /// It is a design of the agent's.
         var isOwn: Bool
+        /// That design, when it was closed while the plan waits.
+        var closed: Item.ClosedDesign?
+
+        init(_ request: Item.Request) {
+            closed = request.closedDesign
+            path = closed?.path ?? request.target
+            isOwn = closed != nil || request.ownDesign == true
+        }
     }
 
     /// By agent.
@@ -130,6 +142,8 @@ public final class ShownDesigns {
     private(set) var plans: [String: Page] = [:]
     /// When the one that is loaded was opened, by agent.
     private(set) var loaded: [String: Double] = [:]
+    /// The agents whose design has a window that is not minimised.
+    private(set) var windows: Set<String> = []
 
     public init() {}
 
@@ -140,20 +154,25 @@ public final class ShownDesigns {
         }
         if let requests = parts.agentRequests {
             let plans = Dictionary(
-                requests.filter { $0.kind == "plan" }.map {
-                    ($0.id.text, Page(path: $0.target, isOwn: $0.ownDesign == true))
-                }) { $1 }
+                requests.filter { $0.kind == "plan" }.map { ($0.id.text, Page($0)) }) { $1 }
             if plans != self.plans { self.plans = plans }
         }
     }
 
-    /// The page of `agent`'s design is on screen, or `nil`: it is not, or
+    /// The page of `agent`'s design is loaded, or `nil`: it is not, or
     /// not as the file is now.
     func set(loaded opened: Double?, for agent: String) {
         if loaded[agent] != opened { loaded[agent] = opened }
     }
 
+    func set(window isThere: Bool, for agent: String) {
+        if isThere != windows.contains(agent) {
+            windows.formSymmetricDifference([agent])
+        }
+    }
+
     func isLoaded(_ design: Design) -> Bool { loaded[design.agent] == design.lastOpenedAt }
+    func isSeen(_ design: Design) -> Bool { isLoaded(design) && windows.contains(design.agent) }
 }
 
 /// A design's file, read whole.

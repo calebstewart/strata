@@ -25,6 +25,7 @@ public final class AgentWindows {
     private var agents: [Agent] = []
     private var intakes: [Intake]?
     private var isConnected = false
+    private var observers: [any NSObjectProtocol] = []
 
     public init(
         backend: any AgentBackend, theme: Theme, designs: ShownDesigns = ShownDesigns(),
@@ -34,6 +35,18 @@ public final class AgentWindows {
         self.theme = theme
         self.designs = designs
         self.onOpenProject = onOpenProject
+        // A window may become the key one before the app is active, or stay it
+        // after.
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            observers.append(
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.onLook() }
+                })
+        }
+    }
+
+    isolated deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
     /// The session of the window that has the keyboard.

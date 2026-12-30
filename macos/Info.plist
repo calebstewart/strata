@@ -23,6 +23,13 @@
 	<!-- For restart, shut down and log out. -->
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Strata restarts, shuts down and logs out through loginwindow when you choose that in its palette.</string>
+	<!-- A design whose remote loads were allowed may load http: too. Until
+	     then DesignPage.swift keeps every page off the network. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

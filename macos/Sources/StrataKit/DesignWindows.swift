@@ -84,6 +84,7 @@ public final class DesignWindows {
     public func focus(_ agent: String) -> Bool {
         guard let window = windows[agent] else { return false }
         NSApp.activate()
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         return true
     }
@@ -98,7 +99,9 @@ public final class DesignWindows {
             forget(design.agent)
             close(design.agent)
         }
+        window.onMinimize = { [designs] in designs.set(window: !$0, for: design.agent) }
         windows[design.agent] = window
+        designs.set(window: true, for: design.agent)
         present(window)
         place(window)
     }
@@ -106,6 +109,7 @@ public final class DesignWindows {
     private func forget(_ agent: String) {
         guard let window = windows.removeValue(forKey: agent) else { return }
         window.model.close()
+        designs.set(window: false, for: agent)
         DockIcon.remove(window)
     }
 
@@ -143,6 +147,7 @@ public final class DesignWindows {
 final class DesignWindow: NSWindow, NSWindowDelegate {
     let model: DesignModel
     var onClose: () -> Void = {}
+    var onMinimize: (Bool) -> Void = { _ in }
     private let buttons = WindowButtons()
 
     init(model: DesignModel, theme: Theme) {
@@ -178,6 +183,8 @@ final class DesignWindow: NSWindow, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) { onClose() }
+    func windowDidMiniaturize(_ notification: Notification) { onMinimize(true) }
+    func windowDidDeminiaturize(_ notification: Notification) { onMinimize(false) }
     func windowWillEnterFullScreen(_ notification: Notification) { buttons.width = 16 }
     func windowWillExitFullScreen(_ notification: Notification) { buttons.width = 84 }
 

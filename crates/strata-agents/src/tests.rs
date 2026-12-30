@@ -12373,6 +12373,176 @@ async fn a_plan_in_design_mode_is_the_shown_design_itself() {
     assert!(!tree.join(plan::PLAN_PATH).exists());
 }
 
+/// The plan request `rid` in the `agentRequests` part.
+fn plan_card(f: &Fixture, rid: i64) -> Value {
+    requests_part(f)
+        .into_iter()
+        .find(|r| r["id"] == rid)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_design_closed_while_its_plan_waits_is_still_what_the_plan_is_for() {
+    let f = Fixture::new();
+    let service = f.service();
+    let (host, _, _) = attach(&service, vec![]);
+    let (id, session, tree, _dir) = agent_with_design(&f, &service).await;
+    service.window_focus(&id, true, 1);
+    let settings = ".strata/design/settings.html";
+    let design = service.open_design(&id, settings).await.unwrap().design;
+    // A page of a plan from an earlier round is still there.
+    std::fs::write(tree.join(plan::PLAN_PATH), "<title>Old</title>").unwrap();
+    let ask = |tool_use_id: &str, input: Value| {
+        service
+            .host_request(&session, &request(tool_use_id, "ExitPlanMode", input), 5)
+            .unwrap()
+            .id
+            .unwrap()
+    };
+    let rid = ask("toolu_p1", json!({"plan": "# Ship it"}));
+    let bare = ask("toolu_p2", json!({}));
+    let bash_id = service
+        .host_request(&session, &bash("toolu_b", "make"), 6)
+        .unwrap()
+        .id
+        .unwrap();
+    assert_eq!(plan_card(&f, rid)["closedDesign"], Value::Null);
+
+    service.close_design(&id).unwrap();
+    let closed = json!({"design": design, "path": settings, "rev": 1});
+    for plan in [rid, bare] {
+        assert_eq!(plan_card(&f, plan)["ownDesign"], false);
+        assert_eq!(plan_card(&f, plan)["closedDesign"], closed);
+    }
+    assert_eq!(plan_card(&f, bash_id)["closedDesign"], Value::Null);
+    // The user closed it: the plan's page does not open in its place.
+    service.show_plan(rid).await;
+    assert_eq!(designs_part(&f), json!({}));
+
+    // Opened again, it is the plan's again, and its approval names it.
+    service.open_design_record(&id, design).await.unwrap();
+    assert_eq!(plan_card(&f, rid)["ownDesign"], true);
+    assert_eq!(plan_card(&f, rid)["closedDesign"], Value::Null);
+
+    // The page from the card is this plan's, not the one that was there,
+    // and says which plan it is.
+    service.close_design(&id).unwrap();
+    let info = service.open_design(&id, plan::PLAN_PATH).await.unwrap();
+    assert_eq!(info.design_title, "Plan: Ship it");
+    assert_eq!(designs_part(&f)[&id]["planRequest"], rid);
+    assert_eq!(plan_card(&f, rid)["closedDesign"], Value::Null);
+    // Closing a plan's page is not closing a design.
+    service.close_design(&id).unwrap();
+    assert_eq!(plan_card(&f, rid)["closedDesign"], Value::Null);
+
+    // Forgotten: it cannot be shown again, so it is not offered.
+    service.open_design(&id, settings).await.unwrap();
+    service.close_design(&id).unwrap();
+    assert_eq!(plan_card(&f, rid)["closedDesign"], closed_at(&closed, 3));
+    service.forget_design(&id, design).unwrap();
+    assert_eq!(plan_card(&f, rid)["closedDesign"], Value::Null);
+    let _ = host;
+}
+
+fn closed_at(closed: &Value, rev: i64) -> Value {
+    let mut closed = closed.clone();
+    closed["rev"] = json!(rev);
+    closed
+}
+
+#[tokio::test]
+async fn a_plans_page_is_never_another_plans() {
+    let f = Fixture::new();
+    let service = f.service();
+    attach(&service, vec![]);
+    let (id, session, tree, _dir) = agent_with_design(&f, &service).await;
+    let page = tree.join(plan::PLAN_PATH);
+    let ask = |tool_use_id: &str, input: Value| {
+        service
+            .host_request(&session, &request(tool_use_id, "ExitPlanMode", input), 5)
+            .unwrap()
+            .id
+            .unwrap()
+    };
+    let deny = |rid: i64| {
+        let service = &service;
+        async move {
+            service
+                .answer_request(answer(rid, json!({"decision": "deny"})))
+                .await
+                .unwrap();
+        }
+    };
+    // The first round's page, shown and left open.
+    let first = ask("toolu_p1", json!({"plan": "# First"}));
+    let record = service
+        .open_design(&id, plan::PLAN_PATH)
+        .await
+        .unwrap()
+        .design;
+    assert_eq!(designs_part(&f)[&id]["planRequest"], first);
+    deny(first).await;
+
+    // However it is opened while the second waits, it is the second's.
+    let second = ask("toolu_p2", json!({"plan": "# Second"}));
+    assert_eq!(designs_part(&f)[&id]["planRequest"], first);
+    let absolute = page.to_string_lossy().into_owned();
+    for path in [plan::PLAN_PATH, "./.strata/./design/plan.html", &absolute] {
+        std::fs::write(&page, "<title>Stale</title>").unwrap();
+        let info = service.open_design(&id, path).await.unwrap();
+        assert_eq!(info.path, plan::PLAN_PATH);
+        assert_eq!(info.design_title, "Plan: Second");
+        assert_eq!(info.plan_request, Some(second));
+    }
+    std::fs::remove_file(&page).unwrap();
+    let info = service.open_design_record(&id, record).await.unwrap();
+    assert_eq!(info.design_title, "Plan: Second");
+    let written = std::fs::read_to_string(&page).unwrap();
+    assert!(written.contains("Second") && !written.contains("Stale"));
+    // Another design opens as ever.
+    let info = service
+        .open_design(&id, ".strata/design/settings.html")
+        .await
+        .unwrap();
+    assert_eq!(info.plan_request, None);
+    service.close_design(&id).unwrap();
+
+    // It cannot be written: nothing is shown, and the error says why.
+    std::fs::remove_file(&page).unwrap();
+    std::fs::create_dir(&page).unwrap();
+    std::fs::write(page.join("in the way"), "").unwrap();
+    let rev = |f: &Fixture| designs_part(f)[&id]["rev"].clone();
+    for opened in [
+        service.open_design(&id, plan::PLAN_PATH).await,
+        service.open_design_record(&id, record).await,
+    ] {
+        let err = opened.unwrap_err();
+        assert!(err.message.contains("cannot write"), "{}", err.message);
+    }
+    assert_eq!(rev(&f), Value::Null);
+    std::fs::remove_dir_all(&page).unwrap();
+
+    // The one that waits has no text: the page would be an old one's.
+    deny(second).await;
+    std::fs::write(&page, "<title>Stale</title>").unwrap();
+    let bare = ask("toolu_p3", json!({}));
+    let err = service.open_design(&id, plan::PLAN_PATH).await.unwrap_err();
+    assert!(err.message.contains("no text"), "{}", err.message);
+    assert_eq!(designs_part(&f), json!({}));
+    // The agent cannot show it meanwhile either.
+    service.window_focus(&id, true, 1);
+    plan_mode(&service, &session, "plan");
+    assert!(service
+        .host_design(&session, "open", Some(plan::PLAN_PATH))
+        .await
+        .is_err());
+    // With no plan waiting, it is a page like any other.
+    deny(bare).await;
+    let info = service.open_design(&id, plan::PLAN_PATH).await.unwrap();
+    assert_eq!(info.design_title, "Stale");
+    assert_eq!(info.plan_request, None);
+}
+
 /// Sets `path`'s modification time to `ms` since the epoch.
 fn touch_at(path: &Path, ms: i64) {
     let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms as u64);

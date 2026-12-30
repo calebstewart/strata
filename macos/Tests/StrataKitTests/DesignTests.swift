@@ -7,7 +7,7 @@ import WebKit
 /// As `DesignInfo` is written by the daemon (crates/strata-agents/src/design.rs).
 private func design(
     of agent: String = "a", _ name: String = "mock.html", in tree: Tree? = nil, rev: Int = 1, opened: Int = 10,
-    remote: Bool = false, project: Int? = 2
+    remote: Bool = false, project: Int? = 2, plan: Int? = nil
 ) throws -> Design {
     let worktree = tree?.worktree ?? "/w"
     let revisions = (1...rev).reversed().map {
@@ -18,7 +18,7 @@ private func design(
         {"design":3,"designTitle":"Mock","agent":"\#(agent)","title":"fix it","project":\#(project.map(String.init) ?? "null"),
         "worktree":"\#(worktree)","file":"\#(worktree)/.strata/design/\#(name)","path":".strata/design/\#(name)",
         "rev":\#(rev),"revSummary":"change \#(rev)","revisions":[\#(revisions.joined(separator: ","))],
-        "openedAt":5,"lastOpenedAt":\#(opened),"remote":\#(remote),"approved":false,"notes":[]}
+        "openedAt":5,"lastOpenedAt":\#(opened),"remote":\#(remote),"approved":false,"planRequest":\#(plan.map(String.init) ?? "null"),"notes":[]}
         """#)
 }
 
@@ -133,6 +133,7 @@ private func wait(_ what: () -> Bool) async {
         #expect(window.title == "Design · ? · fix it")
         await wait { shown.isLoaded(one) }
         #expect(shown.isLoaded(one))
+        #expect(shown.windows == ["a", "b"])
         #expect(await text(window) == "one")
         #expect(!window.isKeyWindow)
         // The agent closed it: that is not said to the daemon again.
@@ -141,7 +142,46 @@ private func wait(_ what: () -> Bool) async {
         await settle()
         #expect(!backend.calls.contains("close a"))
         end()
-        #expect(shown.loaded.isEmpty)
+        #expect(shown.loaded.isEmpty && shown.windows.isEmpty)
+    }
+
+    @Test func aMinimizedPageIsNotSeen() async throws {
+        let one = try design(in: tree)
+        update([one])
+        let window = try #require(windows.windows["a"])
+        await wait { shown.isSeen(one) }
+        #expect(shown.isSeen(one))
+        // As AppKit says it: the tests put no window in the user's Dock.
+        window.windowDidMiniaturize(Notification(name: NSWindow.didMiniaturizeNotification))
+        #expect(shown.isLoaded(one) && !shown.isSeen(one))
+        // Opened again there, it is loaded, and still not seen.
+        let two = try design(in: tree, rev: 2, opened: 20)
+        update([two])
+        await wait { shown.isLoaded(two) }
+        #expect(shown.isLoaded(two) && !shown.isSeen(two))
+        window.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification))
+        #expect(shown.isSeen(two))
+        end()
+    }
+
+    @Test func withoutTheSwitchesAPageWaitsToBeAllowed() async throws {
+        let switches = DesignPage.switches
+        defer { DesignPage.switches = switches }
+        #expect(DesignPage.cannotConfine == nil)
+        DesignPage.switches.append(("_setGoneSinceThen:", "goneSinceThen"))
+        let one = try design(in: tree)
+        update([one])
+        let model = try #require(windows.windows["a"]).model
+        await wait { model.problem != nil }
+        #expect(
+            model.problem == "Cannot show .strata/design/mock.html: this version of WebKit can't keep it off the "
+                + "network. Press Allow to show it anyway.")
+        #expect(model.page == nil && !shown.isSeen(one))
+        let allowed = try design(in: tree, opened: 11, remote: true)
+        update([allowed])
+        await wait { shown.isSeen(allowed) }
+        #expect(model.problem == nil && model.page?.isRemote == true)
+        end()
     }
 
     @Test func itGoesToItsProjectsWorkspace() async throws {
@@ -331,9 +371,9 @@ private func wait(_ what: () -> Bool) async {
     }
 
     /// The request as the daemon's state has it now.
-    private func waits(_ id: Int, target: String?, own: Bool) throws {
+    private func waits(_ id: Int, target: String?, own: Bool, more: String = "") throws {
         var parts = Parts()
-        parts.agentRequests = try decode("[\(Self.request(id, target: target, own: own))]")
+        parts.agentRequests = try decode("[\(Self.request(id, target: target, own: own, more: more))]")
         designs.update(parts)
     }
 
@@ -352,6 +392,13 @@ private func wait(_ what: () -> Bool) async {
     private func show(_ design: Design) {
         designs.update(parts([design]))
         designs.set(loaded: design.lastOpenedAt, for: design.agent)
+        designs.set(window: true, for: design.agent)
+    }
+
+    /// Its window closes with it.
+    private func hide() {
+        designs.set(window: false, for: "a")
+        designs.update(parts([]))
     }
 
     private let path = ".strata/design/mock.html"
@@ -372,7 +419,7 @@ private func wait(_ what: () -> Bool) async {
         try close(1, "keptPlanning")
         #expect(model.plan == nil)
 
-        // It revises, and asks before that revision is on screen.
+        // It revises, and asks before that revision is loaded.
         let second = try design(rev: 2, opened: 20)
         designs.update(parts([second]))
         let plan = try ask(2, target: path, own: true)
@@ -413,29 +460,128 @@ private func wait(_ what: () -> Bool) async {
         #expect(!plan.canApprove)
         designs.set(loaded: 20, for: "a")
         #expect(plan.canApprove)
-        // The file changes: what is on screen is not it.
+        // The file changes: what is loaded is not it.
         designs.set(loaded: nil, for: "a")
         #expect(!plan.canApprove)
-        // Another design is not what it asks about.
-        show(try design("other.html", rev: 1, opened: 30))
-        #expect(plan.shownPlan == nil && !plan.canApprove)
+        // Another design of the agent's that is opened is what it is about
+        // then, as an approval would name it.
+        designs.set(loaded: 20, for: "a")
+        let other = ".strata/design/other.html"
+        try waits(1, target: other, own: true)
+        designs.update(parts([try design("other.html", rev: 1, opened: 30)]))
+        #expect(plan.planPath == other && plan.shownPlan != nil && !plan.canApprove)
+        designs.set(loaded: 30, for: "a")
+        #expect(plan.canApprove)
+    }
+
+    private let page = ".strata/design/plan.html"
+
+    @Test(arguments: [##"{"plan":"# Do it"}"##, "{}"])
+    func aDesignClosedWhileItsPlanWaitsMustBeShownAgain(input: String) async throws {
+        show(try design(rev: 2))
+        let plan = try ask(1, target: path, own: true, input: input)
+        #expect(plan.canApprove && plan.whyNot == nil)
+        // The daemon names the plan's own page again, if it has text.
+        hide()
+        let closed = #","closedDesign":{"design":3,"path":"\#(path)","rev":2}"#
+        try waits(1, target: input == "{}" ? nil : page, own: false, more: closed)
+        #expect(plan.isOwnDesign && plan.planPath == path && plan.hidesPage)
+        #expect(!plan.canApprove && !plan.isTextOpen)
+        #expect(plan.whyNot == "The design was closed. Show it again before approving it.")
+        // Neither its text nor an old page of a plan will do.
+        plan.toggleText()
+        #expect(!plan.canApprove)
+        await model.answer(plan, approve: true)
+        #expect(backend.answers.isEmpty && model.error == "See the design before approving.")
+
+        // The same design comes back, not a page.
         plan.showPlan()
         await settle()
-        #expect(backend.calls.last == "open a \(path)")
+        #expect(backend.calls.last == "open a 3")
         backend.refusal = CallError(message: "gone")
         plan.showPlan()
         await settle()
         #expect(plan.error == "gone")
+
+        try waits(1, target: path, own: true)
+        designs.update(parts([try design(rev: 3, opened: 20)]))
+        #expect(!plan.canApprove)
+        show(try design(rev: 3, opened: 20))
+        #expect(plan.canApprove)
+    }
+
+    /// The app, or the daemon, does not know of a design that was closed.
+    @Test func withNothingKnownOnlyWhatIsShownIsApproved() async throws {
+        let bare = try ask(1, input: "{}")
+        #expect(!bare.canApprove && !bare.hidesPage)
+        #expect(bare.whyNot?.hasPrefix("It has no text and no design is open") == true)
+        try waits(1, target: path, own: true)
+        show(try design())
+        #expect(bare.canApprove)
+        // Of one with a text, the text.
+        hide()
+        let plan = try ask(2, target: page)
+        #expect(!plan.canApprove && !plan.isOwnDesign && plan.hidesPage)
+        plan.toggleText()
+        #expect(plan.canApprove)
+        // Blank is not a text.
+        #expect(try !ask(3, input: #"{"plan":" \n"}"#).canApprove)
+    }
+
+    @Test func anotherPlansPageIsNotThisOnes() async throws {
+        let first = try ask(1, target: page)
+        show(try design("plan.html", plan: 1))
+        #expect(first.canApprove)
+        // Kept planning: its page stays while the next plan is written.
+        try close(1, "keptPlanning")
+        let second = try ask(2, target: page)
+        await settle()
+        #expect(second.shownPlan == nil && second.hidesPage && !second.canApprove)
+        // It can't be written: that is said, and the text will do.
+        backend.refusal = CallError(message: "cannot write")
+        second.showPlan()
+        await settle()
+        #expect(backend.calls.last == "open a \(page)")
+        #expect(second.error == "cannot write" && !second.canApprove)
+        second.toggleText()
+        #expect(second.canApprove)
+        second.toggleText()
+        // Written and opened, but not loaded yet.
+        designs.update(parts([try design("plan.html", rev: 2, opened: 20, plan: 2)]))
+        #expect(!second.canApprove && second.whyNot == "The plan's page is not loaded yet.")
+        designs.set(loaded: 20, for: "a")
+        #expect(second.canApprove)
+        // From before the daemon restarted: whose it is, is not known.
+        show(try design("plan.html", rev: 2, opened: 20))
+        #expect(!second.canApprove && second.hidesPage)
+    }
+
+    @Test func aPageInTheDockIsBroughtBack() async throws {
+        show(try design())
+        let plan = try ask(1, target: path, own: true)
+        designs.set(window: false, for: "a")
+        #expect(!plan.canApprove && plan.hidesPage && plan.whyNot == "See the design before approving it.")
+        var went: [String] = []
+        model.onDesign = {
+            went.append($0)
+            return went.count == 1
+        }
+        plan.showPlan()
+        await settle()
+        #expect(went == ["a"] && backend.calls.allSatisfy { !$0.hasPrefix("open") })
+        // Its window is gone, though the daemon has it open: it opens again.
+        plan.showPlan()
+        await settle()
+        #expect(backend.calls.last == "open a \(path)")
     }
 
     @Test func aPlanWithoutADesignIsShownAsOne() async throws {
         // Its page is written after it is asked, which only the state says.
         let plan = try ask(1)
         #expect(!plan.isOwnDesign && plan.isTextOpen && plan.canApprove)
-        let page = ".strata/design/plan.html"
         try waits(1, target: page, own: false)
         #expect(!plan.isTextOpen && !plan.canApprove && plan.planPath == page)
-        show(try design("plan.html"))
+        show(try design("plan.html", plan: 1))
         #expect(plan.canApprove)
         // Read as text, it needs no page.
         designs.update(parts([]))
@@ -451,7 +597,7 @@ private func wait(_ what: () -> Bool) async {
 
     @Test func aPlanCutShortIsNotApprovedByItsPage() async throws {
         backend.whole = try decode(#"{"input":{},"truncated":false}"#)
-        show(try design("plan.html"))
+        show(try design("plan.html", plan: 1))
         let plan = try ask(1, target: ".strata/design/plan.html", more: #","truncated":true"#)
         await settle()
         #expect(plan.isTextOpen && !plan.canApprove)

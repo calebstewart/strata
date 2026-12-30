@@ -147,6 +147,8 @@ final class ConversationModel {
     var onRequests: () -> Void = {}
     /// A plan's button: whether to approve it.
     var onPlan: (RequestModel, Bool) -> Void = { _, _ in }
+    /// Brings the agent's design to the front. Whether it has a window.
+    var onDesign: () -> Bool = { false }
     private let backend: any AgentBackend
     private let designs: ShownDesigns
     private let theme: Theme
@@ -229,6 +231,7 @@ final class ConversationModel {
         let model = RequestModel(request, of: agent, backend: backend, designs: designs)
         model.onDone = { [weak self] in self?.focusReply() }
         model.onPlan = { [weak self, unowned model] in self?.onPlan(model, $0) }
+        model.onDesign = { [weak self] in self?.onDesign() ?? false }
         if model.kind == .plan {
             model.loadApproval()
             // Neither its page nor its card has all of it.
@@ -454,6 +457,7 @@ public final class AgentModel {
         conversation.onPlan = { [weak self] plan, approve in
             Task { await self?.answer(plan, approve: approve) }
         }
+        conversation.onDesign = { [weak self] in self?.onDesign(id) ?? false }
         if isConnected { conversation.follow() }
         return conversation
     }

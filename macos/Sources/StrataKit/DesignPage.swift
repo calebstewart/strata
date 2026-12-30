@@ -7,11 +7,13 @@ import WebKit
 ///   (`strata-design://<random>/<name>`), and nothing else is at that
 ///   address. WebKit refuses a page from such an address every `file:` URL,
 ///   so it reads no local file, not even one beside it.
-/// - Until remote loads are allowed there are two locks on them: a content
-///   security policy, which comes with the page and which it cannot take
-///   back, and a rule list that WebKit asks about every load, also of a frame
-///   that does not have the policy. Neither holds for WebRTC, which is
-///   turned off.
+/// - Until remote loads are allowed, a content security policy and a rule
+///   list keep it off the network together. The policy comes with the page,
+///   which cannot take it back; the rules are asked about every load, also of
+///   a frame without the policy. Neither is enough alone: a `preconnect` gets
+///   past the policy and WebTransport past the rules. WebRTC gets past both,
+///   so it is turned off, and a page is not shown where it can't be. What
+///   needs only one of them is turned off too, where WebKit has a switch.
 /// - It keeps nothing. Each has a data store of its own, in memory. Allowing
 ///   remote loads takes another `DesignPage`, which starts empty.
 /// - It stays on its page: no other address in the window, no windows, no
@@ -65,23 +67,16 @@ final class DesignPage: NSObject {
         preferences.isElementFullscreenEnabled = false
         if let rules {
             configuration.userContentController.add(rules)
-            // They have no public switch.
-            for (setter, key) in [
-                ("_setPeerConnectionEnabled:", "peerConnectionEnabled"),
-                ("_setDNSPrefetchingEnabled:", "DNSPrefetchingEnabled"),
-            ] {
-                if preferences.responds(to: Selector((setter))) {
-                    preferences.setValue(false, forKey: key)
-                } else {
-                    log("cannot turn off \(key) for a design")
-                }
+            for (setter, key) in Self.switches where preferences.responds(to: Selector((setter))) {
+                preferences.setValue(false, forKey: key)
             }
+            Self.turnOffFeatures(of: preferences)
         }
         configuration.userContentController.addUserScript(
             WKUserScript(
                 source: Self.script(for: theme), injectionTime: .atDocumentStart, forMainFrameOnly: true,
                 in: Self.world))
-        view = WKWebView(frame: .zero, configuration: configuration)
+        view = PageView(frame: .zero, configuration: configuration)
         super.init()
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -91,6 +86,36 @@ final class DesignPage: NSObject {
         // Or a page is white before it is drawn.
         if view.responds(to: Selector(("_setDrawsBackground:"))) {
             view.setValue(false, forKey: "drawsBackground")
+        }
+    }
+
+    /// What the policy and the rules let through: setters and keys. They have
+    /// no public switch. The tests take one away.
+    static var switches = [
+        ("_setPeerConnectionEnabled:", "peerConnectionEnabled"),
+        ("_setDNSPrefetchingEnabled:", "DNSPrefetchingEnabled"),
+    ]
+
+    /// Why a page can't be kept off the network here, if it can't.
+    static var cannotConfine: String? {
+        switches.first { !WKPreferences.instancesRespond(to: Selector(($0.0))) }
+            .map { "WebKit has no switch for \($0.1) any more" }
+    }
+
+    /// Those that the policy or the rules stop as well.
+    private static func turnOffFeatures(of preferences: WKPreferences) {
+        let list = Selector(("_features")), set = Selector(("_setEnabled:forFeature:"))
+        guard WKPreferences.responds(to: list), let method = preferences.method(for: set),
+            preferences.responds(to: set),
+            let features = WKPreferences.perform(list)?.takeUnretainedValue() as? [NSObject]
+        else { return }
+        typealias Setter = @convention(c) (NSObject, Selector, Bool, NSObject) -> Void
+        let turn = unsafeBitCast(method, to: Setter.self)
+        for feature in features where feature.responds(to: Selector(("key"))) {
+            guard let key = feature.value(forKey: "key") as? String,
+                ["WebTransportEnabled", "LinkPreconnect"].contains(key)
+            else { continue }
+            turn(preferences, set, false, feature)
         }
     }
 
@@ -268,6 +293,20 @@ final class DesignPage: NSObject {
                 document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
             })();
             """
+    }
+
+    /// Its menu has only what stays in the page: WebKit's own downloads a
+    /// link past the policy, the rules and the delegates.
+    private final class PageView: WKWebView {
+        override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+            super.willOpenMenu(menu, with: event)
+            DesignPage.trim(menu)
+        }
+    }
+
+    static func trim(_ menu: NSMenu) {
+        let keep = ["Copy", "CopyLink", "LookUp"].map { "WKMenuItemIdentifier" + $0 }
+        for item in menu.items where !keep.contains(item.identifier?.rawValue ?? "") { menu.removeItem(item) }
     }
 
     /// Gives WebKit the page, and nothing at any other address.

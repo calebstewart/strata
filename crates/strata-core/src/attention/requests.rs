@@ -452,6 +452,7 @@ mod tests {
             kind: "permission",
             summary: target.clone().unwrap_or_else(|| tool.into()),
             own_design: false,
+            closed_design: None,
             tool: tool.into(),
             input,
             truncated: false,

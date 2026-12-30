@@ -78,6 +78,11 @@ final class DesignModel {
         watch = FileWatch(design.file) { [weak self] in self?.reload(after: Self.settling) }
         do {
             let text = try await Self.read(design)
+            if !design.remote, let why = DesignPage.cannotConfine {
+                log(why)
+                throw DesignFile.Refusal(
+                    why: "this version of WebKit can't keep it off the network. Press Allow to show it anyway.")
+            }
             let rules = design.remote ? nil : try await DesignPage.rules()
             guard !Task.isCancelled else { return }
             var page = page

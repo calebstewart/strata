@@ -197,7 +197,7 @@ struct RequestCard: View {
         return [
             model.isOwnDesign ? "◧ " + name : request.summary ?? "",
             model.isOwnDesign ? shown.map { "rev \($0.rev)" } : nil,
-            shown == nil ? nil : "shown in the design window",
+            model.hidesPage ? nil : "shown in the design window",
         ].compactMap(\.self).joined(separator: " · ")
     }
 
@@ -310,16 +310,11 @@ struct RequestCard: View {
             .foregroundStyle(Color(hex: theme.text3))
         }
         let what = model.isOwnDesign ? "design" : "plan"
-        if model.kind == .plan, !model.canApprove, model.isWhole {
-            small(
-                model.shownPlan == nil
-                    ? "See the \(what) before approving it." : "The \(what)'s page is not on screen yet.",
-                theme.text3)
-        }
+        if let why = model.whyNot { small(why, theme.text3) }
         Flow {
             switch model.kind {
             case .plan:
-                if model.shownPlan == nil, model.planPath != nil {
+                if model.hidesPage {
                     CardButton(title: "Show \(what)", theme: theme) { model.showPlan() }
                 }
                 CardButton(title: "Approve \(what)", isPrimary: true, theme: theme) { model.onPlan(true) }

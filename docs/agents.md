@@ -494,9 +494,10 @@ What else differs from Linux:
 
 A design opens in a window of its own on its project's workspace, which AeroSpace tiles, and never takes the keyboard. The **◧ design open** chip goes to it. `Cmd+R` reloads it, and `Cmd+W` or the red button closes the design. A plan with no design opens there too.
 
-- **Approve** works only once the design's current revision, or the plan's page, is on screen. A plan can be read on its card instead, with **Plan as text**.
-- **Show design** on the card brings back a design you closed. **Open design…**, in a session's menu and in the palette, lists the ones a session opened before. In the session's menu, **Other file…** opens another page of its worktree.
-- Until you click **Allow**, the page loads nothing but what is in it, and WebRTC is off. It never reads a local file, not even one beside it, so put images and scripts in the page itself. It keeps nothing: what it stores is gone when its window closes, and when remote loads are allowed.
+- **Approve** works only once the design's current revision, or this plan's page, has loaded in its window, and not while that is minimized. Strata doesn't check whether another window or workspace hides it. A plan can be read on its card instead, with **Plan as text**.
+- If you close the design while its plan waits, the card stays that design's: **Show design** brings it back, and **Approve** waits for it. If the daemon restarts meanwhile, the card falls back to the plan, which you can approve once you have its page or text. To approve the design, open it first with **Open design…**.
+- **Show design** on the card also brings back a minimized window. **Open design…**, in a session's menu and in the palette, lists the ones a session opened before. In the session's menu, **Other file…** opens another page of its worktree.
+- Until you click **Allow**, the page loads nothing but what is in it, and WebRTC is off. If a later WebKit can't be kept off the network, the window says so and shows no page until you click **Allow**. The page's right-click menu has only **Copy**, **Copy Link** and **Look Up**. It never reads a local file, not even one beside it, so put images and scripts in the page itself. It keeps nothing: what it stores is gone when its window closes, and when remote loads are allowed.
 - There are no notes, crops or answers yet, so there is no **Annotate** either: clicks go to the page. Say what should change in the reply box.
 
 ## CLI
