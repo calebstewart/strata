@@ -81,12 +81,8 @@ struct AskCard: View {
             } else if let message = ask.message {
                 self.message(message)
             }
-            if ask.hidden > 0 {
-                Text(
-                    ask.hidden == 1
-                        ? "1 character that cannot be seen was taken out."
-                        : "\(ask.hidden) characters that cannot be seen were taken out."
-                )
+            if let hidden = ask.hidden, hidden > 0 {
+                Text(unseen(hidden) + " taken out.")
                 .font(hint).foregroundStyle(Color(hex: theme.warn))
                 .fixedSize(horizontal: false, vertical: true)
             }

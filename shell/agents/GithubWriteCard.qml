@@ -34,11 +34,12 @@
 // plain text only, never markup.
 import QtQuick
 import ".."
+import "cardtext.js" as CardText
 
 Rectangle {
     id: card
 
-    // The intake part's `githubWrite`: {id, repo, kind, proposedAt, ...}.
+    // The intake part's `githubWrite`: {id, repo, kind, hidden, proposedAt, ...}.
     property var write: null
     // The intake part's `githubReceipt`, shown when there is no write.
     property var receipt: null
@@ -100,6 +101,19 @@ Rectangle {
         approve(fields);
     }
 
+    // Approve of write `id` with `fields` failed with `err`. Text that hid
+    // something is shown without it, to look at before another Approve.
+    function refuse(id, fields, err) {
+        if (!write || write.id !== id)
+            return;
+        const said = CardText.refused(err, fields, { title: titleField.text, body: bodyField.text });
+        if (said.fields.title !== undefined)
+            titleField.text = said.fields.title;
+        if (said.fields.body !== undefined)
+            bodyField.text = said.fields.body;
+        error = said.error;
+    }
+
     function removeLabel(name) {
         labels = labels.filter(l => l !== name);
     }
@@ -130,7 +144,9 @@ Rectangle {
     function fieldKey(event) {
         const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
         if (enter && (event.modifiers & Qt.ControlModifier)) {
-            submit();
+            // A held key does not approve again after a refusal.
+            if (!event.isAutoRepeat)
+                submit();
             event.accepted = true;
         }
     }
@@ -187,7 +203,7 @@ Rectangle {
 
         Text {
             width: line.width - line.labelWidth - line.spacing
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: line.item ? "#" + line.item.number + "  " + line.item.state + "  " + line.item.title + (line.item.pull ? "  (pull request)" : "") : ""
             color: Theme.foreground
@@ -356,7 +372,7 @@ Rectangle {
             visible: card.kind === "update" && card.editsTitle
             x: labelsMetric.width + Theme.spaceM + Theme.spaceM
             width: parent.width - x
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: card.kind === "update" ? card.write.issue.title : ""
             color: Theme.error
@@ -394,8 +410,10 @@ Rectangle {
                     anchors.rightMargin: Theme.spaceM
                     verticalAlignment: TextInput.AlignVCenter
                     clip: true
-                    // GitHub takes 256 characters.
-                    maximumLength: 256
+                    readOnly: card.approving
+                    // GitHub takes 256 characters, which strata-core
+                    // counts; an emoji is two or more here.
+                    maximumLength: 1024
                     color: Theme.foreground
                     selectionColor: Theme.accent
                     selectedTextColor: Theme.background
@@ -405,6 +423,19 @@ Rectangle {
                     Keys.onPressed: event => card.fieldKey(event)
                 }
             }
+        }
+
+        // All of a title that the field cuts.
+        Text {
+            objectName: "wholeTitle"
+            visible: card.editsTitle && titleField.contentWidth > titleField.width
+            x: labelsMetric.width + 2 * Theme.spaceM
+            width: parent.width - x
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: titleField.text
+            color: Theme.text2
+            font: Theme.hint
         }
 
         // Labels: a new issue's, removable; an edit's, added and removed.
@@ -509,6 +540,7 @@ Rectangle {
                         width: bodyScroll.width
                         wrapMode: TextEdit.Wrap
                         textFormat: TextEdit.PlainText
+                        readOnly: card.approving
                         color: Theme.foreground
                         selectionColor: Theme.accent
                         selectedTextColor: Theme.background
@@ -526,6 +558,16 @@ Rectangle {
                     }
                 }
             }
+        }
+
+        Text {
+            objectName: "more"
+            visible: card.editsBody && text !== ""
+            x: labelsMetric.width + Theme.spaceM
+            textFormat: Text.PlainText
+            text: CardText.more(bodyField.lineCount, bodyField.contentHeight, bodyMetrics.lineSpacing * 10)
+            color: Theme.warn
+            font: Theme.hint
         }
 
         // What a duplicate's close posts, as it is posted.
@@ -551,6 +593,18 @@ Rectangle {
                 color: Theme.text2
                 font: Theme.withFont(Theme.body, { family: Theme.mono })
             }
+        }
+
+        // What strata-core took out of the text, which would have gone unseen.
+        Text {
+            objectName: "hidden"
+            visible: text !== ""
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: CardText.tookOut(card.write ? card.write.hidden ?? 0 : 0)
+            color: Theme.warn
+            font: Theme.hint
         }
 
         Row {

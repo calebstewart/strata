@@ -928,7 +928,7 @@ FloatingWindow {
         StrataState.call("project.intake.github.approve", params, err => {
             githubApproving = false;
             if (err)
-                writeCard.error = err.message;
+                writeCard.refuse(params.id, fields, err);
         });
     }
 
@@ -955,15 +955,16 @@ FloatingWindow {
             return;
         messageSending = true;
         messageCard.error = "";
+        const id = intakeMessage.id;
         StrataState.call("project.intake.message.send", {
             project: projectId,
-            id: intakeMessage.id,
+            id: id,
             to: agent,
             text: text
         }, err => {
             messageSending = false;
             if (err)
-                messageCard.error = err.message;
+                messageCard.refuse(id, text, err);
             else
                 reply.forceActiveFocus();
         });

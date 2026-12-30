@@ -312,7 +312,7 @@ def send_hook(intake_tool: IntakeTool) -> HookCallback:
         call = input.get("tool_input")
         call = call if isinstance(call, dict) else {}
         call_id = tool_use_id or input.get("tool_use_id")
-        to, message, summary = call.get("to"), call.get("message"), call.get("summary")
+        to, message = call.get("to"), call.get("message")
         if not isinstance(to, str) or not to.strip():
             return _deny("SendMessage needs `to`: the name of one of this project's open sessions.")
         if not isinstance(message, str) or not message.strip():
@@ -320,8 +320,6 @@ def send_hook(intake_tool: IntakeTool) -> HookCallback:
         if not isinstance(call_id, str) or not call_id:
             return _deny("strata cannot tell which call this is. Nothing was sent.")
         args: dict[str, Any] = {"to": to, "message": message, "tool_use_id": call_id}
-        if isinstance(summary, str) and summary.strip():
-            args["summary"] = summary
         answer, error = await _call(intake_tool, "send_message", args)
         if error is not None:
             return _deny(f"{error}. Nothing was sent.")
@@ -340,8 +338,10 @@ def send_hook(intake_tool: IntakeTool) -> HookCallback:
             or not isinstance(sent.get("message"), str)
         ):
             return _deny("strata's answer was not a message to send. Nothing was sent.")
-        updated = {k: v for k, v in call.items() if k not in ("to", "message", "summary")}
-        updated.update({k: sent[k] for k in ("to", "message", "summary") if isinstance(sent.get(k), str)})
+        # What the card showed, and nothing else of the call: not its summary
+        # (Claude Code previews the text's first line without one), nor what
+        # else the tool takes, such as a subscription to the recipient.
+        updated = {"to": sent["to"], "message": sent["message"]}
         out: dict[str, Any] = {
             "hookEventName": "PreToolUse",
             "permissionDecision": "allow",

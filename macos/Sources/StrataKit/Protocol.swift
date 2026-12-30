@@ -230,13 +230,19 @@ public nonisolated struct CallError: Error, Equatable, Decodable, Sendable {
     public var message: String
     /// JSON-RPC's, of an error the daemon answered with.
     public var code: Int?
-    /// Why GitHub could not be read.
+    /// Why GitHub could not be read, or what is wrong with a card's text.
     var data: Detail?
 
     nonisolated struct Detail: Decodable, Equatable, Sendable {
         var reason: String?
         /// When a rate limit ends, in Unix milliseconds.
         var until: Double?
+        /// How many characters nobody can see a card's text has, and its
+        /// fields without them.
+        var hidden: Int?
+        var title: String?
+        var body: String?
+        var text: String?
     }
 
     private enum Keys: CodingKey { case message, code, data }
