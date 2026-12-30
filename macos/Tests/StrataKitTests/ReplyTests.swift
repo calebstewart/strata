@@ -384,32 +384,46 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
                 == "The session ended before taking your reply: its attachments are back. a.txt is no longer attached.")
     }
 
+    private let image = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4,
+        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    )!.tiffRepresentation!
+
     @Test func aPastedImageIsAttached() async throws {
-        let board = NSPasteboard(name: .init("strata-621-test-\(UUID().uuidString)"))
-        defer { board.releaseGlobally() }
-        let view = ReplyTextView.make(style: RowStyle(Theme()))
-        view.board = board
-        view.onImage = { [model] in model.attach(image: $0, type: $1) }
-        view.onFiles = model.attach
-        let image = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4,
-            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-        board.clearContents()
-        board.setData(image.tiffRepresentation, forType: .tiff)
         backend.staged = [Staged(id: "1", kind: "image")]
-        view.paste(nil)
-        await until { !model.chips.isEmpty }
+        model.attach(image: image, type: "tiff")
+        await until { !model.chips.isEmpty && model.staging.isEmpty }
         let path = try #require(backend.files.first)
         #expect(path.hasSuffix("/Pasted image.png"))
         // The daemon has its own copy.
         #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
+    /// The Nix build has no pasteboard server.
+    private nonisolated static let hasPasteboard: Bool = {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["NIX_BUILD_TOP"] == nil || environment["IN_NIX_SHELL"] != nil
+    }()
+
+    @Test(.enabled(if: hasPasteboard)) func pasteTakesImagesAndFiles() {
+        let board = NSPasteboard(name: .init("strata-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let view = ReplyTextView.make(style: RowStyle(Theme()))
+        view.board = board
+        var images: [String] = []
+        var files: [URL] = []
+        view.onImage = { images.append($1) }
+        view.onFiles = { files += $0 }
+        board.clearContents()
+        board.setData(image, forType: .tiff)
+        view.paste(nil)
+        #expect(images == ["tiff"])
         // A copied file, which also has its name as text.
         board.clearContents()
         board.writeObjects([URL(filePath: "/etc/hosts") as NSURL])
-        backend.staged = [Staged(id: "2")]
         view.paste(nil)
-        await until { model.chips.count == 2 }
-        #expect(backend.files.last?.hasSuffix("/etc/hosts") == true)
+        #expect(files.map(\.lastPathComponent) == ["hosts"])
+        #expect(images.count == 1)
         #expect(view.string == "")
     }
 }
