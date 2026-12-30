@@ -525,8 +525,8 @@ pub(super) fn target(program: &str, w: &Worktree) -> Result<String, RpcError> {
 }
 
 /// The worktree has the agent's branch checked out: else what was shown is
-/// not what merging or rebasing the branch would move.
-fn check_on_branch(program: &str, w: &Worktree) -> Result<(), RpcError> {
+/// not what merging, rebasing or pushing the branch would move.
+pub(super) fn check_on_branch(program: &str, w: &Worktree) -> Result<(), RpcError> {
     let head = head_ref(program, Path::new(&w.path));
     if head.as_deref() != Some(format!("refs/heads/{}", w.branch).as_str()) {
         return Err(refused(format!(

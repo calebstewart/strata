@@ -4274,6 +4274,121 @@ async fn only_what_the_draft_showed_is_sent() {
 }
 
 #[tokio::test]
+async fn a_draft_is_sent_only_by_the_one_who_saw_it() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    let shown = r.call("agent.pullRequest.draft").await.unwrap()["draft"].clone();
+    // Written again from somewhere else, for the same commit.
+    let other = r.call("agent.pullRequest.draft").await.unwrap()["draft"].clone();
+    let send = |draft: Value| {
+        r.registry.call(
+            "agent.pullRequest",
+            json!({"id": r.agent.agent, "draft": draft}),
+        )
+    };
+    let err = send(shown).await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert_eq!(err.data, Some(json!({"reason": "changed"})));
+    assert_eq!(p.on_origin("lock-footer"), None);
+    assert_eq!(send(other).await.unwrap()["number"], 7);
+}
+
+#[tokio::test]
+async fn a_slow_draft_does_not_replace_a_later_one() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    let (service, id) = (r.service.clone(), r.agent.agent.clone());
+    let list = p.gh_dir.path().join("list.json");
+    let (tell, told) = std::sync::mpsc::channel();
+    // While its text is being written, another draft is asked for and made.
+    // It finds a pull request open, so it has no text to wait for.
+    *r.host.during.lock().unwrap() = Some(Box::new(move || {
+        std::fs::write(
+            list,
+            r#"[{"number": 7, "url": "https://github.com/o/r/pull/7", "headRepositoryOwner": {"login": "o"}}]"#,
+        )
+        .unwrap();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let later = runtime.block_on(service.pull_request_draft(&id)).unwrap();
+            tell.send(later.draft).unwrap();
+        })
+        .join()
+        .unwrap();
+    }));
+    let slow = r.call("agent.pullRequest.draft").await.unwrap();
+    let later = told.recv().unwrap();
+    assert!(slow["draft"].as_i64().unwrap() < later);
+    let sent = r
+        .service
+        .pull_request(&r.agent.agent, Some(later))
+        .await
+        .unwrap();
+    assert!(sent.existing);
+}
+
+#[tokio::test]
+async fn a_commit_made_during_the_send_is_not_pushed() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    let shown = run_git(r.wt(), &["rev-parse", "HEAD"]);
+    r.call("agent.pullRequest.draft").await.unwrap();
+    // `pr list` is the last thing asked before the push.
+    let dir = p.gh_dir.path().display();
+    std::fs::rename(p.gh_dir.path().join("gh"), p.gh_dir.path().join("gh-lists")).unwrap();
+    strata_base::test_support::write_executable(
+        &p.gh_dir.path().join("gh"),
+        format!(
+            "#!/bin/sh\n\
+             [ \"$1 $2\" = 'pr list' ] && {} -C {} commit -q --allow-empty -m unseen\n\
+             exec {dir}/gh-lists \"$@\"\n",
+            isolated_git(p.gh_dir.path()),
+            r.agent.worktree,
+        ),
+    );
+    r.call("agent.pullRequest").await.unwrap();
+    assert_ne!(run_git(r.wt(), &["rev-parse", "HEAD"]), shown);
+    assert_eq!(p.on_origin("lock-footer"), Some(shown));
+    assert_eq!(
+        run_git(r.wt(), &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "origin/lock-footer"
+    );
+}
+
+#[tokio::test]
+async fn a_pull_request_is_refused_while_the_worktree_is_on_another_branch() {
+    let p = PrReview::new().await;
+    let r = &p.r;
+    Review::commit(r.wt(), "footer.qml", "Footer {}\n");
+    r.call("agent.pullRequest.draft").await.unwrap();
+    // The diff now shows `other`, and says nothing of the branch's commit.
+    for checkout in [
+        &["checkout", "-q", "-b", "other", "main"][..],
+        &["checkout", "-q", "--detach", "main"],
+    ] {
+        run_git(r.wt(), checkout);
+        for method in ["agent.pullRequest.draft", "agent.pullRequest"] {
+            let err = r.call(method).await.unwrap_err();
+            assert_eq!(err.code, codes::GIT_REFUSED, "{method}");
+            assert!(
+                err.message.contains("is not on the branch lock-footer"),
+                "{}",
+                err.message
+            );
+        }
+    }
+    assert_eq!(p.on_origin("lock-footer"), None);
+    run_git(r.wt(), &["checkout", "-q", "lock-footer"]);
+    r.call("agent.pullRequest").await.unwrap();
+}
+
+#[tokio::test]
 async fn a_pull_request_is_refused_with_nothing_changed() {
     let p = PrReview::new().await;
     let r = &p.r;

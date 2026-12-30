@@ -461,13 +461,14 @@ FocusScope {
         confirmDiscard = false;
         confirmAction = "";
         if (prDraft) {
+            const shown = prDraft.draft;
             prDraft = null;
             const started = Reviews.act("pullRequest", agent, (err, message) => {
                 statusError = !!err;
                 status = err ? err.message : message;
                 if (!err)
                     load();
-            });
+            }, { draft: shown });
             if (started) {
                 status = "";
                 statusError = false;

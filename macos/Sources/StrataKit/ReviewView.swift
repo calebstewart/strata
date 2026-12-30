@@ -132,6 +132,13 @@ struct ReviewView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if review.ask.isOpen {
+                PullRequestCard(
+                    ask: review.ask,
+                    question: review.pullRequest == nil
+                        ? "Push \(review.branch) to origin and open a pull request into \(review.target)?" : nil,
+                    theme: theme)
+            }
             if let message = review.message ?? error.map({ ReviewNotice(text: $0, isError: true) }) {
                 Text(verbatim: PlainLine.shown(message.text)).font(label)
                     .foregroundStyle(Color(hex: message.isError ? theme.error : theme.text2))
@@ -157,8 +164,32 @@ struct ReviewView: View {
     @ViewBuilder private var buttons: some View {
         button(.merge, "Merge into \(review.target)")
         button(.rebase, "Rebase onto \(review.target)")
+        if review.canPullRequest { pullRequest }
+        if let opened = review.pullRequest, opened.page != nil {
+            CardButton(title: "↗ PR #\(opened.number)", theme: theme) {
+                review.openPullRequest()
+                review.list.focus()
+            }
+            .fixedSize()
+        }
         button(.discard, review.losses == nil ? "Discard…" : "Discard: sure?")
         button(.dismiss, "Dismiss")
+    }
+
+    private var pullRequest: some View {
+        let isShown = review.ask.shown != nil
+        let title =
+            isShown
+            ? "Pull request: sure?"
+            : review.ask.isWriting
+                ? "Pull request: writing…"
+                : review.pullRequest.map { "Push to PR #\($0.number)…" } ?? "Pull request into \(review.target)…"
+        return CardButton(title: "o  \(title)", isPrimary: isShown, theme: theme, tone: theme.accent) {
+            review.act(.pullRequest)
+            review.list.focus()
+        }
+        .disabled(review.isActing || review.isWorking || review.ask.isWriting)
+        .fixedSize()
     }
 
     private func button(_ action: ReviewAction, _ title: String) -> some View {

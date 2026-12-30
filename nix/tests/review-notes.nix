@@ -63,12 +63,15 @@ pkgs.runCommand "strata-review-notes-test"
 
     QtObject {
         property var acted: []
+        // What went with the last one.
+        property var params: null
 
         function busy(id) {
             return false;
         }
 
-        function act(action, agent, done) {
+        function act(action, agent, done, more) {
+            params = more;
             acted = acted.concat([action]);
             return true;
         }
@@ -78,7 +81,7 @@ pkgs.runCommand "strata-review-notes-test"
 
         function draft(agent, done) {
             drafted++;
-            done(null, { branch: "strata/fix", base: "main", repo: "o/r", commits: 1, existing: null, title: "Fix it", body: "Why", written: true });
+            done(null, { draft: drafted, branch: "strata/fix", base: "main", repo: "o/r", commits: 1, existing: null, title: "Fix it", body: "Why", written: true });
             return true;
         }
 

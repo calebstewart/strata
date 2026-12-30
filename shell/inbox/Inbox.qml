@@ -535,8 +535,9 @@ PanelWindow {
     function pullRequest(row) {
         const a = row.agent;
         if (confirmPr && confirmPr.id === a.id) {
+            const shown = confirmPr.draft.draft;
             confirmPr = null;
-            review(row, "pullRequest");
+            review(row, "pullRequest", { draft: shown });
             return;
         }
         if (writingPr !== "")
@@ -587,13 +588,13 @@ PanelWindow {
 
     // `m`, `r`, `z`: merge, rebase or dismiss. Merge and rebase refuse a
     // dirty checkout or a conflict, and say why.
-    function review(row, action) {
+    function review(row, action, params) {
         const started = Reviews.act(action, row.agent, (err, message) => {
             status = err ? err.message : "";
             notice = err ? "" : message;
             stats = Object.assign({}, stats, { [row.agent.id]: { at: -1, stat: stats[row.agent.id]?.stat ?? null } });
             fetchStats();
-        });
+        }, params);
         if (started) {
             status = "";
             notice = "Working…";

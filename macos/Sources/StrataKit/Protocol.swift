@@ -164,6 +164,8 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
     var resumeAt: Double?
     /// It is done, and its work was not reviewed since.
     var awaitingReview: Bool?
+    /// The one last opened from its branch.
+    var pullRequest: PullRequest?
     /// The session it proposes.
     var proposal: Proposal?
     var live: Live?

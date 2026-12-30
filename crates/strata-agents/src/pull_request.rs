@@ -7,11 +7,13 @@
 //!   surfaces show them and ask. `agent.pullRequest` then pushes and opens
 //!   exactly what was shown, and only while the branch is still on the
 //!   commit it was written for; otherwise it is refused, to be written
-//!   again. When a pull request from the branch is open already, there is
-//!   nothing to write: the push updates it.
+//!   again. Each draft has a number, so a surface sends the one it shows,
+//!   not one another wrote since. When a pull request from the branch is
+//!   open already, there is nothing to write: the push updates it.
 //! - **Refused, with nothing changed,** as merge is: the agent still
-//!   working, uncommitted work, an operation under way, the checkout not on
-//!   a branch, or a branch `origin` does not have to open it into.
+//!   working, its worktree on another branch, uncommitted work, an operation
+//!   under way, the checkout not on a branch, or a branch `origin` does not
+//!   have to open it into.
 //! - **The text is written by a model** (`agent.host.pullRequestText`, a
 //!   separate call in the agent host, from the brief, the session's last
 //!   reply, the commits and the files changed); without the host, or if
@@ -65,6 +67,8 @@ const MAX_OUTPUT: usize = 64 * 1024;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
+    /// Which draft this is, for `agent.pullRequest` to send no other.
+    pub draft: i64,
     pub branch: String,
     /// The branch it goes into, on `origin`.
     pub base: String,
@@ -85,6 +89,8 @@ pub struct Draft {
 /// A draft as kept for `agent.pullRequest`.
 #[derive(Debug, Clone)]
 pub struct Written {
+    /// [`Draft::draft`].
+    id: i64,
     /// What the draft showed, which the send must still match: the
     /// branch's commit, the branch it goes into, the repository, and the
     /// open pull request it updates (its number), if any.
@@ -349,6 +355,7 @@ fn find_open(
 /// Everything checked, nothing changed.
 fn prepare(git: &str, gh: &str, w: &Worktree) -> Result<Plan, RpcError> {
     review::check_tree(git, w)?;
+    review::check_on_branch(git, w)?;
     review::check_committed(git, w, "open a pull request")?;
     let dir = Path::new(&w.repo);
     let target = review::target(git, w)?;
@@ -470,17 +477,24 @@ fn numstat_files(out: &[u8]) -> Vec<Value> {
     files
 }
 
-/// Pushes the branch to `origin` under its own name, setting it as the
-/// branch's upstream. Never forced.
-fn push(git: &str, w: &Worktree) -> Result<(), RpcError> {
-    let spec = format!("refs/heads/{0}:refs/heads/{0}", w.branch);
-    let mut cmd = worktree::command(git, Path::new(&w.repo));
-    cmd.args(["push", "--porcelain", "--set-upstream", "origin", &spec])
+/// Pushes `tip` to `origin` under the branch's name, setting that as the
+/// branch's upstream. Never forced. The commit is named, not the branch,
+/// which something in the worktree may have moved since it was checked.
+fn push(git: &str, w: &Worktree, tip: &str) -> Result<(), RpcError> {
+    let dir = Path::new(&w.repo);
+    let spec = format!("{tip}:refs/heads/{}", w.branch);
+    let mut cmd = worktree::command(git, dir);
+    cmd.args(["push", "--porcelain", "origin", &spec])
         .envs(review::QUIET.iter().copied())
         .env("SSH_ASKPASS_REQUIRE", "never");
     let ran = run_timed(cmd, None, PUSH_TIMEOUT, "git push").map_err(RpcError::internal)?;
     if ran.ok {
         tracing::info!("pushed {} to origin from {}", w.branch, w.repo);
+        // git sets an upstream itself only when it pushes a branch by name.
+        let upstream = format!("--set-upstream-to=origin/{}", w.branch);
+        if let Err(err) = review::run_ok(git, dir, &["branch", &upstream, "--", &w.branch]) {
+            tracing::warn!("cannot set the upstream of {}: {err}", w.branch);
+        }
         return Ok(());
     }
     Err(refused(format!(
@@ -525,10 +539,32 @@ fn create(
         })
 }
 
+/// Refused because what was shown no longer holds, which `data` says, so
+/// that a surface can show the pull request again.
+fn changed(message: String) -> RpcError {
+    RpcError {
+        data: Some(json!({ "reason": "changed" })),
+        ..refused(message)
+    }
+}
+
 /// Pushes and opens (or updates) the pull request: [`prepare`] again, then
-/// the text written for this very commit.
-fn open(git: &str, gh: &str, w: &Worktree, written: Option<&Written>) -> Result<Opened, RpcError> {
+/// the text written for this very commit. `draft` is the one that was
+/// shown, if the caller says.
+fn open(
+    git: &str,
+    gh: &str,
+    w: &Worktree,
+    written: Option<&Written>,
+    draft: Option<i64>,
+) -> Result<Opened, RpcError> {
     let plan = prepare(git, gh, w)?;
+    if draft.is_some() && draft != written.map(|t| t.id) {
+        return Err(changed(format!(
+            "{}'s pull request was written again since it was shown: nothing was sent",
+            w.branch
+        )));
+    }
     let Some(t) = written else {
         return Err(refused(format!(
             "no pull request has been written for {} yet: nothing was sent",
@@ -542,12 +578,12 @@ fn open(git: &str, gh: &str, w: &Worktree, written: Option<&Written>) -> Result<
         && t.repo == plan.repo.to_string()
         && t.existing == plan.existing.as_ref().map(|p| p.number);
     if !shown {
-        return Err(refused(format!(
+        return Err(changed(format!(
             "{} or where its pull request goes has changed since it was shown: nothing was sent; write it again",
             w.branch
         )));
     }
-    push(git, w)?;
+    push(git, w, &plan.tip)?;
     let (pr, existing) = match plan.existing.clone() {
         Some(pr) => (pr, true),
         None => (create(gh, w, &plan, &t.title, &t.body)?, false),
@@ -639,10 +675,27 @@ impl AgentService {
         ok
     }
 
+    /// A number no other draft has had, also before a restart.
+    fn next_draft(&self) -> i64 {
+        let mut inner = self.lock();
+        inner.last_pr_draft = now_ms().max(inner.last_pr_draft + 1);
+        inner.last_pr_draft
+    }
+
+    /// Keeps what a draft showed, unless a later one is kept: a surface that
+    /// gave up on a slow draft shows the one it asked for next.
+    fn keep_draft(&self, id: &str, new: Written) {
+        let mut inner = self.lock();
+        if inner.pr_drafts.get(id).is_none_or(|kept| kept.id < new.id) {
+            inner.pr_drafts.insert(id.to_owned(), new);
+        }
+    }
+
     /// `agent.pullRequest.draft`: what `agent.pullRequest` would do, with
     /// the title and body written; changes nothing.
     pub async fn pull_request_draft(&self, id: &str) -> Result<Draft, RpcError> {
         let tree = self.tree(id)?;
+        let number = self.next_draft();
         let (session, cwd, session_title) = {
             let mut inner = self.lock();
             let agent = Self::hosted(&mut inner, id)?;
@@ -663,6 +716,7 @@ impl AgentService {
                 .map_err(|e| RpcError::internal(format!("agent.pullRequest.draft failed: {e}")))??
         };
         let mut draft = Draft {
+            draft: number,
             branch: tree.branch.clone(),
             base: plan.base.clone(),
             repo: plan.repo.to_string(),
@@ -675,9 +729,10 @@ impl AgentService {
         if let Some(pr) = &plan.existing {
             // Nothing to write; the send still checks it pushes what this
             // showed.
-            self.lock().pr_drafts.insert(
-                id.to_owned(),
+            self.keep_draft(
+                id,
                 Written {
+                    id: number,
                     tip: plan.tip.clone(),
                     base: plan.base.clone(),
                     repo: plan.repo.to_string(),
@@ -743,9 +798,10 @@ impl AgentService {
             }
         };
         let body = closing(body, issue);
-        self.lock().pr_drafts.insert(
-            id.to_owned(),
+        self.keep_draft(
+            id,
             Written {
+                id: number,
                 tip: plan.tip.clone(),
                 base: plan.base.clone(),
                 repo: plan.repo.to_string(),
@@ -762,17 +818,18 @@ impl AgentService {
 
     /// `agent.pullRequest`: pushes the branch and opens the pull request
     /// its draft showed (or updates the open one), remembers it, and closes
-    /// the review.
-    pub async fn pull_request(&self, id: &str) -> Result<Opened, RpcError> {
+    /// the review. With `draft`, only if that is still the one it kept.
+    pub async fn pull_request(&self, id: &str, draft: Option<i64>) -> Result<Opened, RpcError> {
         // As merge: no discard removes the worktree meanwhile.
         let _git = self.worktree_lock.lock().await;
         let tree = self.tree(id)?;
         let _claim = self.claim_review(id, &tree)?;
         let written = self.lock().pr_drafts.get(id).cloned();
         let (git, gh) = (self.git(), self.github().gh);
-        let opened = tokio::task::spawn_blocking(move || open(&git, &gh, &tree, written.as_ref()))
-            .await
-            .map_err(|e| RpcError::internal(format!("agent.pullRequest failed: {e}")))??;
+        let opened =
+            tokio::task::spawn_blocking(move || open(&git, &gh, &tree, written.as_ref(), draft))
+                .await
+                .map_err(|e| RpcError::internal(format!("agent.pullRequest failed: {e}")))??;
         {
             let mut inner = self.lock();
             inner.pr_drafts.remove(id);

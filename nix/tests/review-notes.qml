@@ -361,6 +361,7 @@ Rectangle {
             // The second sends it.
             keyClick(Qt.Key_O);
             compare(Reviews.acted, ["pullRequest"]);
+            compare(Reviews.params, { draft: 1 });
             compare(review.prDraft, null);
             // Esc only closes the card; another key closes it too.
             const leaves = page.leaves;

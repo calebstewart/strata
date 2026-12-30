@@ -46,6 +46,14 @@ struct IdParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PullRequestParams {
+    id: String,
+    #[serde(default)]
+    draft: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WindowParams {
     /// Open on this agent's session, in its project.
     #[serde(default)]
@@ -644,9 +652,9 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move { s.pull_request_draft(&p.id).await }
     });
     let s = service.clone();
-    registry.register("agent.pullRequest", move |p: IdParams| {
+    registry.register("agent.pullRequest", move |p: PullRequestParams| {
         let s = s.clone();
-        async move { s.pull_request(&p.id).await }
+        async move { s.pull_request(&p.id, p.draft).await }
     });
     let s = service.clone();
     registry.register("agent.dismiss", move |p: IdParams| {

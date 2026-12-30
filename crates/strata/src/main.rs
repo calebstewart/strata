@@ -1676,7 +1676,11 @@ fn run(cli: Cli) -> Result<(), String> {
                     return Err("nothing was sent".into());
                 }
             }
-            let reply = call(&mut client, "agent.pullRequest", json!({ "id": id }))?;
+            let reply = call(
+                &mut client,
+                "agent.pullRequest",
+                json!({ "id": id, "draft": draft["draft"] }),
+            )?;
             print_or(json_out, &reply, || {
                 let pushed = reply["pushed"].as_u64().unwrap_or(0);
                 format!(

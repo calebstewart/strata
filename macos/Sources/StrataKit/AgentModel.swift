@@ -568,6 +568,7 @@ public final class AgentModel {
         } else {
             intake.leave()
             cards.ask?.lose(cutOff: true)
+            for review in reviewModels.values { review.forgetAsk() }
         }
     }
 
