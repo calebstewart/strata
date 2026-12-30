@@ -166,6 +166,12 @@ final class ConversationModel {
         list.onEarlier = { [weak self] in self?.loadEarlier() }
     }
 
+    /// Its first prompt is a brief, though not from intake.
+    func startsWithBrief() {
+        isFromIntake = true
+        state.startsWithBrief = true
+    }
+
     /// Also after a reconnect: the daemon has forgotten who followed.
     func follow() {
         guard !state.ended else { return }
@@ -343,6 +349,8 @@ public final class AgentModel {
     @ObservationIgnored var onBypass: (String?) async -> Bool = { _ in false }
     /// Asks for a model's full id, starting from the one there is.
     @ObservationIgnored var onOtherModel: (String) async -> String? = { _ in nil }
+    /// Opens a page in the browser.
+    @ObservationIgnored var onBrowse: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     /// What goes with the next prompt, by tab, and how many files are still
     /// on their way to the daemon.
@@ -386,6 +394,7 @@ public final class AgentModel {
             if let self { say(error, on: tab(of: agent)) }
         }
         queue.onFocus = { [weak self] in self?.onFocus() }
+        issues.onError = { [weak self] in self?.say($0, on: .intake) }
         completion.titleOf = { [weak self] id in self?.sessions.first { $0.id == id }?.title }
     }
 
@@ -434,6 +443,7 @@ public final class AgentModel {
         if let known = conversations[id] { return known }
         let conversation = ConversationModel(agent: id, backend: backend, theme: theme)
         conversations[id] = conversation
+        if issues.briefed.contains(id) { conversation.startsWithBrief() }
         conversation.onRequests = { [weak self, unowned conversation] in
             let waiting = conversation.waiting
             let asked = waiting.first(where: \.isOneQuestion) ?? waiting.first { $0.kind == .plan }
