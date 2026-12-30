@@ -69,13 +69,19 @@ pub struct Diff {
     /// Where the agent's own work starts ([`worktree::diff_base`]).
     pub base: String,
     /// The branch the repository's checkout is on: what merge goes into
-    /// and rebase goes onto. `None` when the checkout is not on a branch.
+    /// and rebase goes onto. `None` when the checkout is not on a branch,
+    /// or on one without a commit.
     pub target: Option<String>,
     /// Commits on the branch since `base`.
     pub commits: u64,
-    /// Commits on the branch that `target` does not have: what discarding
-    /// the branch loses (all of `commits` when there is no `target`).
-    pub unmerged: u64,
+    /// The commits discarding loses ([`lost_commits`]). `None` when git
+    /// could not count them.
+    pub unmerged: Option<u64>,
+    /// What the worktree has checked out instead of `branch`. The files and
+    /// `commits` are that work, not the branch's.
+    pub checked_out: Option<CheckedOut>,
+    /// Pages in the worktree's `.strata/design/`, which git ignores.
+    pub designs: usize,
     /// Commits on `target` that the branch does not have.
     pub behind: u64,
     /// Part of the work is not committed (changed or new files): merge
@@ -91,6 +97,13 @@ pub struct Diff {
     pub can_pull_request: bool,
     /// The pull request last opened from the branch, if any.
     pub pull_request: Option<worktree::PullRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckedOut {
+    /// `None` for a commit on no branch.
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -322,15 +335,61 @@ fn is_ancestor(program: &str, dir: &Path, ancestor: &str, of: &str) -> bool {
     .is_ok_and(|o| o.status.success())
 }
 
-pub(super) fn count(program: &str, dir: &Path, range: &str) -> u64 {
-    run_ok(
-        program,
-        dir,
-        &["rev-list", "--count", "--end-of-options", range, "--"],
-    )
-    .ok()
-    .and_then(|o| trimmed(&o).parse().ok())
-    .unwrap_or(0)
+/// The commits in `range`; an error is not none.
+pub(super) fn count(program: &str, dir: &Path, range: &str) -> Result<u64, String> {
+    rev_count(program, dir, &["--end-of-options", range])
+}
+
+fn rev_count(program: &str, dir: &Path, revs: &[&str]) -> Result<u64, String> {
+    let args = [&["rev-list", "--count"], revs, &["--"]].concat();
+    let out = trimmed(&run_ok(program, dir, &args)?);
+    out.parse()
+        .map_err(|_| format!("git counted {out:?} commits"))
+}
+
+/// The branch the repository's checkout is on, if it has a commit.
+pub(super) fn target_ref(program: &str, repo: &Path) -> Option<String> {
+    head_ref(program, repo).filter(|r| commit_of(program, repo, r).is_ok())
+}
+
+/// How many commits go with the agent's branch and worktree: those of the
+/// branch, and of a worktree on no branch, that neither the checkout's
+/// branch nor any other has. Without a `target` those before `base` are not
+/// the agent's either.
+fn lost_commits(
+    program: &str,
+    w: &Worktree,
+    head: Option<&str>,
+    target: Option<&str>,
+    base: &str,
+) -> Result<u64, String> {
+    let branch = format!("refs/heads/{}", w.branch);
+    let mut revs = Vec::new();
+    if worktree::branch_exists(program, Path::new(&w.repo), &w.branch) {
+        revs.push(branch.as_str());
+    }
+    if head.is_none() {
+        revs.push("HEAD");
+    }
+    if revs.is_empty() {
+        return Ok(0);
+    }
+    // Every branch but the one that goes; no `*` can be in a branch's name.
+    let exclude = format!("--exclude={}", w.branch);
+    let kept = target.filter(|t| *t != branch).unwrap_or(base);
+    revs.extend(["--not", kept, &exclude, "--branches"]);
+    rev_count(program, Path::new(&w.path), &revs)
+}
+
+/// The pages an agent left in `.strata/design/`; `plan.html` is strata's.
+fn design_pages(dir: &Path) -> usize {
+    std::fs::read_dir(dir.join(".strata/design"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|n| Path::new(n).extension().is_some_and(|x| x == "html") && n != "plan.html")
+        .count()
 }
 
 /// "a, b and 3 more".
@@ -448,12 +507,34 @@ pub(super) fn check_committed(program: &str, w: &Worktree, verb: &str) -> Result
 
 /// The ref the repository's checkout is on: what merge and rebase aim at.
 pub(super) fn target(program: &str, w: &Worktree) -> Result<String, RpcError> {
-    head_ref(program, Path::new(&w.repo)).ok_or_else(|| {
-        refused(format!(
+    let repo = Path::new(&w.repo);
+    let Some(target) = head_ref(program, repo) else {
+        return Err(refused(format!(
             "{} is not on a branch (its HEAD is detached): check out the branch to merge into first",
             w.repo
-        ))
-    })
+        )));
+    };
+    if commit_of(program, repo, &target).is_err() {
+        return Err(refused(format!(
+            "{} has no commit yet in {}: check out the branch to merge into first",
+            short(&target),
+            w.repo
+        )));
+    }
+    Ok(target)
+}
+
+/// The worktree has the agent's branch checked out: else what was shown is
+/// not what merging or rebasing the branch would move.
+fn check_on_branch(program: &str, w: &Worktree) -> Result<(), RpcError> {
+    let head = head_ref(program, Path::new(&w.path));
+    if head.as_deref() != Some(format!("refs/heads/{}", w.branch).as_str()) {
+        return Err(refused(format!(
+            "{} is not on the branch {}: check it out there first",
+            w.path, w.branch
+        )));
+    }
+    Ok(())
 }
 
 // ---- The diff ----
@@ -969,16 +1050,17 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
     let omitted_files = (entries.len() + untracked.len()).saturating_sub(files.len()) as u64;
 
     let repo = Path::new(&w.repo);
-    let target = head_ref(program, repo);
-    let behind = target
-        .as_ref()
-        .map(|t| count(program, dir, &format!("HEAD..{t}")))
-        .unwrap_or(0);
-    let commits = count(program, dir, &format!("{base}..HEAD"));
-    let unmerged = target
-        .as_ref()
-        .map(|t| count(program, dir, &format!("{t}..HEAD")))
-        .unwrap_or(commits);
+    let target = target_ref(program, repo);
+    let behind = match &target {
+        Some(t) => count(program, dir, &format!("HEAD..{t}")).map_err(failed)?,
+        None => 0,
+    };
+    let commits = count(program, dir, &format!("{base}..HEAD")).map_err(failed)?;
+    let head = head_ref(program, dir);
+    let unmerged = lost_commits(program, w, head.as_deref(), target.as_deref(), base)
+        .inspect_err(|e| tracing::warn!("cannot count the commits of {}: {e}", w.branch))
+        .ok();
+    let on_branch = head.as_deref() == Some(format!("refs/heads/{}", w.branch).as_str());
     Ok(Diff {
         agent: w.agent.clone(),
         branch: w.branch.clone(),
@@ -986,6 +1068,10 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
         target: target.as_deref().map(short),
         commits,
         unmerged,
+        checked_out: (!on_branch).then(|| CheckedOut {
+            branch: head.as_deref().map(short),
+        }),
+        designs: design_pages(dir),
         behind,
         uncommitted: !changed.is_empty() || !untracked.is_empty(),
         stat,
@@ -1000,10 +1086,12 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
 
 /// Merges the agent's branch into the branch the repository's checkout is
 /// on, in that checkout. Refused, with nothing changed, when either
-/// checkout has uncommitted changes, the repository's is not on a branch or
-/// has an operation under way, or the merge would conflict.
+/// checkout has uncommitted changes, the worktree is not on the agent's
+/// branch, the repository's is not on a branch or has an operation under
+/// way, or the merge would conflict.
 pub fn merge(program: &str, w: &Worktree) -> Result<Merged, RpcError> {
     check_tree(program, w)?;
+    check_on_branch(program, w)?;
     check_committed(program, w, "merge")?;
     let repo = Path::new(&w.repo);
     let target = target(program, w)?;
@@ -1108,13 +1196,7 @@ pub fn merge(program: &str, w: &Worktree) -> Result<Merged, RpcError> {
 pub fn rebase(program: &str, w: &Worktree) -> Result<Rebased, RpcError> {
     check_tree(program, w)?;
     let dir = Path::new(&w.path);
-    let branch = format!("refs/heads/{}", w.branch);
-    if head_ref(program, dir).as_deref() != Some(branch.as_str()) {
-        return Err(refused(format!(
-            "{} is not on the branch {}: check it out there first",
-            w.path, w.branch
-        )));
-    }
+    check_on_branch(program, w)?;
     check_committed(program, w, "rebase")?;
     let target = target(program, w)?;
     let onto = short(&target);

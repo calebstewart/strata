@@ -33,12 +33,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use strata_ipc::RpcError;
+use strata_ipc::{ProjectInfo, RpcError};
 
 use super::host::HOSTED_ADAPTER;
 use super::machine::Agent;
 use super::worktree::{self, Worktree};
-use super::{brief, link, now_ms, title, AgentService, Transition, MAX_AGENTS};
+use super::{brief, link, now_ms, review, title, AgentService, Transition, MAX_AGENTS};
 use strata_base::rpc::Registry;
 
 /// The most closed sessions `agent.closed.list` returns.
@@ -82,7 +82,8 @@ pub struct ClosedSession {
     /// the branch.
     pub commits: Option<u64>,
     /// Of those, the ones the checkout's branch does not have (all of them
-    /// when the checkout is on no branch): what discarding loses.
+    /// when the checkout is on no branch). `None` also when git could not
+    /// count them.
     pub unmerged: Option<u64>,
     /// Its worktree has uncommitted changes or new files.
     pub uncommitted: bool,
@@ -119,6 +120,26 @@ fn session_of(id: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+/// The project `w` belongs to. A worktree that is gone no longer says which
+/// repository it was of: then the deeper of what its path and its
+/// repository are in.
+fn project_of(w: &Worktree, projects: &[ProjectInfo]) -> Option<i64> {
+    let of = |path: &str| link::project_for(Path::new(path), projects);
+    if Path::new(&w.path).is_dir() {
+        return of(&w.path);
+    }
+    let depth = |id: &i64| {
+        projects
+            .iter()
+            .find(|p| p.id == *id)
+            .map_or(0, |p| p.path.len())
+    };
+    [of(&w.path), of(&w.repo)]
+        .into_iter()
+        .flatten()
+        .max_by_key(depth)
+}
+
 /// Counts the commits in `range`, run in `dir`.
 fn count(git: &str, dir: &Path, range: &str) -> Option<u64> {
     worktree::git(
@@ -148,10 +169,7 @@ fn left_of(git: &str, w: &Worktree) -> (Left, Option<u64>, Option<u64>, bool) {
         return (left, None, None, false);
     }
     let commits = count(git, repo, &format!("{}..{branch}", w.base));
-    let target = worktree::git(git, repo, &["symbolic-ref", "--quiet", "HEAD"])
-        .ok()
-        .map(|r| r.trim().to_owned())
-        .filter(|r| r.starts_with("refs/heads/") && *r != branch);
+    let target = review::target_ref(git, repo).filter(|r| *r != branch);
     let unmerged = match target {
         Some(t) => count(git, repo, &format!("{t}..{branch}")),
         None => commits,
@@ -178,14 +196,7 @@ impl AgentService {
                 .values()
                 .filter(|w| !inner.agents.contains_key(&w.agent))
                 .filter(|w| w.closed_with.reopenable != Some(false))
-                .map(|w| {
-                    (
-                        w.clone(),
-                        // A worktree that is gone no longer says whose it was.
-                        link::project_for(Path::new(&w.path), &inner.projects)
-                            .or_else(|| link::project_for(Path::new(&w.repo), &inner.projects)),
-                    )
-                })
+                .map(|w| (w.clone(), project_of(w, &inner.projects)))
                 .filter(|(_, p)| project.is_none() || *p == project)
                 .collect();
             (trees, inner.projects.clone())

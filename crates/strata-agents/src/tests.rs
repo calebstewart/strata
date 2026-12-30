@@ -3800,6 +3800,116 @@ async fn the_diff_shows_each_file_and_hunk_as_plain_text() {
 }
 
 #[tokio::test]
+async fn a_diff_counts_what_a_discard_loses() {
+    let r = Review::new().await;
+    Review::commit(r.wt(), "a.txt", "a\n");
+    Review::commit(r.wt(), "b.txt", "b\n");
+    let d = r.call("agent.diff").await.unwrap();
+    assert_eq!(
+        (&d["unmerged"], &d["checkedOut"]),
+        (&json!(2), &Value::Null)
+    );
+
+    // On another branch: the agent's own goes all the same, and a commit on
+    // the other stays with it.
+    run_git(r.wt(), &["checkout", "-q", "-b", "other", "main"]);
+    Review::commit(r.wt(), "c.txt", "c\n");
+    let d = r.call("agent.diff").await.unwrap();
+    assert_eq!(d["commits"], 1);
+    assert_eq!(d["unmerged"], 2);
+    assert_eq!(d["checkedOut"], json!({"branch": "other"}));
+    // Merging would bring in what was not shown.
+    let err = r.call("agent.merge").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message.contains("not on the branch lock-footer"),
+        "{}",
+        err.message
+    );
+
+    // A commit on no branch goes too.
+    run_git(r.wt(), &["checkout", "-q", "--detach", "lock-footer"]);
+    Review::commit(r.wt(), "d.txt", "d\n");
+    let d = r.call("agent.diff").await.unwrap();
+    assert_eq!(d["unmerged"], 3);
+    assert_eq!(d["checkedOut"], json!({"branch": null}));
+
+    // What another branch has is not lost.
+    run_git(r.wt(), &["branch", "kept", "lock-footer"]);
+    assert_eq!(r.call("agent.diff").await.unwrap()["unmerged"], 1);
+    run_git(r.wt(), &["branch", "-D", "kept"]);
+
+    // Nor does it take a branch to merge into.
+    run_git(r.repo(), &["checkout", "-q", "--detach"]);
+    let d = r.call("agent.diff").await.unwrap();
+    assert_eq!((&d["target"], &d["unmerged"]), (&Value::Null, &json!(3)));
+
+    std::fs::create_dir_all(r.wt().join(".strata/design")).unwrap();
+    for name in ["a.html", "plan.html", "a.css"] {
+        std::fs::write(r.wt().join(".strata/design").join(name), "").unwrap();
+    }
+    assert_eq!(r.call("agent.diff").await.unwrap()["designs"], 1);
+}
+
+#[tokio::test]
+async fn a_checkout_without_a_commit_is_no_target() {
+    let r = Review::new().await;
+    Review::commit(r.wt(), "a.txt", "a\n");
+    run_git(
+        r.repo(),
+        &["symbolic-ref", "HEAD", "refs/heads/not-born-yet"],
+    );
+    let d = r.call("agent.diff").await.unwrap();
+    assert_eq!((&d["target"], &d["unmerged"]), (&Value::Null, &json!(1)));
+    let err = r.call("agent.merge").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(err.message.contains("no commit yet"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn commits_git_cannot_count_are_not_none() {
+    let r = Review::new().await;
+    Review::commit(r.wt(), "a.txt", "a\n");
+    // Counting what is lost is the only thing that asks for `--branches`.
+    let git = r._dir.path().join("git-no-count");
+    strata_base::test_support::write_executable(
+        &git,
+        format!(
+            "#!/bin/sh\nfor a; do [ \"$a\" = --branches ] && exit 128; done\nexec {} \"$@\"\n",
+            isolated_git(r._dir.path())
+        ),
+    );
+    let tree = r.service.tree(&r.agent.agent).unwrap();
+    let d = review::diff(git.to_str().unwrap(), &tree).unwrap();
+    assert_eq!((d.commits, d.unmerged), (1, None));
+}
+
+#[tokio::test]
+async fn discarding_removes_nothing_while_the_branch_is_checked_out_elsewhere() {
+    let r = Review::new().await;
+    Review::commit(r.wt(), "a.txt", "a\n");
+    run_git(r.wt(), &["checkout", "-q", "-b", "other"]);
+    std::fs::write(r.wt().join("b.txt"), "not committed\n").unwrap();
+    run_git(r.repo(), &["checkout", "-q", "lock-footer"]);
+    let err = r.call("agent.discard").await.unwrap_err();
+    assert_eq!(err.code, codes::GIT_REFUSED);
+    assert!(
+        err.message.contains("lock-footer is checked out in"),
+        "{}",
+        err.message
+    );
+    assert!(r.wt().join("b.txt").exists());
+    assert_eq!(r.part()["awaitingReview"], true);
+    assert!(r.host.calls().is_empty());
+
+    run_git(r.repo(), &["checkout", "-q", "main"]);
+    r.call("agent.discard").await.unwrap();
+    assert!(!r.wt().exists());
+    // The other branch is not the agent's to take.
+    run_git(r.repo(), &["rev-parse", "--verify", "other"]);
+}
+
+#[tokio::test]
 async fn merging_refuses_uncommitted_work_a_dirty_checkout_and_conflicts() {
     let r = Review::new().await;
     let main_head = || run_git(Path::new(&r.repo), &["rev-parse", "HEAD"]);
@@ -9356,6 +9466,18 @@ async fn closed_sessions_survive_a_restart_and_filter_by_project() {
     assert_eq!(list.total, 2);
     assert_eq!(list.sessions[1].agent, a.agent);
     assert_eq!(list.sessions[1].left, reopen::Left::Branch);
+
+    // Its directory was in a wider project too: the repository's own wins.
+    let around = Path::new(&repo).parent().unwrap().to_str().unwrap();
+    let project = |id: i64, path: &str| {
+        json!({
+            "id": id, "name": "app", "path": path, "workspace": "app", "open": true,
+            "active": false, "windows": 0, "terminals": 0, "lastOpenedAt": null
+        })
+    };
+    service.set_projects(Some(&json!([project(9, around), project(7, &repo)])));
+    assert_eq!(service.closed_sessions(Some(7)).await.unwrap().total, 2);
+    assert_eq!(service.closed_sessions(Some(9)).await.unwrap().total, 0);
 }
 
 #[tokio::test]

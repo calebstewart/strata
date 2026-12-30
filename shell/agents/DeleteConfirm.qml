@@ -1,8 +1,8 @@
 // "Delete…" on a session's tab: the confirm before agent.discard, which
 // stops the agent, removes its worktree with whatever is in it and deletes
 // its branch. It says what goes for good, from agent.diff: files with
-// uncommitted changes, new files never added, and commits the checkout's
-// branch does not have.
+// uncommitted changes, new files never added, and commits no other branch
+// has.
 //
 // Cancel is the default: it has the keyboard, so Enter and Esc both keep
 // everything. Delete takes a click, or Tab to it and then Enter.
@@ -33,7 +33,14 @@ Item {
     readonly property var files: diff ? diff.files ?? [] : []
     readonly property int changed: files.filter(f => f.uncommitted && f.status !== "untracked").length
     readonly property int added: files.filter(f => f.status === "untracked").length
-    readonly property int unmerged: diff ? diff.unmerged ?? diff.commits ?? 0 : 0
+    readonly property int unmerged: diff ? diff.unmerged ?? 0 : 0
+    // git could not count them, which is not none.
+    readonly property bool uncounted: diff !== null && typeof diff.unmerged !== "number"
+    // The worktree is not on the session's branch: what of it stays.
+    readonly property string elsewhere: {
+        const at = diff ? diff.checkedOut : null;
+        return !at ? "" : at.branch ? "Its worktree is on the branch " + at.branch + ", which stays with its commits.\n\n" : "Its worktree is on no branch.\n\n";
+    }
     // What is lost, one line each.
     readonly property var losses: {
         if (!diff)
@@ -48,6 +55,8 @@ Item {
             out.push(n(diff.omittedFiles, "more changed file", "more changed files"));
         if (unmerged > 0)
             out.push(n(unmerged, "commit", "commits") + " not merged into " + (diff.target ?? "the checkout's branch"));
+        if (uncounted)
+            out.push("commits, if there are any: strata could not count them");
         return out;
     }
 
@@ -184,8 +193,8 @@ Item {
                     if (!confirm.diff)
                         return "Looking at what would be lost…";
                     if (confirm.losses.length === 0)
-                        return "Nothing is lost: there is nothing uncommitted, and every commit is in " + (confirm.diff.target ?? "the checkout's branch") + ".";
-                    return "Lost for good:\n" + confirm.losses.map(l => "• " + l).join("\n");
+                        return confirm.elsewhere + "Nothing is uncommitted, and every commit is in " + (confirm.diff.target ?? "the checkout's branch") + " or on another branch.";
+                    return confirm.elsewhere + "Lost for good:\n" + confirm.losses.map(l => "• " + l).join("\n");
                 }
                 color: confirm.error || confirm.losses.length > 0 ? Theme.error : Theme.text2
                 font: Theme.body
