@@ -30,6 +30,15 @@ final class CardHost {
 
     var view: NSView { controller.view }
 
+    /// Before the table draws its rows again: a field in it that has the
+    /// keyboard has it after too.
+    func keepKeyboard() {
+        guard let holder = view.window?.firstResponder as? NSView, holder.isDescendant(of: view) else {
+            return
+        }
+        (model as? RequestModel)?.takesKeyboard = true
+    }
+
     func height(in width: CGFloat) -> CGFloat {
         controller.sizeThatFits(in: NSSize(width: width, height: 0)).height.rounded(.up)
     }
@@ -235,6 +244,10 @@ struct RequestCard: View {
                     + "allowing."
             return cut + (model.fetchError.map { " " + $0 } ?? "")
         }
+        if model.isMissing {
+            return "The whole \(isPlan ? "plan" : "input") is not in the transcript, so "
+                + "\(isPlan ? "Approve" : "Allow") is not offered. Deny, or hand the session off to a terminal."
+        }
         if full.truncated == true {
             return "Too large to show in full here, so \(isPlan ? "Approve" : "Allow") is not offered. "
                 + "Deny, or hand the session off to a terminal."
@@ -301,7 +314,7 @@ struct RequestCard: View {
                 }
                 CardButton(title: "Deny", theme: theme) { model.deny() }
                 CardButton(title: "Deny and say why…", theme: theme) {
-                    model.isGivingReason = true
+                    model.giveReason()
                     isReasonFocused = true
                 }
             case .question:
@@ -332,8 +345,12 @@ struct RequestCard: View {
             .focused($isReasonFocused)
             .onSubmit { model.denyWithReason() }
             .onExitCommand { model.dropReason() }
-            // Also when the window's new width drew the card again.
-            .onAppear { isReasonFocused = true }
+            // It appears again with each new width of the window, and must
+            // not take the keyboard from the reply box then.
+            .onAppear {
+                if model.takesKeyboard { isReasonFocused = true }
+                model.takesKeyboard = false
+            }
             .accessibilityLabel("Why not?")
     }
 }

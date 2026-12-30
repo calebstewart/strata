@@ -165,7 +165,8 @@ nonisolated struct Block: Decodable, Equatable, Sendable {
 nonisolated enum JSON: Decodable, Equatable, Sendable {
     case null
     case bool(Bool)
-    case number(Double)
+    /// Exact: a `Double` would show another number for a long one.
+    case number(Decimal)
     case string(String)
     case array([JSON])
     case object([String: JSON])
@@ -176,7 +177,7 @@ nonisolated enum JSON: Decodable, Equatable, Sendable {
             self = .null
         } else if let bool = try? value.decode(Bool.self) {
             self = .bool(bool)
-        } else if let number = try? value.decode(Double.self) {
+        } else if let number = try? value.decode(Decimal.self) {
             self = .number(number)
         } else if let string = try? value.decode(String.self) {
             self = .string(string)
@@ -239,7 +240,7 @@ nonisolated enum JSON: Decodable, Equatable, Sendable {
         case .null: return "null"
         case .bool(let value): return value ? "true" : "false"
         case .number(let value):
-            return Int(exactly: value).map(String.init) ?? String(value)
+            return "\(value)"
         case .string(let text): return Self.quoted(text)
         case .array(let items):
             if items.isEmpty { return "[]" }

@@ -166,6 +166,13 @@ private func prompt(_ id: String, _ text: String = "hi") throws -> Item {
         #expect(input.without(["edits.0.new", "edits.0.old", "path"]) == nil)
     }
 
+    @Test func numbersAreShownAsTheyAre() throws {
+        for number in ["9007199254740993", "18446744073709551615", "0.1", "-5", "1.25"] {
+            let input: JSON = try decode("[\(number)]")
+            #expect(input.pretty == "[\n  \(number)\n]")
+        }
+    }
+
     @Test func markdownIsColouredAsTyped() {
         let marks = MarkdownMark.find(in: "# a\n- **b** `**c**`\n```\n**d**")
         #expect(marks.map(\.kind) == [.code, .code, .strong, .heading, .sign])
@@ -300,6 +307,8 @@ private final class FakeAgents: AgentBackend {
     /// Someone else answered first.
     var isLate = false
     var delivery = "delivered"
+    var approvals = 0
+    var failsApproval = false
     var onPrompt: () -> Void = {}
     var onSpawn: () -> Void = {}
 
@@ -336,7 +345,9 @@ private final class FakeAgents: AgentBackend {
         return !isLate
     }
     func approval(of agent: String) async throws -> Approval {
-        Approval(pullRequest: true, codeReview: false, custom: false)
+        approvals += 1
+        if failsApproval { throw CallError.disconnected }
+        return Approval(pullRequest: true, codeReview: false, custom: false)
     }
     func deliver(held key: String, to agent: String) async throws -> String {
         try call("deliver \(key) \(agent)")
@@ -718,6 +729,34 @@ private final class FakeAgents: AgentBackend {
         #expect(backend.answers.map(\.decision) == [.approvePlan])
     }
 
+    @Test func aPlanLeftOutOfTheTranscriptIsNotApproved() async throws {
+        backend.whole = try decode(#"{"input":{},"truncated":false}"#)
+        let plan = try ask(1, "plan", more(#""input":{"plan":"a"},"truncated":true"#))
+        await settle()
+        #expect(plan.isMissing)
+        #expect(plan.shown.main == "a")
+        await model.answer(plan, approve: true)
+        #expect(backend.answers.isEmpty)
+        // Nor another tool's.
+        backend.whole = FullCall()
+        let other = try ask(2, more(#""input":{"command":"a"},"truncated":true"#))
+        other.fetch()
+        await settle()
+        #expect(!other.isSeenInFull)
+    }
+
+    @Test func followUpsAreAskedForUntilTheyCome() async throws {
+        RequestModel.retry = .milliseconds(5)
+        defer { RequestModel.retry = .seconds(3) }
+        backend.failsApproval = true
+        let plan = try ask(1, "plan", more(#""input":{"plan":"a"}"#))
+        for _ in 0..<40 where backend.approvals < 2 { await settle() }
+        #expect(backend.approvals > 1)
+        backend.failsApproval = false
+        for _ in 0..<40 where plan.approval == nil { await settle() }
+        #expect(plan.approval?.pullRequest == true)
+    }
+
     // MARK: Held messages
 
     @Test func aHeldMessageIsDeliveredOrLeft() async throws {
@@ -766,6 +805,39 @@ private final class FakeAgents: AgentBackend {
         #expect(table.rect(ofRow: 1).height > height)
         try close(1)
         #expect(table.rect(ofRow: 1).height < 40)
+    }
+
+    @Test func onlyAFieldThatHadTheKeyboardKeepsIt() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 500), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 500))
+        let list = conversation.list
+        let reply = NSTextView(frame: NSRect(x: 0, y: 480, width: 600, height: 20))
+        content.addSubview(list)
+        content.addSubview(reply)
+        window.contentView = content
+
+        let request = try ask(1, "")
+        await settle()
+        var isInCard: Bool {
+            (window.firstResponder as? NSView)?.isDescendant(of: list) ?? false
+        }
+        func resize(_ width: CGFloat) async {
+            list.setFrameSize(NSSize(width: width, height: 480))
+            list.layoutSubtreeIfNeeded()
+            for _ in 0..<4 { await settle() }
+        }
+        request.giveReason()
+        for _ in 0..<20 where !isInCard { await settle() }
+        #expect(isInCard)
+        await resize(500)
+        #expect(isInCard)
+
+        window.makeFirstResponder(reply)
+        await resize(550)
+        #expect(window.firstResponder === reply)
     }
 
     @Test func aClosedOneIsALine() throws {

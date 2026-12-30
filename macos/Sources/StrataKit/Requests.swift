@@ -39,6 +39,8 @@ final class RequestModel {
         var value: String
     }
 
+    static var retry = Duration.seconds(3)
+
     let agent: String
     let request: Item.Request
     let kind: Kind
@@ -52,6 +54,8 @@ final class RequestModel {
     /// The options chosen, by question.
     private(set) var choices: [[String]]
     var isGivingReason = false
+    /// The reason's field takes the keyboard when it is next drawn.
+    @ObservationIgnored var takesKeyboard = false
     var reason = ""
     var approval: Approval?
 
@@ -90,7 +94,19 @@ final class RequestModel {
 
     var isOwnDesign: Bool { kind == .plan && request.ownDesign == true }
 
-    private var input: JSON? { full?.input ?? request.input }
+    private var input: JSON? { fullInput ?? request.input }
+
+    /// The input as the transcript has it. Claude Code may keep a plan in a
+    /// file and leave it out there: that is not the input whole.
+    private var fullInput: JSON? {
+        guard let input = full?.input, input != .null,
+            kind != .plan || input.string(at: "plan") != nil
+        else { return nil }
+        return input
+    }
+
+    /// It was fetched, and is not there.
+    var isMissing: Bool { full != nil && fullInput == nil }
 
     /// What it runs, and the rest of the input: all of it, since the user
     /// allows all of it.
@@ -118,7 +134,7 @@ final class RequestModel {
     }
 
     /// Nothing was cut from what is shown.
-    var isWhole: Bool { request.truncated != true || full.map { $0.truncated != true } ?? false }
+    var isWhole: Bool { request.truncated != true || (fullInput != nil && full?.truncated != true) }
     var hidesText: Bool { request.hiddenChars == true || full?.hiddenChars == true }
     /// What is shown is all that runs. Nothing else may be allowed.
     var isSeenInFull: Bool { isWhole && !hidesText }
@@ -148,9 +164,16 @@ final class RequestModel {
     }
 
     func loadApproval() {
-        Task {
-            // Without it, the daemon goes by the same defaults.
-            approval = try? await backend.approval(of: agent)
+        Task { [weak self, backend, agent] in
+            // Again while the plan waits: approving goes by the defaults, and
+            // the user should see them.
+            while self != nil {
+                if let approval = try? await backend.approval(of: agent) {
+                    self?.approval = approval
+                    return
+                }
+                try? await Task.sleep(for: Self.retry)
+            }
         }
     }
 
@@ -165,6 +188,11 @@ final class RequestModel {
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         answer(RequestAnswer(id: request.id, decision: .deny, reason: reason.isEmpty ? nil : reason))
         dropReason()
+    }
+
+    func giveReason() {
+        takesKeyboard = true
+        isGivingReason = true
     }
 
     func dropReason() {

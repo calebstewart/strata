@@ -79,6 +79,7 @@ final class ConversationList: NSView, NSTableViewDataSource, NSTableViewDelegate
             break
         case .all:
             keepingPlace {
+                for card in cards.values { card.keepKeyboard() }
                 rows = measure(conversation.rows)
                 let ids = Set(rows.lazy.filter(\.isCard).map(\.id))
                 cards = cards.filter { ids.contains($0.key) }
