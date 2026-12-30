@@ -564,9 +564,15 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         }
     });
     let s = service.clone();
-    registry.register("agent.prompt.unsent", move |p: IdParams| {
+    registry.register_peer("agent.prompt.unsent", move |p: IdParams, peer| {
         let s = s.clone();
-        async move { s.take_unsent(&p.id) }
+        async move {
+            // They are handed over once: not to a client that has gone.
+            if peer.is_closed() {
+                return Err(RpcError::internal("the client's connection is closed"));
+            }
+            s.take_unsent(&p.id)
+        }
     });
     let s = service.clone();
     registry.register("agent.interrupt", move |p: IdParams| {

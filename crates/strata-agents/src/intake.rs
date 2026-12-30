@@ -829,6 +829,7 @@ impl AgentService {
             inner.title_pending.insert(id.clone());
         }
         inner.agents.insert(id.clone(), agent.clone());
+        self.hand_on_unsent_locked(inner, project, &id);
         if let Err(err) = save(&self.store.conn(), session, &intake) {
             tracing::warn!("cannot save project {project}'s intake: {err}");
         }
@@ -866,8 +867,9 @@ impl AgentService {
     }
 
     /// Ends the project's current intake conversation: stops its session,
-    /// if it runs, and forgets its agent; its transcript stays on disk. A
-    /// closed one that was a parked idea drops the idea. -32001 when the
+    /// if it runs, and forgets its agent; its transcript stays on disk, and
+    /// prompts it had not taken wait for the project's next conversation
+    /// ([`super::intake_unsent`]). A closed one that was a parked idea drops the idea. -32001 when the
     /// project has no conversation, -32602 while a prompt for it is on its
     /// way to the host.
     pub(super) async fn end_intake(&self, project: i64, outcome: Outcome) -> Result<(), RpcError> {

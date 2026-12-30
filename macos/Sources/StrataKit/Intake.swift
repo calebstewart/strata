@@ -282,57 +282,10 @@ extension AgentModel {
         intake.isChanging = true
         attempt(on: .intake) { [weak self] backend in
             defer { self?.intake.isChanging = false }
-            if let self, try await !takeBackQueued() { return }
             if let note { self?.note(note, on: .intake) }
             try await call(backend)
             if let note { self?.drop(note: note, on: .intake) }
         }
         onFocus()
-    }
-
-    /// Ending the conversation drops the prompts that wait in it, so they go
-    /// back to the reply box first. `false` if it ended meanwhile.
-    func takeBackQueued() async throws -> Bool {
-        guard let agent = intake.agent, let id = agent.id else { return true }
-        var taken: [UnsentPrompt] = []
-        var held: String?
-        defer {
-            if !taken.isEmpty {
-                let edit = queue.edits[id].flatMap { edit in
-                    taken.contains { $0.uuid == edit.uuid } ? queue.takeEdit(of: id) : nil
-                }
-                giveBack(taken, editedAs: edit, to: .intake, who: "The orchestrator had not taken")
-            }
-        }
-        do {
-            for prompt in agent.live?.queued ?? [] where prompt.taken != true {
-                guard let uuid = prompt.uuid else { continue }
-                var (text, isCut) = (prompt.text, prompt.truncated)
-                // The queue has only the start of a long one. Those after it
-                // wait with it.
-                do {
-                    let whole = try await backend.hold(prompt: uuid, of: id)
-                    guard whole.held else { continue }
-                    (text, isCut) = (whole.text, whole.truncated)
-                    held = uuid
-                } catch let error as CallError where error.code != nil {
-                    log("cannot read a queued prompt in full: \(error)")
-                }
-                guard try await backend.cancel(prompt: uuid, of: id) else { continue }
-                held = nil
-                let files = prompt.attachments ?? []
-                taken.append(
-                    UnsentPrompt(
-                        uuid: uuid, text: text, truncated: isCut, attachments: files.filter { $0.id != nil },
-                        lost: files.filter { $0.id == nil }.compactMap(\.name)))
-            }
-        } catch {
-            // It goes on: let go of what waits, but for what is being edited.
-            if let held, queue.edits[id] == nil {
-                try? await backend.release(prompt: held, of: id, text: nil)
-            }
-            throw error
-        }
-        return intake.agent?.id == id
     }
 }

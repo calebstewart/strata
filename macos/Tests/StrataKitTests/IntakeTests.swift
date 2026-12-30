@@ -422,63 +422,69 @@ private func proposal(_ title: String = "T", at: Int = 1, brief: String = "Goal:
 
     // MARK: Prompts that wait
 
-    private func queued(_ prompts: String) throws {
+    /// As the daemon has them: the prompts pass to the next conversation.
+    private func next(unsent: String) throws {
         model.update(
             try decode(
-                #"[{"id":"in","projectId":2,"hosted":true,"state":"running","intake":true,"live":{"queued":[\#(prompts)]}}]"#
+                #"[{"id":"next","projectId":2,"hosted":true,"state":"idle","intake":true,"live":{"unsent":[\#(unsent)]}}]"#
             ) as [Agent])
+        try part(agent: "next", blank: true)
     }
-    private let two = #"{"uuid":"0","text":"had","taken":true},{"uuid":"1","text":"cut","truncated":true,"midTurn":true},{"uuid":"2","text":"b","midTurn":true,"attachments":[{"id":"f","name":"n","kind":"file","bytes":1}]}"#
 
-    @Test func whatWaitsComesBackBeforeTheConversationEnds() async throws {
-        try queued(two)
+    @Test func whatWaitedComesBackFromTheNextConversation() async throws {
+        model.update(
+            try decode(
+                #"[{"id":"in","projectId":2,"hosted":true,"state":"running","intake":true,"live":{"queued":[{"uuid":"1","text":"one","midTurn":true},{"uuid":"2","text":"two","midTurn":true}]}}]"#
+            ) as [Agent])
         try part()
         model.draft = "typed"
         model.closeIntake()
-        model.parkIntake()
         await settle()
-        #expect(backend.calls == ["hold in 1", "cancel in 1", "hold in 2", "cancel in 2", "intake close 2"])
-        #expect(model.draft == "text 1\n\ntext 2\n\ntyped")
+        // The daemon keeps what waits.
+        #expect(backend.calls == ["intake close 2"])
+        backend.back = [
+            UnsentPrompt(uuid: "1", text: "one"), UnsentPrompt(uuid: "2", text: "two", attachments: [Staged(id: "f")]),
+        ]
+        try next(unsent: #"{"uuid":"1"},{"uuid":"2"}"#)
+        await settle()
+        #expect(model.draft == "one\n\ntwo\n\ntyped")
         #expect(model.chips.map(\.id) == ["f"])
         #expect(model.error == "The orchestrator had not taken 2 replies: they are back in the box.")
-        try agents("next")
-        try part(agent: "next", blank: true)
-        #expect(model.draft == "text 1\n\ntext 2\n\ntyped" && model.error != nil)
     }
 
-    @Test func whatTheOrchestratorTookStaysTaken() async throws {
-        try queued(two)
+    @Test func anEditOutlivesItsConversation() async throws {
+        model.update(
+            try decode(
+                #"[{"id":"in","projectId":2,"hosted":true,"state":"running","intake":true,"live":{"queued":[{"uuid":"1","text":"text 1","midTurn":true}]}}]"#
+            ) as [Agent])
         try part()
-        backend.isTaken = true
-        model.parkIntake()
+        model.queue.edit("1")
         await settle()
-        #expect(backend.calls == ["hold in 1", "hold in 2", "intake park 2"])
-        #expect(model.draft == "" && model.error == nil && model.note == nil)
+        model.queue.type("better")
+        backend.back = [UnsentPrompt(uuid: "1", text: "text 1", truncated: true)]
+        // First it is gone, then there is another.
+        model.update([Agent]())
+        #expect(model.queue.edit == nil)
+        try next(unsent: #"{"uuid":"1"}"#)
+        await settle()
+        #expect(model.draft == "better")
+        #expect(model.error == "The orchestrator had not taken your reply: it is back in the box.")
     }
 
-    @Test func aConversationWhosePromptsCannotComeBackStays() async throws {
-        try queued(two)
+    @Test func oneThatEndedBeforeItGaveThemBackIsNoError() async throws {
+        backend.unsentFailure = CallError(message: "no agent in", code: -32001)
         try part()
-        backend.refusal = .disconnected
-        model.closeIntake()
+        model.update(
+            try decode(
+                #"[{"id":"in","projectId":2,"hosted":true,"state":"idle","intake":true,"live":{"unsent":[{"uuid":"1"}]}}]"#
+            ) as [Agent])
         await settle()
-        #expect(backend.calls == ["hold in 1"])
-        #expect(model.error == CallError.disconnected.message)
-        backend.refusal = CallError(message: "no", code: 1)
-        model.closeIntake()
+        #expect(model.error == nil)
+        backend.unsentFailure = nil
+        backend.given = ["lost"]
+        try next(unsent: #"{"uuid":"1"}"#)
         await settle()
-        #expect(backend.calls.suffix(2) == ["hold in 1", "cancel in 1"])
-        #expect(model.error == "no" && model.draft == "")
-        #expect(!model.intake.isChanging)
-    }
-
-    @Test func startingAlsoGivesBackWhatWaits() async throws {
-        try queued(two)
-        try part(proposal())
-        await model.start(try card(), inBackground: true)
-        #expect(backend.calls.last == "start intake 2")
-        #expect(model.draft == "text 1\n\ntext 2")
-        #expect(model.note == "Started “T” in the background.")
+        #expect(model.draft == "lost")
     }
 
     @Test func whatComesLateForAnEndedConversationIsShown() async throws {

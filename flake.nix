@@ -241,6 +241,12 @@
             shell = (mkPackages pkgs).strata-shell;
           };
 
+          # Replies a session ended without taking, back in the reply box.
+          unsent = import ./nix/tests/unsent.nix {
+            inherit pkgs;
+            shell = (mkPackages pkgs).strata-shell;
+          };
+
           # Review notes on diff lines in Changes: placing, the line
           # cursor, the editor and its calls, offscreen.
           review-notes = import ./nix/tests/review-notes.nix {

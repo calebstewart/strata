@@ -735,9 +735,7 @@ impl AgentService {
                     }
                     // What it asked went with the session.
                     self.drop_requests_locked(&mut inner, &id);
-                    if let Some(live) = inner.live.get_mut(&id) {
-                        live.end_session(now);
-                    }
+                    self.end_live_locked(&mut inner, &id, now);
                     if state.is_busy() {
                         self.apply_locked(
                             &mut inner,
@@ -1009,9 +1007,7 @@ impl AgentService {
         self.drop_requests_locked(&mut inner, &id);
         Self::drop_intake_message_locked(&mut inner, &id, "the orchestrator's session closed");
         // Nor does anything in it run.
-        if let Some(live) = inner.live.get_mut(&id) {
-            live.end_session(now);
-        }
+        self.end_live_locked(&mut inner, &id, now);
         if !busy {
             self.publish(&mut inner);
         } else {
@@ -2206,9 +2202,7 @@ impl AgentService {
         }
         let mut inner = self.lock();
         self.drop_requests_locked(&mut inner, id);
-        if let Some(live) = inner.live.get_mut(id) {
-            live.end_session(now_ms());
-        }
+        self.end_live_locked(&mut inner, id, now_ms());
         if let Some(agent) = inner.agents.get_mut(id) {
             agent.loaded = false;
             if agent.state.is_busy() {
