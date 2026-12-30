@@ -1,0 +1,305 @@
+import SwiftUI
+
+private let hint = Font.system(size: 12, design: .monospaced)
+private let eyebrow = Font.system(size: 11, weight: .semibold, design: .monospaced)
+
+/// What the view draws, and whether it is down.
+@Observable
+final class OverlayModel {
+    var content = OverlayContent()
+    var layout = OverlayLayout(size: .zero)
+    var isDown = false
+}
+
+/// A shade that comes down from the status line (shell/overlay's
+/// OverlayWindow.qml), over the work, which stays in view below it.
+struct OverlayView: View {
+    let model: OverlayModel
+    let theme: Theme
+    let open: (_ project: Int) -> Void
+    let choose: (OverlayContent.Chip) -> Void
+    let toggleAwake: () -> Void
+
+    private var content: OverlayContent { model.content }
+    private var layout: OverlayLayout { model.layout }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            tabs
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                agents
+            }
+            .padding(OverlayLayout.space)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(hex: theme.surface).opacity(0.82))
+        .glassEffect(.regular, in: shape)
+        .clipShape(shape)
+        .contentShape(shape)
+        // All of it, whatever its height.
+        .visualEffect { [isDown = model.isDown] view, space in
+            view.offset(y: isDown ? 0 : -space.size.height)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .clipped()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Overlay")
+    }
+
+    private var shape: UnevenRoundedRectangle {
+        .rect(bottomLeadingRadius: 16, bottomTrailingRadius: 16)
+    }
+
+    // MARK: the status line, grown into tabs
+
+    private var tabs: some View {
+        let places = StatusSegment.layout(content.tabs.map(\.segment), width: layout.size.width)
+        let height = layout.housing + OverlayLayout.tabs
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(zip(content.tabs, places)), id: \.0.id) { tab, place in
+                Group {
+                    if let project = tab.project {
+                        Button { open(project) } label: { label(tab) }.buttonStyle(.plain)
+                    } else {
+                        label(tab)
+                    }
+                }
+                .frame(width: place.width, height: height)
+                .offset(x: place.x)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
+    }
+
+    private func label(_ tab: OverlayContent.Tab) -> some View {
+        var isShown = false
+        var line = Color(hex: theme.attention)
+        var text = Color(hex: theme.attention)
+        switch tab.segment {
+        case .project(_, let color, let shown):
+            isShown = shown
+            line = theme.project(color).opacity(shown ? 1 : 0.45)
+            text = Color(hex: shown ? theme.foreground : theme.text2)
+        case .finished: (line, text) = (Color(hex: theme.notify), Color(hex: theme.text2))
+        case .failed: (line, text) = (Color(hex: theme.error), Color(hex: theme.error))
+        case .needsYou: break
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            line.frame(height: isShown ? 5 : StatusLine.height)
+            Spacer(minLength: 0)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(spacing: 0) {
+                    Text(verbatim: tab.name)
+                    Text(verbatim: tab.tail).fixedSize()
+                }
+                .font(.system(size: 14, weight: isShown ? .medium : .regular))
+                .foregroundStyle(text).layoutPriority(1)
+                if let hint = tab.hint {
+                    Text(verbatim: hint).font(StrataKit.hint).foregroundStyle(Color(hex: theme.text3))
+                }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(.rect)
+    }
+
+    // MARK: the clock and the tiles
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 32) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: content.clock)
+                    .font(.system(size: 64, weight: .ultraLight)).tracking(-2.5).monospacedDigit()
+                    .foregroundStyle(Color(hex: theme.foreground))
+                    .frame(height: 74)
+                Text(verbatim: content.date).font(.system(size: 18))
+                    .foregroundStyle(Color(hex: theme.text2))
+                    .frame(height: 24)
+            }
+            .fixedSize()
+            HStack(spacing: 12) {
+                ForEach(content.tiles) { tile in
+                    if tile.kind == .awake {
+                        Button(action: toggleAwake) { OverlayTile(tile: tile, theme: theme) }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(.isToggle)
+                    } else {
+                        OverlayTile(tile: tile, theme: theme)
+                    }
+                }
+            }
+        }
+        .frame(height: OverlayLayout.header, alignment: .top)
+    }
+
+    // MARK: the agents
+
+    private var agents: some View {
+        let shown = layout.shown(of: content.chips.count)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 24), count: layout.columns)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text("AGENTS").font(eyebrow).tracking(1.3).foregroundStyle(Color(hex: theme.text3))
+                .padding(.top, 6)
+                .frame(height: OverlayLayout.boxHeading)
+                .accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 0) {
+                ForEach(content.chips.prefix(shown)) { chip in
+                    Button { choose(chip) } label: { row(chip) }
+                        .buttonStyle(.plain)
+                        .disabled(chip.project == nil)
+                }
+                if shown < content.chips.count {
+                    note("+\(content.chips.count - shown) more")
+                }
+                if content.chips.isEmpty {
+                    note(content.isConnected ? "No agents" : "strata is not running")
+                }
+            }
+            .padding(.bottom, OverlayLayout.boxEnd)
+        }
+        .padding(.horizontal, 12)
+        .background(Color(hex: theme.surfaceHigh).opacity(0.45), in: .rect(cornerRadius: 12))
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text).font(.system(size: 13)).foregroundStyle(Color(hex: theme.text3))
+            .lineLimit(1)
+            .frame(height: OverlayLayout.row)
+    }
+
+    private func row(_ chip: OverlayContent.Chip) -> some View {
+        let tone = color(chip.tone)
+        return HStack(spacing: 8) {
+            Circle().fill(tone).frame(width: 8, height: 8)
+            Text(verbatim: chip.title).font(hint).foregroundStyle(Color(hex: theme.foreground))
+                .layoutPriority(1)
+            if !chip.detail.isEmpty {
+                Text(verbatim: "· " + chip.detail).font(hint)
+                    .foregroundStyle(Color(hex: theme.text3))
+            }
+            Spacer(minLength: 8)
+            Text(verbatim: chip.state).font(hint).foregroundStyle(tone).fixedSize()
+        }
+        .lineLimit(1)
+        .frame(height: OverlayLayout.row)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func color(_ tone: AgentStatus.Tone) -> Color {
+        switch tone {
+        case .accent: Color(hex: theme.accent)
+        case .attention: Color(hex: theme.attention)
+        case .ok: Color(hex: theme.ok)
+        case .warn: Color(hex: theme.warn)
+        case .error: Color(hex: theme.error)
+        case .quiet: Color(hex: theme.text3)
+        }
+    }
+}
+
+/// One of the tiles beside the clock (shell/overlay/Tile.qml).
+private struct OverlayTile: View {
+    let tile: OverlayContent.Tile
+    let theme: Theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: tile.icon).font(.system(size: 13))
+                    .foregroundStyle(Color(hex: tile.isOn ? theme.accent : theme.text2))
+                    .frame(width: 20)
+                Text(verbatim: tile.eyebrow.uppercased()).font(eyebrow).tracking(1.3)
+                    .foregroundStyle(Color(hex: theme.text3))
+                Spacer(minLength: 0)
+                Text(verbatim: tile.aside).font(hint).foregroundStyle(Color(hex: theme.text2))
+            }
+            .frame(height: 20)
+            if tile.meters.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: tile.value).font(.system(size: 18, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(color(tile.valueTone))
+                    Text(verbatim: tile.unit).font(hint).foregroundStyle(Color(hex: theme.text3))
+                }
+                if tile.shares.isEmpty {
+                    Text(verbatim: tile.detail).font(hint).foregroundStyle(color(tile.detailTone))
+                } else {
+                    shares
+                }
+            } else {
+                ForEach(tile.meters, id: \.label) { meter($0) }
+            }
+        }
+        .lineLimit(1)
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 88, maxHeight: 88, alignment: .topLeading)
+        .background(
+            tile.isOn
+                ? Color(hex: theme.accent).opacity(0.16) : Color(hex: theme.surfaceHigh).opacity(0.6),
+            in: .rect(cornerRadius: 12)
+        )
+        .overlay {
+            if tile.isOn || tile.isHeld {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color(hex: theme.accent).opacity(0.32), lineWidth: 1)
+            }
+        }
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var shares: some View {
+        let total = tile.shares.reduce(0) { $0 + $1.weight }
+        return GeometryReader { space in
+            let room = space.size.width - 2 * Double(tile.shares.count - 1)
+            HStack(spacing: 2) {
+                ForEach(Array(tile.shares.enumerated()), id: \.offset) { _, share in
+                    theme.project(share.color)
+                        .frame(width: max(0, room * share.weight / total))
+                }
+            }
+        }
+        .frame(height: 4).clipShape(.capsule)
+        .padding(.top, 4)
+        .accessibilityHidden(true)
+    }
+
+    private func meter(_ meter: OverlayContent.Tile.Meter) -> some View {
+        let tone = meter.tone == .normal ? Color(hex: theme.text2) : color(meter.tone)
+        return HStack(spacing: 8) {
+            Text(verbatim: meter.label).frame(width: 18, alignment: .leading)
+            GeometryReader { space in
+                ZStack(alignment: .leading) {
+                    Color(hex: theme.muted)
+                    (meter.tone == .normal ? Color(hex: theme.accent) : tone)
+                        .frame(width: space.size.width * meter.level)
+                }
+                .clipShape(.capsule)
+            }
+            .frame(height: 4)
+            Text(verbatim: meter.text).fixedSize()
+        }
+        .font(hint).foregroundStyle(tone)
+        .frame(height: 18)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            "\(meter.label == "5h" ? "5-hour limit" : "Weekly limit"), \(Int(meter.level * 100))% used")
+    }
+
+    private func color(_ tone: OverlayContent.Tone) -> Color {
+        switch tone {
+        case .normal: Color(hex: theme.foreground)
+        case .dim: Color(hex: theme.text3)
+        case .accent: Color(hex: theme.accent)
+        case .attention: Color(hex: theme.attention)
+        case .ok: Color(hex: theme.ok)
+        case .warn: Color(hex: theme.warn)
+        case .error: Color(hex: theme.error)
+        }
+    }
+}

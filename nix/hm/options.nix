@@ -248,10 +248,11 @@ let
             "agents"
             "inbox"
             "conversations"
+            "overlay"
           ]
         );
         default = null;
-        description = "On macOS, what the key shows or hides in Strata.app, which then holds the key instead of AeroSpace.";
+        description = "On macOS, what the key shows or hides in Strata.app, which then holds the key instead of AeroSpace. `overlay` shows only while the key is held.";
       };
     };
   };
@@ -790,6 +791,10 @@ in
         {option}`programs.strata.modifier`, that is every strata shortcut:
         set {option}`overlay.holdDelay` to about 300 then, as before this
         option existed.
+
+        Not on macOS, which tells an app of a modifier alone only with the
+        Input Monitoring permission. There the key is
+        `programs.strata.binds.overlay.key` and `.mods`.
       '';
     };
 
@@ -798,9 +803,10 @@ in
       default = 0;
       example = 300;
       description = ''
-        Milliseconds {option}`overlay.key` has to be held before the shade
-        shows. 0 shows it on the key-down. A delay keeps a quick chord on
-        the key from showing the shade; 300 is long enough for most.
+        Milliseconds {option}`overlay.key` (on macOS, `binds.overlay`) has
+        to be held before the shade shows. 0 shows it on the key-down. A
+        delay keeps a quick chord on the key from showing the shade; 300 is
+        long enough for most.
         `overlay.key = "ALT"` with `overlay.holdDelay = 300` is the
         behaviour before these options.
       '';
