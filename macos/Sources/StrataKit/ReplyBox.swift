@@ -21,6 +21,12 @@ struct ReplyBox: NSViewRepresentable {
     var onKey: (_ key: ReplyKey, _ isRepeat: Bool) -> Bool = { _, _ in false }
     /// The text or the caret in it changed.
     var onType: (_ text: String, _ caret: Int) -> Void = { _, _ in }
+    /// Files and images pasted or dropped, and files over the box.
+    var onFiles: ([URL]) -> Void = { _ in }
+    var onImage: (Data, String) -> Void = { _, _ in }
+    var onFilesOver: (Bool) -> Void = { _ in }
+    /// Cmd+Shift+S, or Ctrl+Shift+S as on Linux.
+    var onScale: () -> Void = {}
     /// Sessions that a reference can name.
     var branches: Set<String> = []
     var onFocusChange: (Bool) -> Void
@@ -102,6 +108,10 @@ struct ReplyBox: NSViewRepresentable {
         view.onEscape = onEscape
         view.onCycleMode = onCycleMode
         view.onKey = onKey
+        view.onFiles = onFiles
+        view.onImage = onImage
+        view.onFilesOver = onFilesOver
+        view.onScale = onScale
         view.onFocusChange = onFocusChange
         view.isEditable = !isReadOnly
         let isRenamed = view.branches != branches
@@ -133,6 +143,12 @@ final class ReplyTextView: NSTextView {
     var onEscape: () -> Void = {}
     var onCycleMode: () -> Void = {}
     var onKey: (ReplyKey, Bool) -> Bool = { _, _ in false }
+    var onFiles: ([URL]) -> Void = { _ in }
+    var onImage: (Data, String) -> Void = { _, _ in }
+    var onFilesOver: (Bool) -> Void = { _ in }
+    var onScale: () -> Void = {}
+    /// Another than the clipboard, for the tests.
+    var board = NSPasteboard.general
     var branches: Set<String> = []
     var onFocusChange: (Bool) -> Void = { _ in }
     var onResize: () -> Void = {}
@@ -192,6 +208,9 @@ final class ReplyTextView: NSTextView {
             if !event.isARepeat { onApprove() }
         case (.backTab, _) where flags == .shift, (.tab, _) where flags == .shift:
             if !event.isARepeat { onCycleMode() }
+        case (_, "s") where flags == [.command, .shift] || flags == [.control, .shift],
+            (_, "S") where flags == [.command, .shift] || flags == [.control, .shift]:
+            if !event.isARepeat { onScale() }
         case (_, "\u{1B}"):
             if !event.isARepeat { onEscape() }
         case (_, "u") where flags == .control && isEditable:
@@ -211,6 +230,68 @@ final class ReplyTextView: NSTextView {
         let resigned = super.resignFirstResponder()
         if resigned { onFocusChange(false) }
         return resigned
+    }
+
+    // MARK: Files
+
+    /// Files and an image are attached; anything else is text.
+    override func paste(_ sender: Any?) {
+        guard isEditable else { return }
+        let files = PastedImage.files(board)
+        if !files.isEmpty {
+            onFiles(files)
+        } else if let (data, type) = PastedImage.read(board) {
+            onImage(data, type)
+        } else {
+            super.paste(sender)
+        }
+    }
+
+    /// Or Paste is off for an image, which plain text does not take.
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste) { return isEditable }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { super.acceptableDragTypes + [.fileURL] }
+
+    private func hasFiles(_ drag: any NSDraggingInfo) -> Bool {
+        drag.draggingPasteboard.types?.contains(.fileURL) ?? false
+    }
+
+    override func draggingEntered(_ drag: any NSDraggingInfo) -> NSDragOperation {
+        guard hasFiles(drag) else { return super.draggingEntered(drag) }
+        guard isEditable else { return [] }
+        onFilesOver(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ drag: any NSDraggingInfo) -> NSDragOperation {
+        guard hasFiles(drag) else { return super.draggingUpdated(drag) }
+        return isEditable ? .copy : []
+    }
+
+    override func draggingExited(_ drag: (any NSDraggingInfo)?) {
+        onFilesOver(false)
+        super.draggingExited(drag)
+    }
+
+    override func prepareForDragOperation(_ drag: any NSDraggingInfo) -> Bool {
+        hasFiles(drag) || super.prepareForDragOperation(drag)
+    }
+
+    override func performDragOperation(_ drag: any NSDraggingInfo) -> Bool {
+        guard hasFiles(drag) else { return super.performDragOperation(drag) }
+        onFilesOver(false)
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        let urls = drag.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options)
+        onFiles((urls as? [URL] ?? []).map { ($0 as NSURL).filePathURL ?? $0 })
+        return true
+    }
+
+    override func concludeDragOperation(_ drag: (any NSDraggingInfo)?) {
+        if let drag, hasFiles(drag) { return }
+        super.concludeDragOperation(drag)
     }
 
     /// Makes one change that undo takes back whole.

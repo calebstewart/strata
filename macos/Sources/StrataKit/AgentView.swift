@@ -11,6 +11,7 @@ struct AgentView: View {
     let buttons: WindowButtons
     /// The reply box has the keyboard.
     @State private var isReplying = false
+    @State private var isDropping = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,7 +28,17 @@ struct AgentView: View {
                         CompletionList(completion: model.completion, theme: theme, onPick: model.onFocus)
                     }
                 }
-            Composer(model: model, theme: theme, isFocused: $isReplying, onReply: onReply)
+            Composer(
+                model: model, theme: theme, isFocused: $isReplying, isDropping: $isDropping,
+                onReply: onReply)
+        }
+        .overlay { if isDropping, model.takesFiles { DropHint(theme: theme) } }
+        .dropDestination(for: URL.self) { files, _ in
+            guard model.takesFiles else { return false }
+            model.attach(files)
+            return true
+        } isTargeted: {
+            isDropping = $0
         }
         .background(Color(hex: theme.background))
         .ignoresSafeArea()
@@ -499,6 +510,7 @@ private struct Composer: View {
     @Bindable var model: AgentModel
     let theme: Theme
     @Binding var isFocused: Bool
+    @Binding var isDropping: Bool
     let onReply: (ReplyTextView) -> Void
     @State private var height: CGFloat = 17
 
@@ -510,10 +522,18 @@ private struct Composer: View {
     private var stops: Bool { model.isBusy && !model.isReadOnly && isEmpty }
     private var isEmpty: Bool {
         model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (model.asked != nil || model.chips.isEmpty)
     }
 
     var body: some View {
         VStack(spacing: 4) {
+            if !model.chips.isEmpty, model.agent?.isHosted != false {
+                AttachmentChips(
+                    chips: model.chips, theme: theme, isLocked: model.isReadOnly,
+                    onRemove: model.remove, onFit: model.fit
+                )
+                .padding(.bottom, 4)
+            }
             box
             hints
         }
@@ -529,7 +549,9 @@ private struct Composer: View {
             style: RowStyle(theme), onSubmit: { Task { await model.send() } },
             onApprove: { if let plan = model.plan { Task { await model.answer(plan, approve: true) } } },
             onEscape: model.interrupt, onCycleMode: model.cycleMode, onKey: model.press,
-            onType: model.completion.type, branches: model.completion.branches,
+            onType: model.completion.type, onFiles: model.attach,
+            onImage: { model.attach(image: $0, type: $1) }, onFilesOver: { isDropping = $0 },
+            onScale: model.scaleAll, branches: model.completion.branches,
             onFocusChange: { isFocused = $0 },
             onReady: { view in
                 model.completion.onEdit = { [weak view] in view?.apply($0) }
@@ -623,6 +645,9 @@ private struct Composer: View {
             keys.append(("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan"))
         }
         if model.isBusy { keys.append(("Esc", "stop turn")) }
+        if model.chips.contains(where: { $0.staged.isTooBig && !$0.isFitting }) {
+            keys.append(("Cmd+Shift+S", "scale down"))
+        }
         return keys + [
             ("Shift+Enter", "new line"), ("/", "commands"),
             ("@", model.completion.sessions.isEmpty ? "files" : "files, sessions"), ("Shift+Tab", "mode"),

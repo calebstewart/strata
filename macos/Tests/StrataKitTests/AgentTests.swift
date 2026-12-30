@@ -319,6 +319,10 @@ final class FakeAgents: AgentBackend {
     var tree = WorktreeFiles(files: [])
     var closed: [EndedSession] = []
     var places: [Place] = []
+    var back: [UnsentPrompt] = []
+    var sentFiles: [[String]] = []
+    var staged: [Staged] = []
+    var files: [String] = []
 
     private func call(_ name: String) throws {
         calls.append(name)
@@ -341,11 +345,14 @@ final class FakeAgents: AgentBackend {
         try call("spawn \(start.cwd) \(start.prompt)")
         return "new"
     }
-    func prompt(agent: String, _ text: String) async throws {
+    func prompt(agent: String, _ text: String, attachments: [String]) async throws {
         onPrompt()
+        sentFiles.append(attachments)
         try call("prompt \(agent) \(text)")
     }
-    func unsent(of agent: String) async throws -> [String] { given }
+    func unsent(of agent: String) async throws -> [UnsentPrompt] {
+        given.map { UnsentPrompt(text: $0) } + back
+    }
     func interrupt(agent: String) async throws { try call("interrupt \(agent)") }
     func stop(agent: String) async throws { try call("stop \(agent)") }
     func forget(agent: String) async throws { try call("forget \(agent)") }
@@ -379,6 +386,16 @@ final class FakeAgents: AgentBackend {
         return tree
     }
     func ended(in project: Int) async throws -> [EndedSession] { closed }
+    func attach(_ path: String) async throws -> Staged {
+        files.append(path)
+        guard !staged.isEmpty else { throw CallError(message: "not a file") }
+        return staged.removeFirst()
+    }
+    func fit(_ attachment: String, _ fit: Fit) async throws -> Staged {
+        try call("fit \(attachment) \(fit.rawValue)")
+        return Staged(id: attachment, name: "n", kind: fit == .path ? "file" : "image")
+    }
+    func unstage(_ attachment: String) async throws { try call("unstage \(attachment)") }
     func setDefault(model: String, of project: Int) async throws { try call("default \(project) \(model)") }
     func setDefault(mode: String, of project: Int) async throws { try call("default \(project) \(mode)") }
     func deliver(held key: String, to agent: String) async throws -> String {

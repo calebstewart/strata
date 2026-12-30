@@ -301,3 +301,115 @@ private func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], isRe
         #expect(color == NSColor(hex: Theme().accent))
     }
 }
+
+@Suite struct AttachmentTests {
+    private let backend = FakeAgents()
+    private let model: AgentModel
+
+    init() throws {
+        model = AgentModel(
+            project: Project(id: 2, name: "p", path: "/p"), backend: backend, theme: Theme())
+        model.update([try hosted("a"), try hosted("b")])
+        model.select(.agent("a"))
+    }
+
+    private func attach(_ staged: Staged) async {
+        backend.staged = [staged]
+        let count = model.chips.count
+        model.attach([URL(filePath: "/x")])
+        await until { model.chips.count > count }
+    }
+
+    @Test func filesGoWithoutText() async throws {
+        await attach(Staged(id: "1", kind: "text"))
+        await model.send()
+        #expect(backend.sentFiles == [["1"]])
+        #expect(model.chips.isEmpty)
+        await attach(Staged(id: "2"))
+        backend.refusal = CallError(message: "no host")
+        await model.send()
+        #expect(model.chips.map(\.id) == ["2"])
+    }
+
+    @Test func filesStayWithTheirTab() async throws {
+        backend.staged = [Staged(id: "1")]
+        model.attach([URL(filePath: "/x")])
+        // Nothing goes without it.
+        model.draft = "see it"
+        await model.send()
+        #expect(backend.sentFiles.isEmpty)
+        model.select(.agent("b"))
+        await until { model.staging.isEmpty }
+        #expect(model.chips.isEmpty)
+        model.select(.agent("a"))
+        #expect(model.chips.map(\.id) == ["1"])
+        // Its agent went.
+        backend.staged = [Staged(id: "2")]
+        model.attach([URL(filePath: "/y")])
+        _ = model.conversation(of: "a")
+        model.update([try hosted("b")])
+        await until { model.staging.isEmpty }
+        #expect(model.attached.isEmpty)
+    }
+
+    @Test func anImageTooBigWaitsForAChoice() async throws {
+        await attach(Staged(id: "1", name: "big.png", kind: "image", bytes: 6_500_000, oversize: true))
+        #expect(model.error?.hasPrefix("big.png is over") == true)
+        #expect(Chip.details(model.chips[0].staged) == "6.2 MiB · too big")
+        model.draft = "look"
+        await model.send()
+        #expect(backend.sentFiles.isEmpty)
+        model.scaleAll()
+        await until { !model.chips[0].staged.isTooBig }
+        #expect(backend.calls == ["fit 1 scaled"])
+        await model.send()
+        #expect(backend.sentFiles == [["1"]])
+    }
+
+    @Test func oneThatIsGoneDoesNotHoldPromptsBack() async throws {
+        await attach(Staged(id: "1", oversize: true))
+        backend.refusal = CallError(message: "big.png is gone: attach it again")
+        model.fit(model.chips[0], .path)
+        await until { model.chips.isEmpty }
+        #expect(model.error == "big.png is gone: attach it again")
+    }
+
+    @Test func theyComeBackWithTheirPrompt() async throws {
+        backend.back = [UnsentPrompt(text: "", attachments: [Staged(id: "9")], lost: ["a.txt"])]
+        model.update([try hosted("a", "idle", #","live":{"unsent":[{"uuid":"1"}]}"#)])
+        await until { !model.chips.isEmpty }
+        #expect(model.draft == "")
+        #expect(
+            model.error
+                == "The session ended before taking your reply: its attachments are back. a.txt is no longer attached.")
+    }
+
+    @Test func aPastedImageIsAttached() async throws {
+        let board = NSPasteboard(name: .init("strata-621-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let view = ReplyTextView.make(style: RowStyle(Theme()))
+        view.board = board
+        view.onImage = { [model] in model.attach(image: $0, type: $1) }
+        view.onFiles = model.attach
+        let image = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        board.clearContents()
+        board.setData(image.tiffRepresentation, forType: .tiff)
+        backend.staged = [Staged(id: "1", kind: "image")]
+        view.paste(nil)
+        await until { !model.chips.isEmpty }
+        let path = try #require(backend.files.first)
+        #expect(path.hasSuffix("/Pasted image.png"))
+        // The daemon has its own copy.
+        #expect(!FileManager.default.fileExists(atPath: path))
+        // A copied file, which also has its name as text.
+        board.clearContents()
+        board.writeObjects([URL(filePath: "/etc/hosts") as NSURL])
+        backend.staged = [Staged(id: "2")]
+        view.paste(nil)
+        await until { model.chips.count == 2 }
+        #expect(backend.files.last?.hasSuffix("/etc/hosts") == true)
+        #expect(view.string == "")
+    }
+}
