@@ -15,6 +15,9 @@ public nonisolated struct Project: Codable, Equatable, Sendable, Identifiable {
     public var home: Bool
     /// Which of the theme's project colours it has, while it is open.
     public var color: Int?
+    /// What its new sessions start on, unless one is picked.
+    public var defaultModel: String?
+    public var defaultPermissionMode: String?
 
     public init(
         id: Int, name: String, path: String, open: Bool = true, active: Bool = false,

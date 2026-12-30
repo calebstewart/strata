@@ -141,6 +141,14 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
         // Or the window would be as big as its text.
         view.sizingOptions = []
         contentView = view
+        model.onBypass = { [weak self] title in
+            guard let self else { return false }
+            return await ModeQuestions.bypass(for: title, on: self)
+        }
+        model.onOtherModel = { [weak self] current in
+            guard let self else { return nil }
+            return await ModeQuestions.model(current, on: self)
+        }
         model.onFocus = { [weak self] in
             self?.focusReply()
             self?.onLook()

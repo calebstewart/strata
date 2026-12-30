@@ -312,6 +312,9 @@ final class FakeAgents: AgentBackend {
     var failsApproval = false
     var onPrompt: () -> Void = {}
     var onSpawn: () -> Void = {}
+    var starts: [AgentStart] = []
+    var applied = "session"
+    var onMode: () -> Void = {}
 
     private func call(_ name: String) throws {
         calls.append(name)
@@ -328,9 +331,10 @@ final class FakeAgents: AgentBackend {
         try self.call("whole \(call)")
         return whole ?? FullCall()
     }
-    func spawn(in directory: String, prompt: String) async throws -> String {
+    func spawn(_ start: AgentStart) async throws -> String {
         onSpawn()
-        try call("spawn \(directory) \(prompt)")
+        starts.append(start)
+        try call("spawn \(start.cwd) \(start.prompt)")
         return "new"
     }
     func prompt(agent: String, _ text: String) async throws {
@@ -353,6 +357,17 @@ final class FakeAgents: AgentBackend {
         if failsApproval { throw CallError.disconnected }
         return Approval(pullRequest: true, codeReview: false, custom: false)
     }
+    func set(model: String, of agent: String) async throws -> Applied {
+        try call("model \(agent) \(model)")
+        return Applied(model: model, applied: applied)
+    }
+    func set(mode: String, of agent: String, confirmed: Bool) async throws -> Applied {
+        onMode()
+        try call("mode \(agent) \(mode)" + (confirmed ? " confirmed" : ""))
+        return Applied(mode: mode, applied: applied)
+    }
+    func setDefault(model: String, of project: Int) async throws { try call("default \(project) \(model)") }
+    func setDefault(mode: String, of project: Int) async throws { try call("default \(project) \(mode)") }
     func deliver(held key: String, to agent: String) async throws -> String {
         try call("deliver \(key) \(agent)")
         return delivery

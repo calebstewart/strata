@@ -15,6 +15,8 @@ struct ReplyBox: NSViewRepresentable {
     /// Cmd+Enter, or Ctrl+Enter as on Linux.
     var onApprove: () -> Void
     var onEscape: () -> Void
+    /// Shift+Tab.
+    var onCycleMode: () -> Void = {}
     var onFocusChange: (Bool) -> Void
     /// Gives the window its text view, to focus.
     var onReady: (ReplyTextView) -> Void
@@ -75,6 +77,7 @@ struct ReplyBox: NSViewRepresentable {
         view.onSubmit = onSubmit
         view.onApprove = onApprove
         view.onEscape = onEscape
+        view.onCycleMode = onCycleMode
         view.onFocusChange = onFocusChange
         view.isEditable = !isReadOnly
         if view.string != text {
@@ -90,6 +93,7 @@ final class ReplyTextView: NSTextView {
     var onSubmit: () -> Void = {}
     var onApprove: () -> Void = {}
     var onEscape: () -> Void = {}
+    var onCycleMode: () -> Void = {}
     var onFocusChange: (Bool) -> Void = { _ in }
     var onResize: () -> Void = {}
     private var style: RowStyle?
@@ -145,6 +149,8 @@ final class ReplyTextView: NSTextView {
         case (.carriageReturn, _) where flags == .command || flags == .control,
             (.enter, _) where flags == .command || flags == .control:
             if !event.isARepeat { onApprove() }
+        case (.backTab, _) where flags == .shift, (.tab, _) where flags == .shift:
+            if !event.isARepeat { onCycleMode() }
         case (_, "\u{1B}"):
             if !event.isARepeat { onEscape() }
         case (_, "u") where flags == .control && isEditable:

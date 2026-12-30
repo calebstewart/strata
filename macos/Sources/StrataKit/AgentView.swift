@@ -16,8 +16,8 @@ struct AgentView: View {
             SessionHeader(model: model, theme: theme)
             if let agent = model.agent {
                 StatusStrip(
-                    agent: agent, theme: theme, onStop: model.interrupt,
-                    onResume: model.resumeAtReset)
+                    agent: agent, theme: theme, controls: ModelMode(model: model, theme: theme),
+                    onStop: model.interrupt, onResume: model.resumeAtReset)
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
             Composer(model: model, theme: theme, onReply: onReply)
@@ -30,15 +30,18 @@ struct AgentView: View {
         if let id = model.agent?.id {
             ConversationHost(list: model.conversation(of: id).list)
         } else if model.selected == .new {
-            Text(
-                """
-                Type a prompt below and press Enter to start an agent in \(model.name). It works in \
-                its own git worktree, on a branch of its own, and keeps working when this window is \
-                closed.
-                """
-            )
-            .font(.system(size: 14))
-            .foregroundStyle(Color(hex: theme.text2))
+            VStack(alignment: .leading, spacing: 12) {
+                Text(
+                    """
+                    Type a prompt below and press Enter to start an agent in \(model.name). It works in \
+                    its own git worktree, on a branch of its own, and keeps working when this window is \
+                    closed.
+                    """
+                )
+                .font(.system(size: 14))
+                .foregroundStyle(Color(hex: theme.text2))
+                StartsWith(model: model, theme: theme)
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, ConversationList.margin)
             .padding(.top, 24)
@@ -321,6 +324,7 @@ private struct SessionHeader: View {
 private struct StatusStrip: View {
     let agent: Agent
     let theme: Theme
+    let controls: ModelMode
     let onStop: () -> Void
     let onResume: (Bool) -> Void
     @State private var showsTodos = false
@@ -369,11 +373,12 @@ private struct StatusStrip: View {
             .fixedSize()
             Text(status.detail).foregroundStyle(Color(hex: theme.text2)).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if !status.isHandedOff { controls.fixedSize().layoutPriority(2) }
             // Beside other windows there may not be room for all of it.
             ViewThatFits(in: .horizontal) {
-                figures(status, chips: true, stats: true)
-                figures(status, chips: true, stats: false)
-                figures(status, chips: false, stats: false)
+                figures(status, context: true, stats: true)
+                figures(status, context: true, stats: false)
+                figures(status, context: false, stats: false)
             }
             .layoutPriority(1)
         }
@@ -384,16 +389,9 @@ private struct StatusStrip: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func figures(_ status: AgentStatus, chips: Bool, stats: Bool) -> some View {
+    private func figures(_ status: AgentStatus, context isShown: Bool, stats: Bool) -> some View {
         HStack(spacing: 12) {
-            if chips, !status.isHandedOff {
-                HStack(spacing: 4) {
-                    chip(AgentStatus.model(agent.model))
-                    chip(Self.modes[agent.permissionMode ?? "default"] ?? agent.permissionMode ?? "",
-                        warns: ["auto", "bypassPermissions"].contains(agent.permissionMode))
-                }
-            }
-            if let context = status.context { self.context(context) }
+            if isShown, let context = status.context { self.context(context) }
             if stats, !status.stats.isEmpty {
                 Text((status.context == nil ? "" : "· ") + status.stats)
                     .foregroundStyle(Color(hex: theme.text3)).monospacedDigit()
@@ -409,22 +407,6 @@ private struct StatusStrip: View {
             }
         }
         .fixedSize()
-    }
-
-    private static let modes = [
-        "default": "Ask", "acceptEdits": "Accept edits", "plan": "Plan", "auto": "Auto",
-        "dontAsk": "Don't ask", "bypassPermissions": "Bypass",
-    ]
-
-    private func chip(_ text: String, warns: Bool = false) -> some View {
-        let color = Color(hex: warns ? theme.warn : theme.text2)
-        return Text(text).foregroundStyle(color)
-            .padding(.horizontal, 8).padding(.vertical, 2)
-            .background(warns ? color.opacity(0.12) : .clear, in: .rect(cornerRadius: 4))
-            .overlay {
-                RoundedRectangle(cornerRadius: 4)
-                    .strokeBorder(warns ? color : Color(hex: theme.surfaceHigh))
-            }
     }
 
     private func context(_ percent: Int) -> some View {
@@ -539,7 +521,8 @@ private struct Composer: View {
             text: $model.draft, height: $height, tab: model.selected, isReadOnly: model.isReadOnly,
             style: RowStyle(theme), onSubmit: { Task { await model.send() } },
             onApprove: { if let plan = model.plan { Task { await model.answer(plan, approve: true) } } },
-            onEscape: model.interrupt, onFocusChange: { isFocused = $0 }, onReady: onReply
+            onEscape: model.interrupt, onCycleMode: model.cycleMode, onFocusChange: { isFocused = $0 },
+            onReady: onReply
         )
         .overlay(alignment: .topLeading) {
             if model.draft.isEmpty {
@@ -599,10 +582,11 @@ private struct Composer: View {
                     key("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan")
                 }
                 key("Shift+Enter", "new line")
+                key("Shift+Tab", "mode")
                 if model.isBusy { key("Esc", "stop turn") }
             }
             Spacer(minLength: 0)
-            Text(model.error ?? status)
+            Text(model.error ?? model.note ?? status)
                 .foregroundStyle(Color(hex: model.error == nil ? theme.text3 : theme.error))
                 .truncationMode(.tail)
                 .help(model.error ?? "")
