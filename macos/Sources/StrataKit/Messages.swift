@@ -72,6 +72,14 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
         var name: String?
     }
 
+    /// How a card the user answered ended, as strata told the agent.
+    nonisolated struct Receipt: Decodable, Equatable, Sendable {
+        var status: String
+        /// It went as asked.
+        var ok: Bool
+        var text: String
+    }
+
     /// A number or a string, by where it comes from.
     nonisolated struct Number: Codable, Hashable, Sendable {
         var text: String
@@ -104,6 +112,7 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
     var via: String?
     var strata: String?
     var attachments: [Attachment]?
+    var receipts: [Receipt]?
 
     // A tool call and its result.
     var toolUseId: String?

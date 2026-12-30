@@ -298,7 +298,7 @@ import Testing
         model.tab()
         await model.settled()
         #expect(model.scope.label == "all")
-        #expect(model.rows.map(\.id) == ["hit a"])
+        #expect(model.rows.map(\.id) == ["hit a", "idea 4"])
         #expect(model.rows.first?.positions == [0, 1, 2, 3])
         #expect(model.rows.first?.entry.hint.hasPrefix("beta · title · ") == true)
         await model.choose()
@@ -306,6 +306,36 @@ import Testing
         #expect(opened.all == ["2 a"])
         // The order is the daemon's: what is chosen has no say.
         #expect(backend.recorded.isEmpty)
+    }
+
+    @Test func aParkedIdeaIsResumedInItsProjectsTab() async throws {
+        backend.hits = [
+            "@2": [
+                try decode(
+                    #"{"kind":"idea","agent":null,"idea":4,"project":2,"projectName":"beta","title":"Idea","matched":"recent","excerpt":"","marks":[],"at":0,"state":"parked"}"#
+                )
+            ]
+        ]
+        model.toggle(.conversations)
+        await model.settled()
+        backend.failure = CallError(message: "started already")
+        await model.choose()
+        #expect(model.isOpen && model.message == "started already")
+        backend.failure = nil
+        await model.choose()
+        #expect(backend.intakes == ["resume 4"])
+        #expect(opened.all == ["2 in"])
+        #expect(!model.isOpen && backend.recorded.isEmpty)
+    }
+
+    @Test func eachProjectHasItsIntake() async {
+        model.open()
+        await model.settled()
+        #expect(rows("intake ").map(\.label) == ["Project intake in beta", "Project intake in alpha"])
+        await model.choose("intake 2")
+        #expect(backend.intakes == ["open 2"])
+        #expect(opened.all == ["2 in"])
+        #expect(backend.recorded == ["action intake:/b"])
     }
 
     @Test func whatIsTypedLastIsSearched() async throws {

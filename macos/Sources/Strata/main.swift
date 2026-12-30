@@ -109,7 +109,6 @@ inbox.onOpenChange = { open in
         inboxPanel.orderOut(nil)
     }
 }
-notices?.onOpenIntake = { inbox.open(at: $0) }
 agentWindows.onNoProject = { inbox.toggle() }
 inbox.onOpenProject = { try await daemon.show(project: $0) }
 inbox.onOpenSession = { project, agent in

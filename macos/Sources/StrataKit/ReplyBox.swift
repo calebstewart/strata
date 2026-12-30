@@ -14,6 +14,8 @@ struct ReplyBox: NSViewRepresentable {
     var onSubmit: () -> Void
     /// Cmd+Enter, or Ctrl+Enter as on Linux.
     var onApprove: () -> Void
+    /// The same with Shift.
+    var onBackground: () -> Void = {}
     var onEscape: () -> Void
     /// Shift+Tab.
     var onCycleMode: () -> Void = {}
@@ -110,6 +112,7 @@ struct ReplyBox: NSViewRepresentable {
         context.coordinator.box = self
         view.onSubmit = onSubmit
         view.onApprove = onApprove
+        view.onBackground = onBackground
         view.onEscape = onEscape
         view.onCycleMode = onCycleMode
         view.onKey = onKey
@@ -148,6 +151,7 @@ struct ReplyBox: NSViewRepresentable {
 final class ReplyTextView: NSTextView {
     var onSubmit: () -> Void = {}
     var onApprove: () -> Void = {}
+    var onBackground: () -> Void = {}
     var onEscape: () -> Void = {}
     var onCycleMode: () -> Void = {}
     var onKey: (ReplyKey, Bool) -> Bool = { _, _ in false }
@@ -234,6 +238,9 @@ final class ReplyTextView: NSTextView {
         case (.carriageReturn, _) where flags == .command || flags == .control,
             (.enter, _) where flags == .command || flags == .control:
             if !event.isARepeat { onApprove() }
+        case (.carriageReturn, _) where flags == [.command, .shift] || flags == [.control, .shift],
+            (.enter, _) where flags == [.command, .shift] || flags == [.control, .shift]:
+            if !event.isARepeat { onBackground() }
         case (.backTab, _) where flags == .shift, (.tab, _) where flags == .shift:
             if !event.isARepeat { onCycleMode() }
         case (_, "s") where flags == [.command, .shift] || flags == [.control, .shift],

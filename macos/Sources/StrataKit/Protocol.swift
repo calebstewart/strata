@@ -164,6 +164,8 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
     var resumeAt: Double?
     /// It is done, and its work was not reviewed since.
     var awaitingReview: Bool?
+    /// The session it proposes.
+    var proposal: Proposal?
     var live: Live?
 
     var isFinished: Bool { awaitingReview ?? false }
@@ -178,7 +180,9 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
 
 /// The parts of the daemon's state the app follows.
 public nonisolated struct Parts: Decodable, Sendable {
-    public static let names = ["projects", "aerospace", "timers", "ringing", "agents", "agentRequests", "awake"]
+    public static let names = [
+        "projects", "aerospace", "timers", "ringing", "agents", "agentRequests", "awake", "intake",
+    ]
 
     public var projects: [Project]?
     public var aerospace: AeroSpace?
@@ -188,6 +192,8 @@ public nonisolated struct Parts: Decodable, Sendable {
     /// What hosted agents wait on the user for, oldest first.
     public var agentRequests: [Item.Request]?
     public var awake: Awake?
+    /// Each project's intake conversation.
+    public var intake: [Intake]?
 }
 
 /// An entry to rank, and where one ranked.

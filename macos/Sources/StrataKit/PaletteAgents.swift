@@ -29,6 +29,7 @@ public nonisolated struct Hit: Decodable, Equatable, Sendable {
     /// `session`, or `idea`, a parked one.
     var kind: String
     var agent: String?
+    var idea: Int?
     var project: Int?
     var projectName: String?
     var title: String?
@@ -161,7 +162,8 @@ extension Daemon {
 
 extension Entry {
     /// "Go to" every session, those that wait for the user first. One in no
-    /// project has nowhere to go to, and intake conversations have no tab.
+    /// project has nowhere to go to, and intake conversations have rows of
+    /// their own.
     static func sessions(_ agents: [Agent]) -> [Entry] {
         let listed = agents.filter { !($0.intake ?? false) }
         return (listed.filter(\.needsYou) + listed.filter { !$0.needsYou }).compactMap { agent in
@@ -200,6 +202,16 @@ extension Entry {
         }
     }
 
+    /// Each project's own tab.
+    static func intakes(_ projects: [Project]) -> [Entry] {
+        let projects = projects.filter { !$0.home }
+        return (projects.filter(\.active) + projects.filter { !$0.active }).map {
+            Entry(
+                .intake($0), "Project intake in \($0.name)",
+                extra: "intake orchestrator propose idea plan \($0.path)", hint: "agent")
+        }
+    }
+
     init(_ closed: ClosedSession) {
         self.init(
             .reopen(closed),
@@ -211,7 +223,7 @@ extension Entry {
 
     static let conversations = Entry(
         .conversations, "Search conversations…",
-        extra: "search conversations history sessions transcripts said find past", hint: "agents")
+        extra: "search conversations history sessions transcripts said find past ideas", hint: "agents")
 
     /// `isAll`: found in every project.
     init(_ hit: Hit, tone: Session.Tone?, isAll: Bool, now: Date) {
