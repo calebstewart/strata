@@ -10,9 +10,6 @@ public nonisolated struct Design: Decodable, Equatable, Sendable {
         var openedAt: Double
     }
 
-    /// Only that it is there: one that changes is another.
-    nonisolated struct Note: Decodable, Equatable, Sendable { var id: Int }
-
     var design: Int
     var designTitle: String
     var agent: String
@@ -31,6 +28,7 @@ public nonisolated struct Design: Decodable, Equatable, Sendable {
     var approved: Bool
     /// A plan's page: the request it was written from.
     var planRequest: Int?
+    /// Those not sent yet, oldest first.
     var notes: [Note]
 }
 
@@ -51,7 +49,7 @@ public nonisolated struct DesignRecord: Decodable, Equatable, Sendable {
 }
 
 /// What is asked of the daemon about designs.
-public protocol DesignBackend: AnyObject {
+public protocol DesignBackend: DesignNoteBackend {
     /// Most recently opened first, of every agent without one.
     func designs(of agent: String?) async throws -> [DesignRecord]
     func open(design: Int, of agent: String) async throws
@@ -144,8 +142,25 @@ public final class ShownDesigns {
     private(set) var loaded: [String: Double] = [:]
     /// The agents whose design has a window that is not minimised.
     private(set) var windows: Set<String> = []
+    /// The agents on whose design a note is being written that is not saved.
+    private(set) var writing: Set<String> = []
+    /// What was being written on designs that went, by design.
+    private(set) var kept: [Int: KeptNote] = [:]
 
     public init() {}
+
+    func set(writing isWriting: Bool, for agent: String) {
+        if isWriting != writing.contains(agent) { writing.formSymmetricDifference([agent]) }
+    }
+
+    func keep(_ note: KeptNote) { kept[note.design] = note }
+
+    func takeKept(of design: Int) -> KeptNote? { kept[design] == nil ? nil : kept.removeValue(forKey: design) }
+
+    /// It was saved after all.
+    func forget(_ card: UUID) {
+        if let design = kept.first(where: { $0.value.draft.card == card })?.key { kept[design] = nil }
+    }
 
     public func update(_ parts: Parts) {
         if let designs = parts.designs, designs != all {

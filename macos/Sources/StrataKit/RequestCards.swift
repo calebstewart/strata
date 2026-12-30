@@ -310,6 +310,12 @@ struct RequestCard: View {
             .foregroundStyle(Color(hex: theme.text3))
         }
         let what = model.isOwnDesign ? "design" : "plan"
+        let notes = model.notes.count
+        if notes > 0 {
+            small(
+                "\(notes == 1 ? "1 note" : "\(notes) notes") on the \(what). "
+                    + "\(model.isOwnDesign ? "Keep designing" : "Keep planning") sends them with your reply; Approve sends them with the approval.", theme.text3)
+        }
         if let why = model.whyNot { small(why, theme.text3) }
         Flow {
             switch model.kind {
@@ -317,7 +323,10 @@ struct RequestCard: View {
                 if model.hidesPage {
                     CardButton(title: "Show \(what)", theme: theme) { model.showPlan() }
                 }
-                CardButton(title: "Approve \(what)", isPrimary: true, theme: theme) { model.onPlan(true) }
+                CardButton(
+                    title: "Approve" + (notes == 0 ? " " + what : AgentModel.with(notes: notes)), isPrimary: true,
+                    theme: theme
+                ) { model.onPlan(true) }
                     .disabled(!model.canApprove)
                 CardButton(title: model.isOwnDesign ? "Keep designing" : "Keep planning", theme: theme) {
                     model.onPlan(false)

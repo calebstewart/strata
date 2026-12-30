@@ -585,7 +585,7 @@ private struct Composer: View {
     private var stops: Bool { model.isBusy && !model.isReadOnly && isEmpty }
     private var isEmpty: Bool {
         model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (model.asked != nil || model.chips.isEmpty)
+            && (model.asked != nil || model.chips.isEmpty) && !model.sendsNotesAlone
     }
 
     var body: some View {
@@ -604,7 +604,10 @@ private struct Composer: View {
                 )
                 .padding(.bottom, 4)
             }
-            box
+            VStack(spacing: -1) {
+                if !notes.isEmpty { notes }
+                box
+            }
             hints
         }
         .padding(.horizontal, 16)
@@ -613,13 +616,20 @@ private struct Composer: View {
         .overlay(alignment: .top) { Line(theme: theme) }
     }
 
+    private var notes: NotesBar {
+        NotesBar(
+            groups: model.noteGroups, isWriting: model.isWritingNote, kept: model.keptNotes,
+            clearsByKey: model.draft.isEmpty && !model.isReadOnly, isLocked: model.isReadOnly, theme: theme,
+            onTake: model.take, onDrop: model.drop)
+    }
+
     private var box: some View {
         ReplyBox(
             text: $model.draft, height: $height, tab: model.selected, isReadOnly: model.isReadOnly,
             style: RowStyle(theme), onSubmit: { Task { await model.send() } },
             onApprove: { model.approve(inBackground: false) },
             onBackground: { model.approve(inBackground: true) },
-            onEscape: model.escape, onCycleMode: model.cycleMode, onKey: model.press,
+            onEscape: model.escape, onClearNotes: model.clearNotes, onCycleMode: model.cycleMode, onKey: model.press,
             onType: model.completion.type, onFiles: model.attach,
             onImage: { model.attach(image: $0, type: $1) }, onFilesOver: { isDropping = $0 },
             onScale: model.scaleAll, isAway: model.queue.hasKeys, onClick: model.queue.leave,
@@ -642,8 +652,11 @@ private struct Composer: View {
         .padding(.vertical, 14)
         .overlay(alignment: .bottomTrailing) { button.padding(8) }
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color(hex: isFocused && !model.queue.hasKeys ? tone : theme.surfaceHigh))
+            let top: CGFloat = notes.isEmpty ? 8 : 0
+            UnevenRoundedRectangle(
+                topLeadingRadius: top, bottomLeadingRadius: 8, bottomTrailingRadius: 8, topTrailingRadius: top
+            )
+            .strokeBorder(Color(hex: isFocused && !model.queue.hasKeys ? tone : theme.surfaceHigh))
         }
     }
 
@@ -732,7 +745,11 @@ private struct Composer: View {
         }
         var keys = [("Enter", sends)]
         if let plan = model.plan {
-            keys.append(("Cmd+Enter", plan.isOwnDesign ? "approve design" : "approve plan"))
+            keys.append(
+                (
+                    "Cmd+Enter",
+                    !plan.notes.isEmpty ? "approve with notes" : plan.isOwnDesign ? "approve design" : "approve plan"
+                ))
         } else if let card = model.card {
             keys.append(("Cmd+Enter", card.issue == nil ? "start the proposal" : "start the issue"))
         }
@@ -756,9 +773,10 @@ private struct Composer: View {
     /// What Enter does.
     private var sends: String {
         if model.selected == .new { return model.closed.row != nil && isEmpty ? "reopen" : "start" }
-        guard let asked = model.asked else { return "send" }
+        let notes = AgentModel.with(notes: model.noteCount)
+        guard let asked = model.asked else { return "send" + notes }
         return asked.kind == .question
-            ? "answer" : asked.isOwnDesign ? "keep designing" : "keep planning"
+            ? "answer" : (asked.isOwnDesign ? "keep designing" : "keep planning") + notes
     }
 
     private var status: String {

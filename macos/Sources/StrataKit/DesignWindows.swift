@@ -53,7 +53,8 @@ public final class DesignWindows {
     public func update(connected: Bool) {
         // They stay: the pages are files, and the daemon will have them again.
         isConnected = connected
-        if connected { mayBeOpen = true }
+        guard connected else { return }
+        mayBeOpen = true
     }
 
     /// After `designs` was given the same.
@@ -61,7 +62,8 @@ public final class DesignWindows {
         if let projects = parts.projects { self.projects = projects }
         guard parts.designs != nil || parts.projects != nil else { return }
         for (agent, opened) in closed where designs.all[agent]?.lastOpenedAt != opened { closed[agent] = nil }
-        if parts.designs != nil, mayBeOpen {
+        let isBack = parts.designs != nil && mayBeOpen
+        if isBack {
             mayBeOpen = false
             for agent in closed.keys { close(agent) }
         }
@@ -78,6 +80,8 @@ public final class DesignWindows {
                 show(design, in: project)
             }
         }
+        // Not before it said which design is shown: an answer goes to that.
+        if isBack { for window in windows.values { window.model.notes.reconnected() } }
     }
 
     /// Brings an agent's design to the front. Whether it has one.
@@ -182,7 +186,28 @@ final class DesignWindow: NSWindow, NSWindowDelegate {
         if title != model.title { title = model.title }
     }
 
-    func windowWillClose(_ notification: Notification) { onClose() }
+    /// Closing it closes the design, which drops the notes that were not sent.
+    func windowShouldClose(_ window: NSWindow) -> Bool {
+        guard let loss = model.notes.loss else { return true }
+        guard attachedSheet == nil else { return false }
+        let question = NSAlert()
+        question.messageText = "Close this design?"
+        question.informativeText = loss
+        question.addButton(withTitle: "Keep Open")
+        let close = question.addButton(withTitle: "Close and Lose Them")
+        close.hasDestructiveAction = true
+        question.buttons[0].keyEquivalent = "\u{1B}"
+        question.beginSheetModal(for: self) { [weak self] answer in
+            guard let self, answer == .alertSecondButtonReturn else { return }
+            model.notes.discard()
+            self.close()
+        }
+        return false
+    }
+    func windowWillClose(_ notification: Notification) {
+        if let attachedSheet { endSheet(attachedSheet) }
+        onClose()
+    }
     func windowDidMiniaturize(_ notification: Notification) { onMinimize(true) }
     func windowDidDeminiaturize(_ notification: Notification) { onMinimize(false) }
     func windowWillEnterFullScreen(_ notification: Notification) { buttons.width = 16 }

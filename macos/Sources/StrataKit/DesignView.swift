@@ -27,8 +27,13 @@ struct DesignView: View {
     var body: some View {
         VStack(spacing: 0) {
             DesignHeader(model: model, theme: theme, buttons: buttons)
-            page.frame(maxWidth: .infinity, maxHeight: .infinity)
-            footer
+            // A stack, or another page would come with another card, which
+            // has nothing to undo.
+            ZStack { page }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Also without a page: what is typed in it stays.
+                .overlay { NoteLayer(notes: model.notes, theme: theme) }
+                .clipped()
+            DesignFooter(model: model, theme: theme)
         }
         .background(Color(hex: theme.background))
         .ignoresSafeArea()
@@ -48,23 +53,6 @@ struct DesignView: View {
             Color.clear
         }
     }
-
-    private var footer: some View {
-        HStack(spacing: 12) {
-            Text(verbatim: model.status ?? "")
-                .foregroundStyle(Color(hex: theme.error)).truncationMode(.tail)
-                .help(model.status ?? "")
-            Spacer(minLength: 0)
-            Text("Cmd+R reload  ·  Cmd+W close").foregroundStyle(Color(hex: theme.text3))
-                .fixedSize()
-        }
-        .font(hint)
-        .lineLimit(1)
-        .padding(.horizontal, 16)
-        .frame(height: 32)
-        .background(Color(hex: theme.surface))
-        .overlay(alignment: .top) { Color(hex: theme.surfaceHigh).frame(height: 1) }
-    }
 }
 
 private struct DesignHeader: View {
@@ -74,6 +62,7 @@ private struct DesignHeader: View {
     @State private var showsRevisions = false
     /// Beside other windows there is not room for all of it.
     @State private var isWide = true
+    @State private var isNarrow = false
 
     private var design: Design { model.design }
 
@@ -104,6 +93,7 @@ private struct DesignHeader: View {
         .padding(.trailing, 16)
         .frame(height: 52)
         .onGeometryChange(for: Bool.self) { $0.size.width >= 860 } action: { isWide = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 660 } action: { isNarrow = $0 }
         .background(Color(hex: theme.surface))
         .overlay(alignment: .bottom) { Color(hex: theme.surfaceHigh).frame(height: 1) }
     }
@@ -145,15 +135,22 @@ private struct DesignHeader: View {
                     .font(hint).foregroundStyle(Color(hex: theme.text3))
             }
             if !design.remote {
-                Button(isWide ? "Allow" : "Allow remote", action: model.allowRemote)
+                Button(isWide || isNarrow ? "Allow" : "Allow remote", action: model.allowRemote)
                     .help("Let this design load from the network: images, scripts, fonts and data.")
             }
-            if model.changes > 0 {
-                Toggle("Changes", isOn: Binding { model.showsChanges } set: { _ in model.toggleChanges() })
+            if model.notes.places.changes > 0 {
+                Toggle("Changes", isOn: Bindable(model.notes).showsChanges)
                     .toggleStyle(.button)
                     .help("Outline what changed in rev \(design.rev)")
             }
-            Button("Reload") { model.reload() }
+            ModePicker(notes: model.notes, isNarrow: isNarrow)
+            Button {
+                model.reload()
+            } label: {
+                if isNarrow { Image(systemName: "arrow.clockwise") } else { Text("Reload") }
+            }
+            .accessibilityLabel("Reload")
+            .help("Reload (⌘R)")
         }
         .controlSize(.small)
         .fixedSize()

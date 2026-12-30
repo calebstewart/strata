@@ -12,9 +12,7 @@ final class DesignModel {
     let agent: String
     private(set) var design: Design
     var project: String?
-    /// The blocks changed in this revision are outlined.
-    private(set) var showsChanges = false
-    private(set) var changes = 0
+    let notes: DesignNotes
     /// Why the page is not there.
     private(set) var problem: String?
     /// What did not work, for the footer.
@@ -36,6 +34,7 @@ final class DesignModel {
         self.backend = backend
         self.shown = shown
         self.theme = theme
+        notes = DesignNotes(design, backend: backend, shown: shown, theme: theme)
         reload()
     }
 
@@ -43,6 +42,7 @@ final class DesignModel {
         let old = self.design
         guard design != old else { return }
         self.design = design
+        notes.update(design)
         if design.file != old.file || design.worktree != old.worktree || design.remote != old.remote
             || design.rev != old.rev || design.lastOpenedAt != old.lastOpenedAt
         {
@@ -67,12 +67,15 @@ final class DesignModel {
         loading?.cancel()
         watch = nil
         page = nil
+        notes.end()
         shown.set(loaded: nil, for: agent)
     }
 
     private func load() async {
         let design = design
         if place == nil { place = await page?.scrolled() }
+        // Or what was just typed in it goes with it.
+        await page?.flush()
         guard !Task.isCancelled else { return }
         // Before it is read, or a change right after would be missed.
         watch = FileWatch(design.file) { [weak self] in self?.reload(after: Self.settling) }
@@ -90,15 +93,15 @@ final class DesignModel {
             guard let page else { return }
             problem = nil
             self.page = page
-            switch await page.show(text, at: place) {
+            notes.unplace()
+            notes.show(on: page)
+            switch await page.show(text, at: place, of: design.design) {
             case .replaced: return
             case .failed(let why): throw DesignFile.Refusal(why: why)
             case .shown: place = nil
             }
             guard !Task.isCancelled else { return }
-            changes = await page.changes(in: design.rev)
-            if showsChanges { await page.outline(design.rev, theme.attention) }
-            guard !Task.isCancelled, problem == nil else { return }
+            guard problem == nil else { return }
             shown.set(loaded: design.lastOpenedAt, for: agent)
         } catch {
             guard !Task.isCancelled else { return }
@@ -126,7 +129,8 @@ final class DesignModel {
     private func fail(_ why: String) {
         problem = why
         page = nil
-        changes = 0
+        notes.unplace()
+        notes.show(on: nil)
         shown.set(loaded: nil, for: agent)
     }
 
@@ -134,11 +138,6 @@ final class DesignModel {
 
     func allowRemote() {
         attempt { [agent] in try await $0.allowRemote(of: agent) }
-    }
-
-    func toggleChanges() {
-        showsChanges.toggle()
-        Task { await page?.outline(showsChanges ? design.rev : nil, theme.attention) }
     }
 
     private func attempt(_ call: @escaping @MainActor (any DesignBackend) async throws -> Void) {

@@ -118,6 +118,9 @@ nonisolated struct RowContent: @unchecked Sendable {
 
     var text: NSAttributedString
     var shape = Shape.plain
+    /// How much of the text folds when it is long, from its start. All of it,
+    /// unless something else follows.
+    var folds: Int?
     /// How much of the row's width it may take.
     var share: CGFloat = 1
     /// What the row's copy button copies.
@@ -161,9 +164,11 @@ nonisolated struct RowWriter: Sendable {
             }
             if context.isBrief {
                 brief(item, on: page, context, open: open)
-            } else if item.text?.isEmpty == false || (item.receipts ?? []).isEmpty {
+            } else if item.text?.isEmpty == false || (item.receipts ?? []).isEmpty && item.designNotes == nil {
                 markdown(item, on: page, context)
             }
+            let folds = item.designNotes == nil ? nil : page.text.length
+            if let sent = item.designNotes { notes(sent, on: page) }
             let notes = [item.via == "phone" ? "from phone" : nil, strataLine(item.strata)]
             for note in notes.compactMap(\.self) { page.line(note, style.hint, style.text3) }
             for receipt in item.receipts ?? [] {
@@ -181,7 +186,7 @@ nonisolated struct RowWriter: Sendable {
                             ]))
                 }
             }
-            return RowContent(text: page.text, shape: .bubble, share: 0.8, copy: item.text)
+            return RowContent(text: page.text, shape: .bubble, folds: folds, share: 0.8, copy: copied(item))
         case .reply:
             markdown(item, on: page, context)
             return RowContent(text: page.text, share: 0.92, copy: item.text, copyBelow: true)
@@ -316,6 +321,25 @@ nonisolated struct RowWriter: Sendable {
                 open ? "show less" : "… \(more) more \(more == 1 ? "line" : "lines")", style.label,
                 style.text3, action: .toggle(item.id))
         }
+    }
+
+    /// The notes a prompt carried, each in a box (shell/agents/PromptNotes.qml).
+    private func notes(_ sent: Item.SentNotes, on page: Page) {
+        page.line(sent.heading, style.hint, style.attention, isCut: true)
+        for (index, note) in sent.notes.enumerated() {
+            let box = detailBox(top: 4)
+            box.stroke = style.attention.withAlphaComponent(0.45)
+            page.boxed(box) {
+                page.line("\(index + 1)  \(note.place)", style.hint, style.text3, isCut: true)
+                page.lines(note.note, style.body, style.foreground)
+            }
+        }
+    }
+
+    private func copied(_ item: Item) -> String? {
+        guard let sent = item.designNotes else { return item.text }
+        let notes = sent.notes.map { "\($0.place)\n\($0.note)" }
+        return ([item.text ?? "", sent.heading].filter { !$0.isEmpty } + notes).joined(separator: "\n\n")
     }
 
     private func detailBox(top: CGFloat = 0) -> BoxBlock {
@@ -643,14 +667,20 @@ private nonisolated final class Page {
     }
 
     /// A paragraph of its own. Line breaks in it stay breaks.
-    func line(_ string: String, _ font: NSFont, _ color: NSColor, action: RowAction? = nil) {
+    /// `isCut`: to one line, as wide as there is.
+    func line(
+        _ string: String, _ font: NSFont, _ color: NSColor, action: RowAction? = nil, isCut: Bool = false
+    ) {
         // Without the selector these are emoji.
         let plain = string.replacing("↩", with: "↩\u{FE0E}").replacing("✉", with: "✉\u{FE0E}")
         add(
             NSMutableAttributedString(
                 string: plain.replacing("\n", with: "\u{2028}"),
                 attributes: [.font: font, .foregroundColor: color]), action: action
-        ) { [isEmpty] in $0.paragraphSpacingBefore = isEmpty ? 0 : 4 }
+        ) { [isEmpty] in
+            $0.paragraphSpacingBefore = isEmpty ? 0 : 4
+            if isCut { $0.lineBreakMode = .byTruncatingTail }
+        }
     }
 
     /// Text of the agent's or a tool's, as it is.
