@@ -73,6 +73,7 @@ struct CardButton: View {
     var tone: String?
     let action: () -> Void
     @Environment(\.appearsActive) private var isActive
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         if isPrimary {
@@ -80,6 +81,7 @@ struct CardButton: View {
                 // The system draws it grey while the window is not in front.
                 Text(title).fontWeight(.semibold)
                     .foregroundStyle(Color(hex: isActive ? theme.background : theme.foreground))
+                    .opacity(isEnabled ? 1 : 0.5)
             }
             .buttonStyle(.borderedProminent)
             .tint(Color(hex: tone ?? theme.attention))

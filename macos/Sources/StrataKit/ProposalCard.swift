@@ -33,6 +33,10 @@ struct ProposalCard: View {
     let theme: Theme
     @State private var focused: Field?
     @State private var briefHeight: CGFloat = 17
+    /// Of the fields and what is above them.
+    @State private var height: CGFloat = 0
+    /// What the window has for that.
+    @State private var room = CGFloat.infinity
     @State private var views = Views()
 
     private static let line: CGFloat = 17
@@ -42,6 +46,35 @@ struct ProposalCard: View {
     private var isIntake: Bool { card.source != .session }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Scrolls in a low window, where the reply box and the buttons
+            // stay.
+            ScrollViewReader { reader in
+                ScrollView {
+                    details.onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(minHeight: min(height, 36), maxHeight: height)
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { room = $0 }
+                .onChange(of: focused) { if let focused { reader.scrollTo(focused) } }
+            }
+            if let newer = card.newer { choice(newer) }
+            buttons
+            if let error = card.error {
+                Text(verbatim: error).font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color(hex: theme.error))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color(hex: theme.surface), in: .rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(hex: theme.accent)) }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Text(isIntake ? "Proposed session" : "Proposed session · from this session")
@@ -59,20 +92,7 @@ struct ProposalCard: View {
                     .accessibilityLabel("Model: \(AgentStatus.model(shownModel))")
             }
             row("mode") { mode }
-            if let newer = card.newer { choice(newer) }
-            buttons
-            if let error = card.error {
-                Text(verbatim: error).font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color(hex: theme.error))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
-        .lineLimit(1)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(Color(hex: theme.surface), in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(hex: theme.accent)) }
-        .accessibilityElement(children: .contain)
     }
 
     private func row(
@@ -80,10 +100,9 @@ struct ProposalCard: View {
     ) -> some View {
         HStack(alignment: alignment, spacing: 12) {
             Text(label).font(hint).foregroundStyle(Color(hex: theme.text3))
-                .frame(width: 44, alignment: .leading)
+                .frame(width: 52, alignment: .leading)
                 .padding(.top, alignment == .top ? 8 : 0)
-            content()
-            Spacer(minLength: 0)
+            HStack(spacing: 12) { content() }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -91,7 +110,7 @@ struct ProposalCard: View {
 
     private func field(_ field: Field, _ text: Binding<String>) -> some View {
         let isBrief = field == .brief
-        let height = isBrief ? min(briefHeight, Self.line * Self.mostLines) : Self.line
+        let height = isBrief ? min(briefHeight, mostBrief) : Self.line
         return CardField(
             label: "\(field)".capitalized, text: text, height: isBrief ? $briefHeight : nil,
             font: field == .branch
@@ -103,8 +122,7 @@ struct ProposalCard: View {
             },
             onReady: { views.all[field] = $0 }
         )
-        // A low window takes room from the brief, which scrolls.
-        .frame(minHeight: isBrief ? min(height, Self.line * 2) : height, maxHeight: height)
+        .frame(height: height)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color(hex: theme.background), in: .rect(cornerRadius: 8))
@@ -112,7 +130,12 @@ struct ProposalCard: View {
             RoundedRectangle(cornerRadius: 8)
                 .strokeBorder(Color(hex: focused == field ? theme.accent : theme.surfaceHigh))
         }
+        .id(field)
     }
+
+    /// All of the field is in sight in a low window too, or what is typed
+    /// would not be.
+    private var mostBrief: CGFloat { min(Self.line * Self.mostLines, max(Self.line * 1.5, room - 16)) }
 
     private func press(_ key: CardField.Key, in field: Field) {
         switch key {
