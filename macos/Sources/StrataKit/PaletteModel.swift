@@ -14,6 +14,13 @@ public protocol PaletteBackend: AnyObject {
     func start(_ timer: TimerRequest) async throws
     func cancel(timer id: Int) async throws
     func keepAwake(_ which: AwakeSwitch) async throws
+    func closedSessions() async throws -> [ClosedSession]
+    /// What was said, best match first, or the last ones active.
+    func conversations(_ query: String, in project: Int?) async throws -> [Hit]
+    /// Returns the project it is in.
+    func reopen(agent: String) async throws -> Int?
+    /// Starts an agent, on a branch of that name if it has one.
+    func spawn(in directory: String, prompt: String, name: String?) async throws -> String
 }
 
 extension Daemon: PaletteBackend {
@@ -125,11 +132,12 @@ public final class PaletteModel {
     public enum Move { case up, down }
 
     /// What it lists.
-    public enum Mode { case search, clipboard }
+    public enum Mode { case search, clipboard, conversations, newAgent }
 
     public var query = "" {
         didSet {
             guard query != oldValue else { return }
+            newAgent?.text = query
             begin()
             refresh()
         }
@@ -153,12 +161,22 @@ public final class PaletteModel {
     /// goes back to.
     @ObservationIgnored private var cameFromSearch = false
     public private(set) var connected = false
+    /// Where conversations are searched.
+    private(set) var scope = SearchScope(nil)
+    /// Whose prompt, or name, is typed instead of a search.
+    private(set) var newAgent: NewAgent?
 
     /// Called when the palette opened or closed itself.
     @ObservationIgnored public var onOpenChange: (Bool) -> Void = { _ in }
 
     /// Tells which window is in front, by its address.
     @ObservationIgnored public var frontWindow: () -> String? = { nil }
+    /// Tells which session is in front.
+    @ObservationIgnored public var frontSession: () -> String? = { nil }
+    /// Shows a session in its project's agent window.
+    @ObservationIgnored public var onOpenSession: (_ project: Int, _ agent: String) -> Void = { _, _ in }
+    /// How long typing pauses before conversations are searched.
+    @ObservationIgnored var searchDelay = Duration.milliseconds(120)
 
     /// How long Enter again is ignored for: until the question can be seen.
     @ObservationIgnored var confirmDelay = Duration.milliseconds(300)
@@ -174,6 +192,9 @@ public final class PaletteModel {
     @ObservationIgnored private var projects: [Project] = []
     /// As they were when the palette last opened, until read again.
     @ObservationIgnored private var windows: [Window] = []
+    @ObservationIgnored private var closed: [ClosedSession] = []
+    @ObservationIgnored private var agents: [Agent] = []
+    @ObservationIgnored private var sessions: [Entry] = []
     @ObservationIgnored private var apps: [App] = []
     /// Only the latest ranking counts: an earlier one may answer later.
     @ObservationIgnored private var ranking: Task<Void, Never>?
@@ -187,6 +208,7 @@ public final class PaletteModel {
     @ObservationIgnored private var search = 0
     /// The window that was in front when it opened.
     @ObservationIgnored private var front: String?
+    @ObservationIgnored private var frontAgent: String?
 
     public init(backend: any PaletteBackend, apps: any AppSource, actions: any ActionRunner,
         clipboard: any ClipSource
@@ -203,7 +225,22 @@ public final class PaletteModel {
 
     public func update(projects: [Project]) {
         self.projects = projects
-        if isOpen { refresh() }
+        changed()
+    }
+
+    public func update(agents: [Agent]) {
+        self.agents = agents
+        // Most of what changes about an agent at work is not shown.
+        let sessions = Entry.sessions(agents)
+        guard sessions != self.sessions else { return }
+        self.sessions = sessions
+        changed()
+    }
+
+    /// What is on offer changed. What was said is asked for only when the
+    /// user types.
+    private func changed() {
+        if isOpen, mode == .search || mode == .clipboard { refresh() }
     }
 
     /// Clips that are gone leave at once, open or not: the screen may have
@@ -218,14 +255,14 @@ public final class PaletteModel {
 
     public func update(timers: [RunningTimer]) {
         self.timers = timers
-        if isOpen { refresh() }
+        changed()
     }
 
     public func update(awake: Awake) {
         // Also sent for each tool an agent runs, which is not shown.
         guard awake != self.awake else { return }
         self.awake = awake
-        if isOpen { refresh() }
+        changed()
     }
 
     public func update(connected: Bool) {
@@ -236,7 +273,10 @@ public final class PaletteModel {
         failure = nil
         guard isOpen else { return }
         refresh()
-        if connected { reading.append(Task { await readWindows() }) }
+        if connected {
+            reading.append(Task { await readWindows() })
+            reading.append(Task { await readClosed() })
+        }
     }
 
     /// Starts another search, which nothing chosen before has a say in.
@@ -257,27 +297,55 @@ public final class PaletteModel {
 
     /// Goes back to the search, or closes.
     public func leave() {
-        mode == .clipboard && cameFromSearch ? show(.search, fromSearch: false) : close()
+        mode != .search && cameFromSearch ? show(.search, fromSearch: false) : close()
     }
 
     private func show(_ mode: Mode, fromSearch: Bool) {
-        self.mode = mode
+        enter(mode)
         cameFromSearch = fromSearch
         query = ""
         begin()
+        status = nil
         rows = []
         selected = nil
         if mode == .clipboard { clipboard.look() }
         refresh()
     }
 
+    private func enter(_ mode: Mode) {
+        self.mode = mode
+        newAgent = nil
+        if mode == .conversations { scope = SearchScope(projects.first(where: \.active)) }
+    }
+
+    /// Tab: the project's conversations or all, a new agent's prompt or its
+    /// name.
+    func tab() {
+        switch mode {
+        case .conversations:
+            guard scope.id != nil else { return }
+            scope.toggle()
+            begin()
+            refresh()
+        case .newAgent:
+            guard var agent = newAgent else { return }
+            agent.field = agent.field == .prompt ? .name : .prompt
+            // First, or the text would be taken for the other field's.
+            newAgent = nil
+            query = agent.text
+            newAgent = agent
+        case .search, .clipboard: break
+        }
+    }
+
     public func open(_ mode: Mode = .search) {
         guard !isOpen else { return }
         isOpen = true
-        self.mode = mode
+        enter(mode)
         cameFromSearch = false
         if mode == .clipboard { clipboard.look() }
         front = frontWindow()
+        frontAgent = frontSession()
         query = ""
         begin()
         failure = notice
@@ -287,27 +355,36 @@ public final class PaletteModel {
         selected = nil
         refresh()
         // Neither is followed while it is closed.
-        reading = [Task { await readWindows() }, Task { await readApps() }]
+        reading = [
+            Task { await readWindows() }, Task { await readApps() }, Task { await readClosed() },
+        ]
         onOpenChange(true)
     }
 
     private func readWindows() async {
         guard connected, let read = try? await backend?.windows(), read != windows else { return }
         windows = read
-        if isOpen { refresh() }
+        changed()
+    }
+
+    private func readClosed() async {
+        guard connected, let read = try? await backend?.closedSessions(), read != closed else { return }
+        closed = read
+        changed()
     }
 
     private func readApps() async {
         let read = await installed.installed()
         guard read != apps else { return }
         apps = read
-        if isOpen { refresh() }
+        changed()
     }
 
     public func close() {
         guard isOpen else { return }
         isOpen = false
         choosing = false
+        newAgent = nil
         ranking?.cancel()
         if mode == .clipboard {
             rows = []
@@ -328,6 +405,7 @@ public final class PaletteModel {
     /// Opens the selected entry. The palette closes once it is open, and stays
     /// to say why if it could not be.
     public func choose(_ id: String? = nil) async {
+        if mode == .newAgent { return await start() }
         let search = search
         if id == nil { await ranked() }
         guard isOpen, search == self.search, !choosing,
@@ -377,15 +455,65 @@ public final class PaletteModel {
             return
         }
         if search == self.search {
-            if case .clipboard = row.entry.target {
-                show(.clipboard, fromSearch: true)
-            } else {
-                close()
+            switch row.entry.target {
+            case .clipboard: show(.clipboard, fromSearch: true)
+            case .conversations: show(.conversations, fromSearch: true)
+            case .newAgent(let project):
+                show(.newAgent, fromSearch: true)
+                newAgent = NewAgent(in: project)
+            default: close()
             }
         }
         if let usage = row.entry.usage {
             try? await backend?.record(kind: usage.kind, key: usage.key)
         }
+    }
+
+    /// Starts the agent that was written. What was typed stays until it runs,
+    /// so that a name that is taken can be changed.
+    private func start() async {
+        guard let agent = newAgent, !agent.isStarting else { return }
+        let prompt = agent.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return failure = "Type a prompt for the agent first." }
+        failure = nil
+        newAgent?.isStarting = true
+        do {
+            guard let backend else { throw CallError.disconnected }
+            let id = try await backend.spawn(in: agent.project.path, prompt: prompt, name: agent.name)
+            // The palette may be gone, or at something else.
+            guard newAgent?.id == agent.id else { return }
+            close()
+            onOpenSession(agent.project.id, id)
+        } catch {
+            if newAgent?.id == agent.id {
+                newAgent?.isStarting = false
+                failure = text(of: error)
+            } else if !isOpen {
+                notice = "Cannot start the agent in \(agent.project.name): \(text(of: error))"
+            }
+        }
+    }
+
+    private func reopen(_ agent: String) async throws {
+        guard let backend else { throw CallError.disconnected }
+        if let project = try await backend.reopen(agent: agent) { onOpenSession(project, agent) }
+    }
+
+    /// Its tab, or it is reopened. What was found can be out of date.
+    private func open(_ hit: Hit) async throws {
+        guard let id = hit.agent else { return }
+        if let agent = agents.first(where: { $0.id == id }), let project = agent.projectId {
+            return try await go(to: Session(id: id, project: project, isHosted: agent.isHosted, tone: .quiet))
+        }
+        if hit.state == "gone" { throw CallError(message: "Discarded: nothing to reopen.") }
+        try await reopen(id)
+    }
+
+    /// One in a terminal is somewhere in its project.
+    private func go(to session: Session) async throws {
+        if session.isHosted { return onOpenSession(session.project, session.id) }
+        guard let backend else { throw CallError.disconnected }
+        try await backend.open(project: session.project)
     }
 
     /// Shows it now, or when the palette opens next.
@@ -395,8 +523,12 @@ public final class PaletteModel {
 
     private static func progress(_ entry: Entry) -> String {
         // Most likely for its question whether Strata may.
-        if case .action = entry.target { return "Waiting for macOS…" }
-        return "Opening \(entry.label)…"
+        switch entry.target {
+        case .action: return "Waiting for macOS…"
+        case .reopen(let closed): return "Reopening \(closed.title)…"
+        case .session: return "Opening its project…"
+        default: return "Opening \(entry.label)…"
+        }
     }
 
     private func open(_ target: Entry.Target) async throws {
@@ -405,7 +537,10 @@ public final class PaletteModel {
         switch target {
         case .clip(let clip): return clipboard.copy(clip.id)
         case .clearClipboard: return clipboard.clear()
-        case .clipboard: return
+        case .clipboard, .conversations, .newAgent: return
+        case .session(let session): return try await go(to: session)
+        case .reopen(let closed): return try await reopen(closed.agent)
+        case .hit(let hit, _): return try await open(hit)
         default: break
         }
         guard let backend else { throw CallError.disconnected }
@@ -416,7 +551,9 @@ public final class PaletteModel {
         case .project(let project): try await backend.open(project: project.id)
         case .window(let window): try await backend.focus(window: window.address)
         case .path(let path): try await backend.open(path: path)
-        case .app, .action, .clip, .clipboard, .clearClipboard: break
+        case .app, .action, .clip, .clipboard, .clearClipboard, .session, .newAgent, .reopen,
+            .conversations, .hit:
+            break
         }
     }
 
@@ -439,13 +576,31 @@ public final class PaletteModel {
         return clip
     }
 
+    /// The conversation whose text to show under the list.
+    var hit: Hit? {
+        guard mode == .conversations, let row = rows.first(where: { $0.id == selected }),
+            case .hit(let hit, _) = row.entry.target
+        else { return nil }
+        return hit
+    }
+
+    /// The keys of a search of conversations.
+    var keys: String {
+        [rows.isEmpty ? nil : "↑↓ choose  -  Enter open", scope.next, "Esc " + (cameFromSearch ? "back" : "close")]
+            .compactMap(\.self).joined(separator: "  -  ")
+    }
+
     /// Everything on offer. Where nothing else decides, it ranks in this order.
     private func entries() -> [Entry] {
         if mode == .clipboard { return clipboard.clips.map { Entry($0, now: .now) } }
         let byID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return projects.map { Entry($0) }
             + windows.map { Entry($0, of: $0.project.flatMap { byID[$0] }) }
+            + sessions
             + apps.map { Entry($0) }
+            + Entry.newAgents(projects)
+            + closed.filter { closed in !agents.contains { $0.id == closed.agent } }.map { Entry($0) }
+            + [.conversations]
             + ownActions()
     }
 
@@ -478,7 +633,39 @@ public final class PaletteModel {
         await ranked()
     }
 
+    private func searchConversations() async {
+        // Nothing is asked for while the user types.
+        try? await Task.sleep(for: searchDelay)
+        guard !Task.isCancelled else { return }
+        let query = query.trimmingCharacters(in: .whitespaces)
+        let scope = scope
+        var found: [Row] = []
+        var problem: String?
+        do {
+            guard connected, let backend else { throw CallError.disconnected }
+            // An idea is resumed in the project's intake, which has no tab.
+            found = try await backend.conversations(query, in: scope.project)
+                .filter { $0.kind == "session" && $0.agent != nil }
+                .map { hit in
+                    let agent = agents.first { $0.id == hit.agent }
+                    let entry = Entry(hit, tone: agent.map(Entry.tone), isAll: scope.isAll, now: .now)
+                    return Row(entry: entry, positions: Hit.positions(of: query, in: entry.label))
+                }
+        } catch {
+            problem = text(of: error)
+        }
+        guard !Task.isCancelled else { return }
+        rows = found
+        status = problem ?? (found.isEmpty ? scope.nothing(for: query) : nil)
+        if !picked || !found.contains(where: { $0.id == selected }) {
+            selected = found.first?.id
+            picked = false
+        }
+    }
+
     private func rank() async {
+        if mode == .conversations { return await searchConversations() }
+        if mode == .newAgent { return }
         let query = query.trimmingCharacters(in: .whitespaces)
         var found: [Row]
         var problem: String?
@@ -549,6 +736,7 @@ public final class PaletteModel {
         switch entry.target {
         case .project(let project): project.active
         case .window(let window): window.address == front
+        case .session(let session): session.id == frontAgent
         default: false
         }
     }

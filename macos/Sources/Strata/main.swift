@@ -124,6 +124,10 @@ palette.onOpenChange = { open in
     }
 }
 palette.frontWindow = frontWindow
+palette.frontSession = { agentWindows.looking }
+palette.onOpenSession = { project, agent in
+    Task { await agentWindows.open(project: project, agent: agent) }
+}
 daemon.onConnected = { connected in
     palette.update(connected: connected)
     statusLine?.update(connected: connected)
@@ -134,6 +138,7 @@ daemon.onConnected = { connected in
 }
 daemon.onParts = { parts in
     if let projects = parts.projects { palette.update(projects: projects) }
+    if let agents = parts.agents { palette.update(agents: agents) }
     if let changed = parts.aerospace { aerospace = changed }
     if let timers = parts.timers { palette.update(timers: timers) }
     if let awake = parts.awake { palette.update(awake: awake) }
@@ -160,6 +165,7 @@ for bind in config.binds {
         case .palette: { palette.toggle() }
         case .clipboard: { palette.toggle(.clipboard) }
         case .inbox: { inbox.toggle() }
+        case .conversations: { palette.toggle(.conversations) }
         case .agents:
             { agentWindows.toggle(project: aerospace?.monitors.first(where: \.focused)?.project) }
         }

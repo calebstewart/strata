@@ -15,6 +15,14 @@ public struct Entry: Equatable, Identifiable {
         case timer(TimerRequest)
         case cancelTimer(RunningTimer)
         case awake(AwakeSwitch)
+        case session(Session)
+        /// Asks for its prompt.
+        case newAgent(Project)
+        case reopen(ClosedSession)
+        /// Searches what was said.
+        case conversations
+        /// Its state's colour, while it is open.
+        case hit(Hit, Session.Tone?)
         /// A typed path, to open as a project.
         case path(String)
     }
@@ -38,6 +46,11 @@ public struct Entry: Equatable, Identifiable {
         case .timer: "timer"
         case .cancelTimer(let timer): "timer \(timer.id)"
         case .awake(let which): "action \(which.rawValue)"
+        case .session(let session): "agent \(session.id)"
+        case .newAgent(let project): "new-agent \(project.id)"
+        case .reopen(let closed): "reopen \(closed.agent)"
+        case .conversations: "action history-search"
+        case .hit(let hit, _): "hit \(hit.agent ?? "")"
         case .path: "path"
         }
     }
@@ -52,7 +65,11 @@ public struct Entry: Equatable, Identifiable {
         case .clipboard: ("action", "clipboard-history")
         case .clearClipboard: ("action", "clipboard-clear")
         case .awake(let which): ("action", which.rawValue)
-        case .clip, .timer, .cancelTimer, .path: nil
+        case .session(let session): ("agent", "go:" + session.id)
+        case .newAgent(let project): ("action", "new-agent:" + project.path)
+        case .reopen(let closed): ("action", "reopen:" + closed.agent)
+        case .conversations: ("action", "history-search")
+        case .clip, .timer, .cancelTimer, .hit, .path: nil
         }
     }
 
@@ -127,8 +144,10 @@ public struct Entry: Equatable, Identifiable {
     /// It does something, rather than going somewhere.
     var isAction: Bool {
         switch target {
-        case .action, .clipboard, .clearClipboard, .cancelTimer, .awake: true
-        case .project, .window, .app, .path, .clip, .timer: false
+        case .action, .clipboard, .clearClipboard, .cancelTimer, .awake, .newAgent, .reopen,
+            .conversations:
+            true
+        case .project, .window, .app, .path, .clip, .timer, .session, .hit: false
         }
     }
 

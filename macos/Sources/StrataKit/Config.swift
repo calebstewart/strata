@@ -3,7 +3,7 @@ import Foundation
 /// The app's configuration, a JSON file the home-manager module writes.
 public nonisolated struct Config: Decodable, Equatable, Sendable {
     public nonisolated enum Surface: String, Decodable, Sendable {
-        case palette, clipboard, agents, inbox
+        case palette, clipboard, agents, inbox, conversations
     }
 
     public nonisolated struct Bind: Decodable, Equatable, Sendable {
