@@ -247,6 +247,7 @@ let
             "clipboard"
             "agents"
             "inbox"
+            "conversations"
           ]
         );
         default = null;
