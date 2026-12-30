@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent seams: the Claude UI as an app on strata's public surfaces</title>
+<meta name="strata-revision" content="3: decisions settled">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; background: var(--strata-background, #1e1e2e); }
+  body {
+    color: var(--strata-text, #cdd6f4);
+    font-family: var(--strata-font-sans, Inter, system-ui, sans-serif);
+    font-size: var(--strata-font-size, 14px);
+    line-height: 1.55;
+  }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 28px 96px; }
+  h1 { font-size: 26px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 19px; font-weight: 600; margin: 48px 0 10px; padding-top: 14px;
+       border-top: 1px solid var(--strata-border, #45475a); }
+  h3 { font-size: 15px; font-weight: 600; margin: 26px 0 6px; }
+  h4 { font-size: 13px; font-weight: 600; margin: 16px 0 4px; color: var(--strata-text-2, #a6adc8); text-transform: uppercase; letter-spacing: .06em; }
+  p, li { color: var(--strata-text, #cdd6f4); }
+  .lede { color: var(--strata-text-2, #a6adc8); margin-top: 0; }
+  .muted { color: var(--strata-text-2, #a6adc8); }
+  .faint { color: var(--strata-text-3, #7f849c); }
+  code, pre, .mono { font-family: var(--strata-font-mono, "JetBrains Mono", ui-monospace, monospace); font-size: 12.5px; }
+  code { background: var(--strata-surface, #181825); padding: 1px 5px; border-radius: var(--strata-radius-chip, 4px); }
+  pre { background: var(--strata-surface, #181825); border: 1px solid var(--strata-border, #45475a);
+        border-radius: var(--strata-radius-row, 8px); padding: 12px 14px; overflow-x: auto; line-height: 1.45; }
+  pre code { background: none; padding: 0; }
+  a { color: var(--strata-accent, #89b4fa); }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0 4px; font-size: 13px; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--strata-border, #45475a); }
+  th { color: var(--strata-text-2, #a6adc8); font-weight: 600; font-size: 12px; position: sticky; top: 0; background: var(--strata-background, #1e1e2e); }
+  td.c { white-space: nowrap; }
+  .cls { display: inline-block; min-width: 18px; text-align: center; font-family: var(--strata-font-mono, monospace);
+         font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: var(--strata-radius-chip, 4px); }
+  .a { background: color-mix(in srgb, var(--strata-ok, #a6e3a1) 22%, transparent); color: var(--strata-ok, #a6e3a1); }
+  .b { background: color-mix(in srgb, var(--strata-accent, #89b4fa) 22%, transparent); color: var(--strata-accent, #89b4fa); }
+  .c { background: color-mix(in srgb, var(--strata-text-3, #7f849c) 25%, transparent); color: var(--strata-text-2, #a6adc8); }
+  .d { background: color-mix(in srgb, var(--strata-error, #f38ba8) 20%, transparent); color: var(--strata-error, #f38ba8); }
+  .card { background: var(--strata-surface, #181825); border: 1px solid var(--strata-border, #45475a);
+          border-radius: var(--strata-radius-card, 12px); padding: 14px 18px; margin: 14px 0; }
+  .card > h3:first-child { margin-top: 2px; }
+  .callout { border-left: 3px solid var(--strata-warning, #f9e2af); padding: 8px 14px; margin: 14px 0;
+             background: var(--strata-surface, #181825); border-radius: 0 var(--strata-radius-row, 8px) var(--strata-radius-row, 8px) 0; }
+  .callout.info { border-left-color: var(--strata-accent, #89b4fa); }
+  .opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; margin: 10px 0; }
+  .opt { border: 1px solid var(--strata-border, #45475a); border-radius: var(--strata-radius-row, 8px); padding: 10px 14px;
+         background: var(--strata-background, #1e1e2e); }
+  .opt.pick { border-color: var(--strata-accent, #89b4fa); box-shadow: inset 0 0 0 1px var(--strata-accent, #89b4fa); }
+  .opt h4 { margin-top: 2px; color: var(--strata-text, #cdd6f4); text-transform: none; letter-spacing: 0; font-size: 14px; }
+  .opt .tag { float: right; font-size: 11px; color: var(--strata-accent, #89b4fa); font-weight: 600; }
+  .pro::before { content: "+ "; color: var(--strata-ok, #a6e3a1); font-weight: 700; }
+  .con::before { content: "− "; color: var(--strata-error, #f38ba8); font-weight: 700; }
+  .opt ul { padding-left: 4px; list-style: none; margin: 6px 0; }
+  .opt li { margin: 3px 0; font-size: 13px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--strata-text-2, #a6adc8); margin: 6px 0 2px; }
+  .meta b { color: var(--strata-text, #cdd6f4); font-weight: 600; }
+  figure { margin: 16px 0; }
+  figure .frame { border: 1px solid var(--strata-border, #45475a); border-radius: var(--strata-radius-card, 12px); padding: 18px; overflow: hidden; }
+  figcaption { font-size: 12.5px; color: var(--strata-text-2, #a6adc8); margin-top: 6px; }
+  nav.toc { columns: 2; font-size: 13px; margin: 18px 0; }
+  nav.toc a { color: var(--strata-text-2, #a6adc8); text-decoration: none; display: block; padding: 1px 0; }
+  nav.toc a:hover { color: var(--strata-accent, #89b4fa); }
+  fieldset { border: 1px solid var(--strata-border, #45475a); border-radius: var(--strata-radius-row, 8px); margin: 14px 0; padding: 10px 16px 12px; background: var(--strata-surface, #181825); }
+  legend { font-weight: 600; padding: 0 6px; }
+  fieldset label { display: block; margin: 5px 0; cursor: pointer; }
+  fieldset .why { font-size: 12.5px; color: var(--strata-text-2, #a6adc8); margin: 2px 0 8px; }
+  textarea { width: 100%; box-sizing: border-box; background: var(--strata-background, #1e1e2e); color: var(--strata-text, #cdd6f4);
+             border: 1px solid var(--strata-border, #45475a); border-radius: var(--strata-radius-chip, 4px); font: inherit; padding: 6px 8px; }
+  ol.order > li { margin: 6px 0; }
+  ol.order .t { font-weight: 600; }
+  ol.order .s { color: var(--strata-text-2, #a6adc8); font-size: 13px; display: block; }
+  .phase { font-size: 12px; font-weight: 700; color: var(--strata-accent, #89b4fa); text-transform: uppercase; letter-spacing: .08em; margin: 18px 0 4px; }
+
+  /* ---------- mockups: strata's own look (Catppuccin Mocha, Theme tokens) ---------- */
+  .mk { font-family: Inter, system-ui, sans-serif; color: #cdd6f4; font-size: 14px; line-height: 1.4; }
+  .mk-desk { background: #11111b; border-radius: 10px; padding: 22px; }
+  .mk-toast { width: 360px; background: rgba(30,30,46,.94); border: 1px solid #313244; border-radius: 12px; padding: 12px 14px; box-shadow: 0 10px 28px rgba(0,0,0,.45); }
+  .mk-toast .hd { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #a6adc8; }
+  .mk-toast .ic { width: 20px; height: 20px; border-radius: 5px; background: #cba6f7; color: #1e1e2e; font-weight: 800; font-size: 12px; display: grid; place-items: center; }
+  .mk-toast .sum { font-weight: 600; margin: 6px 0 2px; }
+  .mk-toast .body { font-family: "JetBrains Mono", monospace; font-size: 12px; background: #181825; border-radius: 6px; padding: 6px 8px; color: #cdd6f4; white-space: pre-wrap; }
+  .mk-toast .acts { display: flex; gap: 8px; margin-top: 10px; }
+  .mk-btn { flex: 1; text-align: center; padding: 7px 0; border-radius: 8px; background: #313244; font-size: 13px; font-weight: 500; }
+  .mk-btn.pri { background: #89b4fa; color: #1e1e2e; font-weight: 600; }
+  .mk-btn.gone { background: transparent; border: 1px dashed #45475a; color: #6c7086; text-decoration: line-through; }
+  .mk-tile { width: 360px; background: rgba(30,30,46,.94); border: 1px solid #313244; border-radius: 12px; padding: 12px 14px; }
+  .mk-tile .lbl { font-family: "JetBrains Mono", monospace; font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #a6adc8; display: flex; justify-content: space-between; }
+  .mk-tile .val { font-size: 22px; font-weight: 600; margin: 4px 0 8px; }
+  .mk-bar { display: grid; grid-template-columns: 34px 1fr 74px; align-items: center; gap: 8px; font-size: 12px; margin: 5px 0; }
+  .mk-bar .tr { height: 6px; border-radius: 3px; background: #313244; overflow: hidden; }
+  .mk-bar .fl { height: 100%; border-radius: 3px; background: #89b4fa; }
+  .mk-bar .fl.warn { background: #f9e2af; }
+  .mk-bar .fl.err { background: #f38ba8; }
+  .mk-bar .m { color: #a6adc8; text-align: right; font-family: "JetBrains Mono", monospace; font-size: 11px; }
+  .mk-status { display: flex; align-items: center; gap: 14px; background: #181825; border-radius: 8px; padding: 6px 12px; font-size: 13px; font-family: "JetBrains Mono", monospace; }
+  .mk-pulse { display: inline-flex; align-items: center; gap: 6px; color: #cba6f7; font-weight: 600; }
+  .mk-pulse::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #cba6f7; box-shadow: 0 0 0 4px rgba(203,166,247,.25); }
+  .mk-lock { background: linear-gradient(160deg,#1e1e2e,#11111b); border-radius: 10px; padding: 26px; text-align: center; }
+  .mk-lock .clk { font-size: 54px; font-weight: 200; letter-spacing: -.05em; }
+  .mk-lock .cnt { display: inline-flex; gap: 18px; font-size: 13px; color: #a6adc8; margin-top: 6px; }
+  .mk-lock .cnt b { color: #cba6f7; }
+  .mk-pal { width: 560px; background: rgba(30,30,46,.96); border: 1px solid #313244; border-radius: 14px; overflow: hidden; }
+  .mk-pal .bar { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-left: 3px solid #cba6f7; background: #181825; font-size: 12px; color: #a6adc8; }
+  .mk-pal .bar b { color: #cdd6f4; }
+  .mk-pal .in { padding: 12px 16px; font-size: 16px; border-bottom: 1px solid #313244; }
+  .mk-pal .row { display: flex; justify-content: space-between; padding: 8px 16px; font-size: 14px; }
+  .mk-pal .row.sel { background: #313244; }
+  .mk-pal .row .mt { color: #7f849c; font-size: 12px; font-family: "JetBrains Mono", monospace; }
+  .mk-pal .foot { font-size: 11.5px; color: #7f849c; padding: 6px 16px; border-top: 1px solid #313244; }
+  .mk-sec { font-family: "JetBrains Mono", monospace; font-size: 11px; color: #7f849c; letter-spacing: .1em; text-transform: uppercase; padding: 8px 16px 2px; }
+
+  /* architecture diagram */
+  .arch { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .box { border: 1px solid var(--strata-border, #45475a); border-radius: var(--strata-radius-row, 8px); padding: 10px 12px; background: var(--strata-background, #1e1e2e); }
+  .box h4 { margin: 0 0 6px; color: var(--strata-text, #cdd6f4); text-transform: none; letter-spacing: 0; font-size: 14px; }
+  .box .sub { font-size: 12px; color: var(--strata-text-2, #a6adc8); }
+  .box ul { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; }
+  .box.strata { border-color: var(--strata-accent, #89b4fa); }
+  .box.agent { border-color: #cba6f7; }
+  .flowrow { font-family: var(--strata-font-mono, monospace); font-size: 12px; color: var(--strata-text-2, #a6adc8); margin: 3px 0; }
+</style>
+</head>
+<body>
+<main>
+
+<header id="top">
+  <h1>Agent seams</h1>
+  <p class="lede">Every place the hosted agents and the Claude UI reach into the rest of strata. For each, a proposal: an existing public surface, a new or extended general one, the agent app's own business, or code to remove. The end state is a Claude client that runs beside strata, or without it, and strata surfaces that any app can use.</p>
+  <nav class="toc">
+    <a href="#goal">1. Goal</a>
+    <a href="#facts">2. What the map found</a>
+    <a href="#arch">3. Target architecture</a>
+    <a href="#inventory">4. Seam inventory</a>
+    <a href="#surfaces">5. New and extended surfaces</a>
+    <a href="#attention">6. Hard split: attention</a>
+    <a href="#remote">7. Hard split: the remote bot</a>
+    <a href="#theme">8. Hard split: theming</a>
+    <a href="#losses">9. What we would lose</a>
+    <a href="#tests">10. Tests</a>
+    <a href="#order">11. Extraction order and issues</a>
+    <a href="#questions">12. Decisions settled</a>
+  </nav>
+</header>
+
+<section id="goal">
+  <h2>1. Goal</h2>
+  <p><b>Now.</b> The agents are a feature of strata-core (<code>crates/strata-core/src/agents/</code>, about 45 modules and some 25 tables in <code>core.sqlite</code>), drawn by the shell (<code>shell/agents/</code>, <code>shell/inbox/</code>, <code>shell/design/</code>), with five attention bridges and special cases in the notification router, the projects module, the palette, the overlay, the status line and the lock screen. The sidecar and the Discord bot are already separate processes, but they speak strata-core's private socket.</p>
+  <p><b>Wanted.</b> The agent feature becomes an app: a daemon, the sidecar, a UI, and optionally the remote relay. It integrates with strata only through public surfaces, the same ones a third-party app gets, and it runs, with fewer integrations, where strata is absent. Each seam that becomes a general surface should be worth having for other apps too. A seam that only the agent app would use stays the agent app's own.</p>
+  <p><b>Out of scope here.</b> No code. This document ends at an agreed design, an extraction order and issue titles to file later. #518 (the palette for external apps) was orchestrated in another session, and all ten of its children have now merged, #529 (item actions) included. This design builds on Commands1 as it shipped and adds nothing to it.</p>
+</section>
+
+<section id="facts">
+  <h2>2. What the map found</h2>
+  <ul>
+    <li><b>One private socket carries all the agent traffic.</b> The shell, the sidecar, the Discord bot, the hooks and the CLI all speak JSON-RPC to <code>$XDG_RUNTIME_DIR/strata/core.sock</code>. D-Bus carries only the public surfaces: Tiles1, Commands1, fdo Notifications, the portals and Idle.</li>
+    <li><b>That socket checks nothing but its file mode</b> (0700 directory, 0600 socket). Any process running as the user can call <code>agent.host.attach</code> and become the agent host, or call <code>agent.request.answer</code> as strata-remote does. Every client also gets every state part. This is not new, but the split is the moment to give the agent daemon's socket roles (see <a href="#arch">architecture</a>).</li>
+    <li><b>The UI is already nearly separable.</b> <code>shell/agents</code> uses only <code>StrataState</code> (106 references), the generated <code>Theme</code>, <code>Modifiers</code> and once <code>FocusedScreen</code>. Its QML checks already run against a stub <code>StrataState</code>. <code>shell/design</code> already ships as its own Quickshell app (<code>strata-design</code>) with its own copy of the theme and the socket client. That is the pattern to follow.</li>
+    <li><b>Some couplings run through window titles.</b> <code>"Agents · &lt;workspace&gt;"</code> is read by <code>project/mod.rs</code> (placement), <code>notifications/mod.rs</code> (<code>focused_agent_window</code>, for the turn sound) and <code>nix/hm/layout.lua</code>. <code>strata-design:&lt;agent&gt;</code> is read the same way.</li>
+    <li><b>Some general code imports agent code.</b> <code>clipboard</code> uses <code>agents::attachment::WlPaste</code> and <code>wayland_display()</code>. <code>portal/files</code> uses <code>agents::files</code>, <code>agents::worktree::command</code> and <code>draws_whole</code>. <code>project/</code> uses <code>agents::model</code>, <code>agents::title</code> and <code>agents::design</code>. The projects' GitHub methods (<code>project.issues</code>, <code>projects.githubCounts</code>) live in <code>agents/</code> but feed the desktop's GitHub feed.</li>
+    <li><b>The router has agent concepts built in:</b> <code>Source::Agent</code>, the <code>agent:&lt;project&gt;</code> group, <code>agent_turn</code>, the agent count in the unlock summary, and <code>attention.counts</code> for the lock screen.</li>
+  </ul>
+</section>
+
+<section id="arch">
+  <h2>3. Target architecture</h2>
+  <div class="arch" id="arch-diagram">
+    <div class="box agent">
+      <h4>The agent app <span class="faint">(app id <code>art.calebstew.Agents</code>)</span></h4>
+      <ul>
+        <li><b>strata-agentd</b> (Rust, a systemd user service). Today's <code>agents/</code> moved whole. It has its own socket <code>$XDG_RUNTIME_DIR/strata-agents/agentd.sock</code>, its own database <code>$XDG_DATA_HOME/strata-agents/agents.sqlite</code> and its own config. It owns the bus name equal to the app id, so strata's identity check passes.</li>
+        <li><b>strata-sidecar</b> (Python, unchanged apart from the socket path). Hosts the Claude Agent SDK sessions and serves the <code>strata</code> MCP tools.</li>
+        <li><b>The agent UI</b> (Quickshell app <code>strata-agents</code>, like <code>strata-design</code>). The agent windows, the inbox and the design viewer. It reads agentd's parts through an <code>AgentState</code> singleton shaped like <code>StrataState</code>.</li>
+        <li><b>strata-remote</b> (optional, its own service). A relay client of agentd (<a href="#remote">§7</a>).</li>
+        <li><b>The hook</b>, <code>strata-agents hook</code>, for terminal agents.</li>
+      </ul>
+    </div>
+    <div class="box strata">
+      <h4>strata-core <span class="faint">(public surfaces only)</span></h4>
+      <ul>
+        <li>Today: <code>Tiles1</code>, <code>Commands1</code> (with views and app filtering), Notifications (fdo and portal v2), the portals (Settings, GlobalShortcuts, Inhibit, Screenshot, FileChooser, Background).</li>
+        <li>New or extended (<a href="#surfaces">§5</a>): theme tokens in the Settings portal, app badges (LauncherEntry), whole-body actions on notifications, <code>Projects1</code>, share targets, meters on tiles.</li>
+        <li>No agent code. No <code>Source::Agent</code>, no title prefixes, no agent tables.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="card">
+    <div class="flowrow">UI ⇄ agentd · JSON-RPC on agentd.sock (today's <code>agent.*</code> methods and parts, renamed only where they said "strata")</div>
+    <div class="flowrow">sidecar ⇄ agentd · the same socket, role <code>host</code></div>
+    <div class="flowrow">strata-remote ⇄ agentd · the same socket, role <code>relay</code> (or D-Bus Relay1, see §7)</div>
+    <div class="flowrow">agentd → strata · D-Bus: notifications v2, LauncherEntry badge, Commands1, Tiles1, Projects1, share target</div>
+    <div class="flowrow">UI → strata · D-Bus: Settings portal (theme), GlobalShortcuts portal, Projects1.PlaceWindow</div>
+  </div>
+
+  <h3 id="arch-roles">The agentd socket gets roles</h3>
+  <p>The private socket stays JSON-RPC: it carries agent-only traffic and is <span class="cls c">c</span> by definition. But the split should not copy the "every peer can do everything" gap. A connection says what it is in its first call (<code>hello {role: ui | host | relay | cli}</code>), and agentd checks the peer with <code>SO_PEERCRED</code> and the peer's systemd unit, as <code>extapp::verify</code> does. <code>host</code> is accepted only from <code>strata-sidecar.service</code>. <code>relay</code> is accepted only from a unit named in agentd's config. Answering requests is allowed only for <code>ui</code>, <code>cli</code> and <code>relay</code>. Everything still runs as one user, so this keeps honest programs from colliding rather than stopping a hostile one. That is the same promise the Tiles1 identity rules make.</p>
+
+  <h3 id="arch-discovery">Start, discovery, and running without strata</h3>
+  <p>agentd starts from <code>default.target</code> (or socket activation), never from strata. For each integration it checks <code>NameHasOwner</code> and follows <code>NameOwnerChanged</code>, as Tiles1 apps already must. An integration that comes up registers. One that goes away falls back. Nothing waits on strata.</p>
+  <table id="arch-fallbacks">
+    <tr><th>Integration</th><th>With strata</th><th>Without strata (any desktop)</th></tr>
+    <tr><td>Requests, limits, modes</td><td>Notification portal v2 (strata's router: focus mode, lock, screencast)</td><td>The same portal, or fdo Notifications. Without the whole-body hint, no Allow on a toast (<a href="#s-wholebody">§5.3</a>)</td></tr>
+    <tr><td>"Needs you" pulse, lock counts</td><td>LauncherEntry badge, read by strata's status line and lock</td><td>The same signal, read by KDE's and GNOME's docks (Dash to Dock)</td></tr>
+    <tr><td>Look</td><td>Settings portal <code>art.calebstew.strata.theme</code>: every token</td><td><code>org.freedesktop.appearance</code> (colour scheme, accent, contrast), mapped onto a built-in Mocha or Latte</td></tr>
+    <tr><td>Keys (open window, inbox)</td><td>GlobalShortcuts portal (strata binds them in Hyprland)</td><td>The same portal on KDE and GNOME 48+, else the user's own bind to <code>strata-agents toggle</code></td></tr>
+    <tr><td>Projects</td><td><code>Projects1</code>: strata's projects, the active one, window placement</td><td>agentd's own list of repositories (added from the UI or the CLI). No placement</td></tr>
+    <tr><td>Palette entries</td><td>Commands1 commands and views</td><td>A launcher row in the inbox. The CLI</td></tr>
+    <tr><td>Overlay and spend</td><td>Tiles1 (menu, and meters)</td><td>Shown in the inbox's header</td></tr>
+    <tr><td>Screenshot → agent</td><td>Share target on strata's capture toast</td><td>Paste or drop into the window, as now</td></tr>
+    <tr><td>Desk locked (remote)</td><td>logind <code>LockedHint</code> (strata-lock sets it)</td><td>The same</td></tr>
+  </table>
+</section>
+
+<section id="inventory">
+  <h2>4. Seam inventory</h2>
+  <p class="muted">The classes: <span class="cls a">a</span> already served by a public surface · <span class="cls b">b</span> a new or extended general surface · <span class="cls c">c</span> agent-specific, stays with the agent app · <span class="cls d">d</span> remove (dead once split, or an inverted dependency to untangle in place). "Out of process" says what breaks when the agent runs under its own bus name with nothing but the public surfaces.</p>
+
+  <h3 id="inv-core">strata-core</h3>
+  <table>
+    <tr><th>Seam</th><th>Where</th><th>Flow</th><th></th><th>Out of process</th></tr>
+    <tr id="seam-needsyou"><td>Terminal agent needs you → a toast; a click focuses its project or scratch terminal</td><td class="c"><code>attention/agents.rs</code>, <code>main.rs:573</code></td><td>agent → router, async</td><td><span class="cls a">a</span>+<span class="cls b">b</span></td><td>The toast goes through portal v2 (<span class="cls a">a</span>). The click comes back to the app as <code>ActionInvoked</code>, and the app then asks <code>Projects1.Show(project)</code> (<span class="cls b">b</span>). Scratch reveal by pid becomes <code>Show</code>'s optional <code>pid</code>.</td></tr>
+    <tr id="seam-requests"><td>Requests → toasts with Allow and Deny, plain text, no timeout, folded per agent</td><td class="c"><code>attention/requests.rs</code></td><td>both ways, async</td><td><span class="cls a">a</span>+<span class="cls b">b</span></td><td>Portal v2 has buttons, the <code>persistent</code> hint and priority. What it lacks is a promise that the body was drawn whole, so it can't carry Allow safely. Hence <a href="#s-wholebody">whole-body actions</a>. The folding and the <code>draws_whole</code> logic stay in agentd.</td></tr>
+    <tr id="seam-modes"><td>Bypass and Auto → a toast</td><td class="c"><code>attention/modes.rs</code></td><td>agent → router</td><td><span class="cls a">a</span></td><td>An ordinary v2 notification, kept in the history.</td></tr>
+    <tr id="seam-limits"><td>Usage limits and spend → toasts, with Resume at reset</td><td class="c"><code>attention/limits.rs</code></td><td>both ways</td><td><span class="cls a">a</span></td><td>v2 with one button.</td></tr>
+    <tr id="seam-turns"><td>A long turn ends while you're elsewhere → a sound</td><td class="c"><code>attention/turns.rs</code>, <code>Notifications::agent_turn</code></td><td>agent → router; the router reads the focused window's title</td><td><span class="cls a">a</span>+<span class="cls d">d</span></td><td>The app knows whether its own window is focused. It posts a v2 notification with display hint <code>tray</code> and <code>sound: default</code>, and the router applies lock, screencast and focus mode as for any sound. <code>agent_turn</code> and <code>focused_agent_window</code> go (<span class="cls d">d</span>). One loss: the router can't tell "its project is focused" from "its window is focused". The app can, if it reads <code>Projects1.Active</code>.</td></tr>
+    <tr id="seam-counts"><td><code>attention.counts</code>: agents running and waiting, for the lock screen; the unlock summary's "1 agent waiting"</td><td class="c"><code>attention/mod.rs</code>, <code>notifications/mod.rs:1610</code></td><td>agents part → lock, pull</td><td><span class="cls b">b</span></td><td>It reads the <code>agents</code> part, which leaves core. <a href="#s-badges">App badges</a>: the app publishes a count and urgency, and the lock and the summary count badges, numbers only.</td></tr>
+    <tr id="seam-source"><td><code>Source::Agent</code>, the <code>agent:&lt;project&gt;</code> group, toasts through focus mode for the agent's own project, AgentMark</td><td class="c"><code>notifications/mod.rs:217–445</code></td><td>in core</td><td><span class="cls d">d</span>(+<span class="cls b">b</span>)</td><td>After the move, agent notifications are an app's: grouped under the app, drawn with its icon. The focus-mode pass is v2 <code>priority: high</code>, which already toasts through focus mode. Per-project grouping in the centre would need a <a href="#s-projects">project hint</a> (an option in Projects1).</td></tr>
+    <tr id="seam-place"><td>Agent windows placed on their project's workspace, the design viewer beside its agent</td><td class="c"><code>project/mod.rs:71,791,843</code>, <code>layout.lua</code></td><td>core watches titles</td><td><span class="cls b">b</span></td><td>The title prefixes go. <a href="#s-projects">Projects1.PlaceWindow</a>, verified by the window's pid. <code>layout.lua</code> classifies by the app id instead of the title.</td></tr>
+    <tr id="seam-firstopen"><td>An empty project opens with its agent window (<code>Opener::AGENTS</code>, <code>agents_in</code>)</td><td class="c"><code>project/mod.rs:1120,1505</code>, <code>strata-ipc</code></td><td>core → shell event</td><td><span class="cls a">a</span>+<span class="cls d">d</span></td><td>The opener <code>{"command": [...]}</code> already exists. The agent app's Nix module sets <code>firstOpen = [{command = ["strata-agents" "open" "--project" "%p"]}]</code>. The built-in <code>agents</code> opener goes.</td></tr>
+    <tr id="seam-defaults"><td>Per-project default mode, model and approve, in <code>projects</code></td><td class="c"><code>project/store.rs</code>, migrations 0023, 0035, 0046</td><td>both ways</td><td><span class="cls c">c</span></td><td>They move to agentd's database, keyed by the project path. <code>project.defaultMode</code>, <code>.defaultModel</code> and <code>.approve</code> become agentd methods.</td></tr>
+    <tr id="seam-projectsread"><td>Agents read the <code>projects</code> part (id, name, path, workspace) and <code>hyprland.activeProject</code></td><td class="c"><code>agents/mod.rs:700</code>, <code>AgentWindows.qml:64</code></td><td>core → agents</td><td><span class="cls b">b</span></td><td>The state stream isn't public. <a href="#s-projects">Projects1</a> provides it: the list, the active project and a change signal.</td></tr>
+    <tr id="seam-handoff"><td>Hand off to a terminal in the project</td><td class="c"><code>main.rs:1551</code> <code>HandOffTerminals</code></td><td>agent → core, sync</td><td><span class="cls b">b</span></td><td><code>Projects1.OpenTerminal(project, cwd, argv)</code>. The app could run a terminal itself; strata adds the project's workspace and its terminal choice.</td></tr>
+    <tr id="seam-shot"><td>Screenshot and recording toasts: "Send to agent", "Send to…", the palette's send picker</td><td class="c"><code>screenshot.rs:440</code>, <code>main.rs:1078</code>, <code>Palette.qml:3303</code></td><td>core → agents, sync</td><td><span class="cls b">b</span></td><td><a href="#s-share">Share targets</a>: "Send to &lt;App&gt;" for any app that registers. Choosing the session is the app's own view (Commands1 token).</td></tr>
+    <tr id="seam-clip"><td>Clipboard history uses <code>agents::attachment::WlPaste</code>, <code>wayland_display()</code></td><td class="c"><code>clipboard/mod.rs:44,644</code></td><td>general → agent code</td><td><span class="cls d">d</span></td><td>An inverted dependency. Move <code>WlPaste</code> and <code>wayland_display</code> into a shared module now. The agent UI then reads the clipboard itself: Ctrl+V is in the UI's own window.</td></tr>
+    <tr id="seam-files"><td>The file chooser lists agent worktrees as places and borrows <code>agents::files</code>, <code>worktree::command</code>, <code>draws_whole</code></td><td class="c"><code>portal/files/rpc.rs:40,363,481</code></td><td>general → agent code</td><td><span class="cls d">d</span>+<span class="cls b">b</span></td><td>Untangle the code first (<span class="cls d">d</span>). The worktrees as places become <code>Projects1.SetPlaces(project, paths)</code> from agentd: a project's related folders, which any app with build or worktree dirs could add (<span class="cls b">b</span>, small).</td></tr>
+    <tr id="seam-lock"><td>The desk lock → the remote's desk delay</td><td class="c"><code>logind.rs:164</code> <code>set_desk_locked</code></td><td>core → agents</td><td><span class="cls a">a</span></td><td>logind's session <code>LockedHint</code>, which strata-lock already mirrors. The relay reads it itself.</td></tr>
+    <tr id="seam-highlight"><td><code>code.highlight</code> (the composer's syntax colours) is served from <code>agents/messages/compose.rs</code></td><td class="c">compose.rs:86</td><td>UI → core</td><td><span class="cls c">c</span></td><td>Only the agent UI uses it. It moves to agentd.</td></tr>
+    <tr id="seam-github"><td><code>project.issues</code>, <code>projects.githubCounts</code>, pulls: in <code>agents/</code>, but the desktop's GitHub feed and the projects card use them</td><td class="c"><code>agents/github.rs</code>, <code>issues.rs</code>, <code>pulls.rs</code>; <code>desktop/GithubFeed.qml:62</code></td><td>both</td><td><span class="cls d">d</span>+<span class="cls c">c</span></td><td>Split the client into a crate (<code>strata-github</code>). strata keeps the project methods (<span class="cls d">d</span>: move them out of <code>agents/</code>). agentd uses the crate for intake's tools and PRs (<span class="cls c">c</span>). Two processes then talk to GitHub, each with the token, which is acceptable.</td></tr>
+    <tr id="seam-db"><td>About 25 agent tables in <code>core.sqlite</code></td><td class="c"><code>store/mod.rs</code></td><td>-</td><td><span class="cls c">c</span></td><td>agentd's own database. A one-time copy on agentd's first start, from <code>core.sqlite</code> if it is there, then strata's next migration drops them.</td></tr>
+    <tr id="seam-config"><td>Config: <code>git</code>, <code>gh</code>, <code>claude</code>, <code>agentHost</code>, <code>design</code>, <code>remote.enable</code>, <code>spend</code>; the <code>programs.strata.agents.*</code> options</td><td class="c"><code>config.rs</code>, <code>nix/hm/agents.nix</code></td><td>-</td><td><span class="cls c">c</span></td><td>A home-manager module of the app's own, <code>programs.strata-agents</code>. strata's options become a shim for a release, with warnings.</td></tr>
+    <tr id="seam-hooks"><td>Terminal agents' hooks (<code>agent.event</code>)</td><td class="c"><code>agents/rpc.rs:311</code>, <code>adapter.rs</code></td><td>hook → core</td><td><span class="cls c">c</span></td><td><code>strata-agents hook</code>, to agentd.</td></tr>
+    <tr id="seam-sidecar"><td>The sidecar, and its <code>strata</code> MCP tools (<code>design_open</code>, <code>propose_session</code>, <code>get_snapshot</code>, …)</td><td class="c"><code>sidecar/</code>, <code>host.rs</code></td><td>both, the core socket</td><td><span class="cls c">c</span></td><td>It changes only its socket path. The tools are agentd's.</td></tr>
+  </table>
+
+  <h3 id="inv-shell">The shell</h3>
+  <table>
+    <tr><th>Seam</th><th>Where</th><th>Flow</th><th></th><th>Out of process</th></tr>
+    <tr id="seam-statusline"><td>The status line's mauve pulse and "X needs you" in the overlay's tab strip</td><td class="c"><code>StatusSegments.qml:36</code>, <code>overlay/TabStrip.qml:244</code></td><td>agents part → shell</td><td><span class="cls b">b</span></td><td><a href="#s-badges">App badges</a>, <code>urgent</code> drawn in <code>Theme.attention</code>.</td></tr>
+    <tr id="seam-overlay"><td>The overlay's and the desktop's agent list (<code>AgentsSection</code>, <code>AgentsCard</code>), and the agent counts on the projects card</td><td class="c"><code>overlay/AgentsSection.qml</code>, <code>desktop/AgentsCard.qml</code>, <code>desktop.js:102</code></td><td>agents part → shell; a click → the window</td><td><span class="cls a">a</span>(+<span class="cls b">b</span>)</td><td>Tiles1's <code>menu</code> tile, with up to 12 rows (state in <code>meta</code>, a pick to <code>select</code>). The desktop card would need Tiles1 on the desktop, which is a separate question and not needed. The projects card's counts come from <code>Projects1</code> badges per project, or go.</td></tr>
+    <tr id="seam-spend"><td>The Spend tile, with the 5-hour and weekly bars</td><td class="c"><code>SystemTiles.qml:1167–1592</code></td><td>spend and limits parts → shell</td><td><span class="cls b">b</span></td><td>Tiles1 shows one <code>progress</code>. Two bars need <a href="#s-meters">meters</a>.</td></tr>
+    <tr id="seam-palette"><td>Palette: New agent in…, Reopen…, Hand off…, Open design…, Search conversations…, Intake on the phone, Remote access: …</td><td class="c"><code>Palette.qml</code> (about 30 call sites), <code>conversations.js</code>, <code>designs.js</code></td><td>both</td><td><span class="cls a">a</span></td><td>Commands1. Search and New agent use <code>filter: app</code>: what you type goes to the app, and its first row is "Start ‘&lt;typed&gt;’ in strata". Tab to edit the branch is lost from the palette; the agent window's + new tab keeps it.</td></tr>
+    <tr id="seam-sendpicker"><td>The palette's "send to agent" picker for screenshots</td><td class="c"><code>send.js</code></td><td>-</td><td><span class="cls b">b</span></td><td>Part of <a href="#s-share">share targets</a>.</td></tr>
+    <tr id="seam-notifdraw"><td>Toasts, the centre and the drawer treat <code>source === "agent"</code> specially (AgentMark, the project group, a click to <code>project.open</code>)</td><td class="c"><code>Toast.qml:60</code>, <code>Drawer.qml:431</code>, <code>NotificationCentre.qml:102</code></td><td>-</td><td><span class="cls d">d</span></td><td>Ordinary app notifications.</td></tr>
+    <tr id="seam-lockcounts"><td>The lock screen's counts</td><td class="c"><code>lock/Counts.qml:92</code></td><td>pull</td><td><span class="cls b">b</span></td><td><code>attention.counts</code> returns <code>{unread, waiting: [{app, count}]}</code> from badges, numbers and verified app names only.</td></tr>
+    <tr id="seam-keys"><td>Mod+Shift+A (<code>quickshell ipc … agents toggle</code>), Mod+A (inbox)</td><td class="c"><code>nix/hm/agent-window.nix</code>, <code>inbox.nix</code></td><td>-</td><td><span class="cls a">a</span>+<span class="cls b">b</span></td><td>The GlobalShortcuts portal, or the app's Nix module binding them. "The focused project's window" needs <code>Projects1.Active</code>.</td></tr>
+    <tr id="seam-windows"><td>The agent windows, the inbox, RemoteSetup, the design viewer</td><td class="c"><code>shell.qml:73,137</code>, <code>inbox/</code>, <code>design/</code></td><td>-</td><td><span class="cls c">c</span></td><td>They move into the agent UI app. The inbox and RemoteSetup are layer surfaces: fine on Hyprland, KDE and wlroots, and a floating window elsewhere.</td></tr>
+    <tr id="seam-widgets"><td><code>ChatButton</code>, <code>KeyedModel</code>, <code>Spinner</code>, <code>HostChip</code> borrowed by the Access, Polkit and Pair cards, the palette, the sysmon and the inbox</td><td class="c"><code>PairCard.qml:383</code>, <code>AccessCard.qml:787</code>, …</td><td>-</td><td><span class="cls d">d</span></td><td>Move them to <code>shell/common/</code>. Each app ships its own copy.</td></tr>
+    <tr id="seam-theme"><td>The generated <code>Theme</code> singleton, the <code>syntax*</code> tokens, <code>projectColor()</code>, the <code>--strata-*</code> CSS variables</td><td class="c"><code>nix/theme.nix</code>, <code>DesignTheme.qml</code></td><td>build-time</td><td><span class="cls b">b</span></td><td>Today it is baked in at build time. See <a href="#theme">§8</a>.</td></tr>
+    <tr id="seam-modifiers"><td><code>Modifiers</code> (the Ctrl flag for Ctrl+click links)</td><td class="c"><code>Modifiers.qml</code></td><td>-</td><td><span class="cls c">c</span></td><td>It exists for the agent window and moves with it.</td></tr>
+  </table>
+</section>
+
+<section id="surfaces">
+  <h2>5. New and extended surfaces</h2>
+  <p class="muted">Each follows the Tiles1 and Commands1 rules. The app calls strata, and strata answers with signals to the caller only. The identity check is <code>extapp::verify</code>. Approvals go in the permission store, a table per service, and can be set in Nix. Text is plain and cut to limits, and the shell draws identity from the verified app id. The interfaces only grow.</p>
+
+  <!-- 5.1 badges -->
+  <div class="card" id="s-badges">
+    <h3>5.1 App badges: "needs you" for any app</h3>
+    <div class="meta"><span>Replaces <b>the agents part in the status line, the tab strip, the lock and the unlock summary</b></span><span>Likely users <b>many</b>: chat apps (Signal, Telegram and Discord already send LauncherEntry), mail, CI watchers, any approval queue</span></div>
+    <div class="opts">
+      <div class="opt pick" id="s-badges-launcher"><span class="tag">recommended</span><h4>A: read the LauncherEntry signal</h4>
+<pre><code>// com.canonical.Unity.LauncherEntry, emitted by the app
+signal Update(s app_uri,          // "application://art.calebstew.Agents.desktop"
+              a{sv} props)        // count: x, count-visible: b,
+                                  // urgent: b, progress: d, progress-visible: b</code></pre>
+        <ul><li class="pro">Zero new API. Apps already emit it, and KDE and GNOME docks read it, so the agent app gets its badge without strata as well</li>
+        <li class="pro">Numbers and a flag only, which suits the lock screen's rule</li>
+        <li class="con">It's a broadcast with no caller check. strata must tie <code>app_uri</code> to the sender's verified id and ignore a mismatch</li>
+        <li class="con">No per-project count. The agents' "needs you in strata" has to be one figure</li></ul></div>
+      <div class="opt" id="s-badges-attention1"><h4>B: <code>art.calebstew.Strata.Attention1</code></h4>
+<pre><code>method SetBadge(s app_id, a{sv} badge) → s approval
+   // count: u, urgent: b, project: s (path), label: s (24)
+method ClearBadge()
+signal Approval(s approval)</code></pre>
+        <ul><li class="pro">Per-project badges, so the projects card keeps its counts</li>
+        <li class="pro">An approval card, like every other surface</li>
+        <li class="con">A strata-only API. The app still sends LauncherEntry for other docks</li></ul></div>
+    </div>
+    <p><b>Trust.</b> A count can't spoof anything: strata draws the app's verified name beside it. <code>urgent</code> makes the status line pulse in <code>Theme.attention</code>. That is the one thing an app could abuse, so with A an app's urgent pulse needs a one-time "Let &lt;App&gt; ask for your attention?" (table <code>strata-attention</code>, settable in Nix). Without it, the count still shows and nothing pulses.</p>
+    <figure id="mock-badges">
+      <div class="frame mk mk-desk" style="display:grid;gap:16px">
+        <div class="mk-status"><span>14:32</span><span style="color:#a6adc8">strata · main</span><span class="mk-pulse">Agents · 2 need you</span><span style="color:#94e2d5">Signal 3</span></div>
+        <div class="mk-lock"><div class="clk">14:32</div><div class="cnt"><span>5 notifications</span><span><b>Agents 2</b></span><span>Signal 3</span></div></div>
+      </div>
+      <figcaption>The status line and the lock with badges: each app's verified name and its figure, urgent ones in mauve. The lock still receives only numbers and names, no content.</figcaption>
+    </figure>
+  </div>
+
+  <!-- 5.2 projects -->
+  <div class="card" id="s-projects">
+    <h3>5.2 <code>art.calebstew.Strata.Projects1</code>: what the projects are, and putting a window in one</h3>
+    <div class="meta"><span>Replaces <b>the <code>projects</code> part, the title placement, the hand-off terminal, <code>FocusProject</code>, the worktrees as chooser places</b></span><span>Likely users <b>several</b>: editors (open a project's window on its workspace), terminals, time trackers, the GitHub and CI tools, the remote relay</span></div>
+<pre><code>&lt;interface name="art.calebstew.Strata.Projects1"&gt;
+  &lt;property name="Version" type="u" access="read"/&gt;
+  &lt;method name="List"&gt;      &lt;arg type="aa{sv}" direction="out"/&gt; &lt;/method&gt;  &lt;!-- id, name, path, colour --&gt;
+  &lt;method name="Active"&gt;    &lt;arg type="s"      direction="out"/&gt; &lt;/method&gt;  &lt;!-- project id or "" --&gt;
+  &lt;signal name="Changed"/&gt;                                               &lt;!-- the list or the active one --&gt;
+  &lt;method name="Show"&gt;        &lt;arg name="project" type="s"/&gt;&lt;arg name="options" type="a{sv}"/&gt; &lt;/method&gt; &lt;!-- pid: reveal its scratch --&gt;
+  &lt;method name="PlaceWindow"&gt; &lt;arg name="project" type="s"/&gt;&lt;arg name="window"  type="s"/&gt; &lt;/method&gt; &lt;!-- the xdg-toplevel's title or app id --&gt;
+  &lt;method name="OpenTerminal"&gt;&lt;arg name="project" type="s"/&gt;&lt;arg name="cwd" type="s"/&gt;&lt;arg name="argv" type="as"/&gt; &lt;/method&gt;
+  &lt;method name="SetPlaces"&gt;   &lt;arg name="project" type="s"/&gt;&lt;arg name="paths" type="as"/&gt; &lt;/method&gt; &lt;!-- chooser places, ≤16 --&gt;
+&lt;/interface&gt;</code></pre>
+    <ul>
+      <li><b>Placement is verified by pid.</b> <code>PlaceWindow</code> moves only a window whose Hyprland client pid is the caller's (or a descendant, from <code>/proc</code>). An app can't move another app's window. It is done once, silently, and focus never follows, as the agent windows are placed now.</li>
+      <li><b>Reading needs an approval.</b> Project names and paths say what you work on. The first <code>List</code> asks "Let &lt;App&gt; see your projects?" (table <code>strata-projects</code>, Nix <code>permissions.projects</code>). <code>Show</code>, <code>PlaceWindow</code> and <code>OpenTerminal</code> fall under the same grant.</li>
+      <li><b>Considered: a project hint on notifications</b> (<code>x-strata-project</code>), for grouping the centre by project. It's left out. An app could claim any project, and the centre's per-app grouping is fine for one app.</li>
+    </ul>
+  </div>
+
+  <!-- 5.3 whole-body -->
+  <div class="card" id="s-wholebody">
+    <h3>5.3 Notifications: actions that need the whole body shown</h3>
+    <div class="meta"><span>Replaces <b>the in-core <code>draws_whole</code> check on request toasts</b></span><span>Likely users <b>a few, and important ones</b>: sign-in approvals ("Approve login from …"), deploy and CI approvals, password managers' "allow access?", any agent host</span></div>
+    <p>Today strata itself decides that an Allow button may show only when the toast shows the whole command. Once the agent is an app, the app can't know what strata's toast draws: its width, its lines, how text gets cut. Without this, an out-of-process agent has to give up Allow on toasts (a regression), or offer it blind (unsafe).</p>
+<pre><code>// portal v2 AddNotification, per button:
+{ "label": "Allow", "action": "allow", "x-strata-needs-whole-body": true }
+// SupportedOptions advertises: "x-strata-needs-whole-body"</code></pre>
+    <p>strata drops every button marked so whenever it would cut the body, or the body has characters that don't show (the <code>clean_input</code> rules move into the router). The app sees the hint in <code>SupportedOptions</code>, and a server without it gets no Allow. Since the server enforces it, an app can't get it wrong.</p>
+    <figure id="mock-wholebody">
+      <div class="frame mk mk-desk" style="display:flex;gap:18px;flex-wrap:wrap">
+        <div class="mk-toast"><div class="hd"><div class="ic">A</div>Agents · strata</div><div class="sum">fix-login wants to run Bash</div><div class="body">cargo nextest run --workspace auth::</div><div class="acts"><div class="mk-btn pri">Allow</div><div class="mk-btn">Deny</div></div></div>
+        <div class="mk-toast"><div class="hd"><div class="ic">A</div>Agents · strata</div><div class="sum">fix-login wants to run Bash</div><div class="body">for f in $(rg -l TODO); do sed -i 's/…/…/' "$f"; done &amp;&amp; git commit -am …</div><div class="acts"><div class="mk-btn gone">Allow</div><div class="mk-btn">Deny</div><div class="mk-btn">Open</div></div></div>
+      </div>
+      <figcaption>Left: the body fits, so Allow shows. Right: strata cut the body, so it drops the button marked <code>needs-whole-body</code>. The app sent Allow both times; only strata knows what is on screen.</figcaption>
+    </figure>
+  </div>
+
+  <!-- 5.4 share targets -->
+  <div class="card" id="s-share">
+    <h3>5.4 Share targets: "Send to &lt;App&gt;" from capture toasts</h3>
+    <div class="meta"><span>Replaces <b><code>screenshot::Agents</code>, the send picker, <code>agent.window.open</code> with attachments</b></span><span>Likely users <b>several</b>: chat apps, image editors, uploaders, issue trackers</span></div>
+    <div class="opts">
+      <div class="opt pick" id="s-share-register"><span class="tag">recommended</span><h4>A: register a target, choose inside it with a view</h4>
+<pre><code>art.calebstew.Strata.Share1
+method SetTargets(s app_id, aa{sv} targets) → s approval
+   // id, label (32), accepts: as ("image/png", "video/mp4")
+signal Received(s target_id, h fd, s mime, s token)
+   // token: OpenView on Commands1, to pick a session</code></pre>
+        <ul><li class="pro">"Send to Agents…" sits on the toast beside Copy and Edit. The session list is the app's own Commands1 view</li>
+        <li class="pro">A file descriptor, not a path, so it works for Flatpaks</li>
+        <li class="con">A third registration API</li></ul></div>
+      <div class="opt" id="s-share-mime"><h4>B: "Open with…" from desktop entries</h4>
+<pre><code># the app's .desktop
+MimeType=image/png;image/jpeg;video/mp4;
+Exec=strata-agents attach %f</code></pre>
+        <ul><li class="pro">No new API, and it works everywhere</li>
+        <li class="con">No sub-target: the image goes to the focused session or a fresh chooser in the app's window</li>
+        <li class="con">Every image viewer shows up too, unless strata filters by a list</li></ul></div>
+    </div>
+    <figure id="mock-share">
+      <div class="frame mk mk-desk" style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start">
+        <div class="mk-toast"><div class="hd"><div class="ic" style="background:#89b4fa">S</div>strata · Screenshot</div><div class="sum">Screenshot saved</div><div style="height:70px;border-radius:6px;background:linear-gradient(135deg,#313244,#45475a);margin:6px 0"></div><div class="acts"><div class="mk-btn">Copy</div><div class="mk-btn">Edit</div><div class="mk-btn pri">Send to…</div></div></div>
+        <div class="mk-pal"><div class="bar"><b>Agents</b> › Send screenshot to · app view</div><div class="in">fix<span style="color:#7f849c">|</span></div><div class="mk-sec">strata</div><div class="row sel"><span>fix-login</span><span class="mt">needs you</span></div><div class="row"><span>fix-drawer-scroll</span><span class="mt">running</span></div><div class="mk-sec">other targets</div><div class="row"><span>Signal: Note to self</span><span class="mt">image</span></div></div>
+      </div>
+      <figcaption>Option A: Send to… lists the registered targets. Picking Agents opens its view, the session list, which the app fills.</figcaption>
+    </figure>
+  </div>
+
+  <!-- 5.5 meters -->
+  <div class="card" id="s-meters">
+    <h3>5.5 Tiles1: meters</h3>
+    <div class="meta"><span>Replaces <b>the Spend tile's limit bars</b></span><span>Likely users <b>some</b>: quotas (cloud storage, mail), headset and controller batteries, disks, a build's stages</span></div>
+<pre><code>"meters": aa{sv}   // at most 4, kinds text and button
+   label: s (6), level: d (0…1), tone: s ("" | "warn" | "error"), meta: s (16)</code></pre>
+    <p>The tone is a word, never a colour: strata picks <code>Theme.warn</code> and <code>Theme.error</code>. Unknown keys are ignored, so older stratas just don't draw it. <code>Version</code> stays 1.</p>
+    <figure id="mock-meters">
+      <div class="frame mk mk-desk">
+        <div class="mk-tile"><div class="lbl"><span>Spend · week</span><span>$41 est.</span></div>
+          <div class="mk-bar"><span>5h</span><div class="tr"><div class="fl warn" style="width:86%"></div></div><span class="m">86% · 16:10</span></div>
+          <div class="mk-bar"><span>wk</span><div class="tr"><div class="fl" style="width:42%"></div></div><span class="m">42% · Thu</span></div></div>
+      </div>
+      <figcaption>The Spend tile drawn from an app's tile: two meters, the 5-hour one with tone <code>warn</code>.</figcaption>
+    </figure>
+  </div>
+
+  <div class="card" id="s-palette">
+    <h3>5.6 Already there: Commands1 for the agents' palette entries</h3>
+    <p>Nothing new, but it shows the fit. The "Search conversations…" view filtered by the app is the case #528 was made for. "New agent in strata…" is a view filtered by the app too: its only row is what you typed.</p>
+    <figure id="mock-palette">
+      <div class="frame mk mk-desk">
+        <div class="mk-pal"><div class="bar"><b>Agents</b> › New agent in strata · app view</div><div class="in">fix the drawer's scroll jump<span style="color:#7f849c">|</span></div><div class="row sel"><span>Start “fix the drawer's scroll jump”</span><span class="mt">branch fix-drawer-scroll</span></div><div class="row"><span>…in plan mode</span><span class="mt">design first</span></div><div class="foot">What you type goes to Agents</div></div>
+      </div>
+      <figcaption>New agent as an app-filtered Commands1 view. The bar and the footer come from the verified app id; the app sends only the rows.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="attention">
+  <h2>6. Hard split: attention</h2>
+  <p>attention/ is five bridges reading <code>AgentService</code> in-process, and the router's built-in agent knowledge. Split, each part goes to one place:</p>
+  <table>
+    <tr><th>What it does now</th><th>After</th><th>Where the logic lives</th></tr>
+    <tr><td>one toast per agent, replaced in place, the cooldown against flapping</td><td>v2 <code>AddNotification</code> with the same id replaces it in place</td><td>agentd (cooldown, folding)</td></tr>
+    <tr><td>Allow only when shown whole</td><td><a href="#s-wholebody">whole-body actions</a></td><td>strata's router (enforced); agentd (marks the buttons)</td></tr>
+    <tr><td>through focus mode for the agent's own project</td><td>v2 <code>priority: high</code> when the agent's project is <code>Projects1.Active</code></td><td>agentd</td></tr>
+    <tr><td>no toasts during a screencast, held while locked</td><td>unchanged: the router applies them to every app</td><td>strata</td></tr>
+    <tr><td>the turn sound "while elsewhere"</td><td>v2 display hint <code>tray</code>, <code>sound: default</code>, when the app's window isn't focused</td><td>agentd and the UI</td></tr>
+    <tr><td>modes, limits, spend</td><td>plain v2 notifications</td><td>agentd</td></tr>
+    <tr><td>a click → the project, or the scratch terminal</td><td><code>ActionInvoked</code> → the app → <code>Projects1.Show</code></td><td>agentd</td></tr>
+    <tr><td>the lock's counts, the unlock summary's "1 agent waiting"</td><td><a href="#s-badges">badges</a></td><td>strata counts badges</td></tr>
+    <tr><td>battery, comms, screencast</td><td>unchanged: not agents</td><td>strata (attention/ keeps them)</td></tr>
+  </table>
+  <div class="callout"><b>What gets worse.</b> An agent's notification is an app's. The centre groups the agents under one app, not per project, and the mauve agent mark becomes the app's icon. The router no longer tells "its project" from "its window" for the sound; the app has to. And agentd's notifications cross D-Bus (milliseconds, no change for the user).</div>
+</section>
+
+<section id="remote">
+  <h2>7. Hard split: the remote bot</h2>
+  <p>strata-remote becomes a standalone service, per your note. It is a relay for one app's approvals, it is installed separately, and it touches strata only as any app would.</p>
+  <ul>
+    <li><b>To agentd:</b> what it does today (requests, answers, prompts <code>via: phone</code>, conversation relay, the per-session level, intake). That's agent-only, <span class="cls c">c</span>.</li>
+    <li><b>To strata:</b> Commands1 commands ("Remote access: set up", "…reconfigure", "…forget", "Intake on the phone…"), <span class="cls a">a</span>. The lock comes from logind <code>LockedHint</code>, <span class="cls a">a</span>.</li>
+    <li><b>Its setup stays its own dialog.</b> The palette command opens the bot's floating or layer-shell window, as RemoteSetup does today, with the masked token field, the invite link and the "others in the server" list. The dialog moves out of the shell into strata-remote's own UI (a small Quickshell app, or part of the agent UI app). Commands1 views have no masked field by rule, so the token never passes through the palette. The confirm list could be a Commands1 view with <code>confirm</code> items, if that fits better.</li>
+    <li><b>The agent window's Remote chip</b> keeps working: the level is agentd's, and the chip reads the relay's status from agentd.</li>
+  </ul>
+  <h3 id="remote-direction">Who serves whom</h3>
+  <div class="opts">
+    <div class="opt" id="remote-bot-serves"><h4>A: the bot serves <code>…Remote1</code>, agentd calls it</h4>
+<pre><code>// served by strata-remote
+method Post(a{sv} request) → s card_id
+method Withdraw(s card_id)
+signal Answered(s card_id, s decision, s text)</code></pre>
+      <ul><li class="pro">Your sketch: the bot exposes itself, and the agents find it by name</li>
+      <li class="con">agentd has to find the bot, check it, and deal with it restarting. strata's own surfaces never call apps for that reason</li>
+      <li class="con">Answers still need agentd's checks (whole input shown, first answer wins), so the bot's signal carries no authority on its own</li></ul></div>
+    <div class="opt pick" id="remote-agentd-serves"><span class="tag">recommended</span><h4>B: agentd serves a relay role, the bot subscribes</h4>
+<pre><code>// agentd.sock, role relay (or D-Bus art.calebstew.Agents.Relay1)
+subscribe parts: agents, agentRequests, agentRemote, intake
+agent.request.answer {…, via: "phone"}
+agent.prompt {…, via: "phone"}
+agent.remote.status {…}          // the relay reports its health</code></pre>
+      <ul><li class="pro">What the bot does today, on agentd's socket instead of strata's: almost no change</li>
+      <li class="pro">Several relays (ntfy, Matrix) can sit beside it, each a <code>relay</code> peer, each checked by its unit</li>
+      <li class="con">Not D-Bus unless we want it; a Flatpak relay would need the D-Bus form</li></ul></div>
+  </div>
+</section>
+
+<section id="theme">
+  <h2>8. Hard split: theming</h2>
+  <p>The agent UI uses about 45 tokens: the colour roles, <code>syntax*</code>, <code>projectColor()</code>, type, space, radius, size and motion. Today they're baked into a generated <code>Theme.qml</code> at build time, and <code>theme.json</code> (from <code>mkThemeJson</code>) already holds the same tokens at runtime. A standalone app needs them at runtime, and needs to follow a switch without a rebuild.</p>
+  <div class="opts">
+    <div class="opt pick" id="theme-portal"><span class="tag">recommended</span><h4>A: a namespace in the Settings portal</h4>
+<pre><code>org.freedesktop.portal.Settings.ReadAll(["art.calebstew.strata.theme"])
+  → { "roles":  {"background":"#1e1e2e", "accent":"#89b4fa", …},
+      "syntax": {…}, "projects": [hues],
+      "type": {...}, "space": {...}, "radius": {...}, "motion": {...},
+      "version": 1 }
+SettingChanged("art.calebstew.strata.theme", key, value)</code></pre>
+      <ul><li class="pro">strata already serves Settings (#287) and re-reads on <code>theme.reload</code>; this adds one namespace</li>
+      <li class="pro">Flatpak-safe, live updates, the standard way an app follows the desktop</li>
+      <li class="pro">Without strata, <code>org.freedesktop.appearance</code> is still there to derive from</li>
+      <li class="con">Tokens become a public contract: renaming one later needs a <code>version</code> bump</li></ul></div>
+    <div class="opt" id="theme-file"><h4>B: publish <code>theme.json</code> as the contract</h4>
+      <ul><li class="pro">Nothing to serve: the file already exists</li>
+      <li class="con">Flatpaks need a filesystem grant; changes need inotify on a symlink that home-manager swaps</li>
+      <li class="con">The file is the shell's, private until now</li></ul></div>
+    <div class="opt" id="theme-build"><h4>C: keep it at build time</h4>
+      <ul><li class="pro">No contract: the Nix module passes the palette to the app's build, as <code>nix/design.nix</code> does</li>
+      <li class="con">A Nix-only answer: no live switch, nothing for other apps</li></ul></div>
+  </div>
+  <p>The CSS variables for design pages (<code>--strata-*</code>) are generated from the same tokens in the app. They stay the agent app's contract with its sidecar (<span class="cls c">c</span>).</p>
+</section>
+
+<section id="losses" data-strata-revision="2">
+  <h2>9. What we would lose</h2>
+  <p>Everything strata does for agents today, as a privileged feature in the same process, that the split takes away or makes worse. "Phase" says when the loss arrives: most come in Phase 2, when the agents move onto the public surfaces. Phase 3, the process split, adds the operational ones. "Kept by" is the mitigation in this design, or "accepted" where there isn't one.</p>
+  <table id="losses-table">
+    <tr><th>What</th><th>Today</th><th>After</th><th>Phase</th><th>Weight</th><th>Kept by</th></tr>
+
+    <tr><td colspan="6"><h4 style="margin:6px 0 0">Notifications and attention</h4></td></tr>
+    <tr id="loss-group"><td>Agent notifications grouped per project</td><td>The centre has a group per project (<code>agent:&lt;id&gt;</code>), named after the project, even after a rename</td><td>One group, the agent app's</td><td>2</td><td>medium</td><td>The app puts the project's name in each summary. A project hint on v2 could restore the groups later, but it was left out (<a href="#s-projects">§5.2</a>): any app could claim a project.</td></tr>
+    <tr id="loss-mark"><td>The mauve agent mark on toasts and in the drawer</td><td><code>AgentMark</code> for <code>source: agent</code></td><td>The app's icon, like any app</td><td>2</td><td>low</td><td>The app's icon is mauve. The pulse in the status line stays mauve through urgent badges.</td></tr>
+    <tr id="loss-focuspass"><td>strata deciding when an agent toasts through focus mode</td><td>Only the agent in the focused project passes, by strata's rule</td><td>The app sets v2 <code>priority: high</code> itself, and could set it always</td><td>2</td><td>low</td><td>Accepted: every v2 app already has that power. A <code>noToasts</code> rule on the app still overrides it.</td></tr>
+    <tr id="loss-whole-elsewhere"><td>Allow on a toast, on other desktops</td><td>-</td><td>Without <code>x-strata-needs-whole-body</code> in <code>SupportedOptions</code>, toasts offer Deny and Open only</td><td>3</td><td>low</td><td>Accepted, and deliberate: Allow answered in the window or the inbox.</td></tr>
+    <tr id="loss-projectcounts"><td>Agent counts per project on the projects card, and the "X needs you" per project</td><td>Counted from the <code>agents</code> part</td><td>One figure per app with LauncherEntry</td><td>2</td><td>medium</td><td>Option B or "both" in the badges question keeps per-project counts. With A alone, the card drops them.</td></tr>
+    <tr id="loss-atomic"><td>One snapshot for everything</td><td>The lock's counts, the unlock summary and the status line read the same state at the same instant</td><td>Badges arrive over D-Bus. For a moment after a change, the toast and the count can disagree</td><td>2</td><td>low</td><td>Accepted: milliseconds, and the badges settle.</td></tr>
+
+    <tr><td colspan="6"><h4 style="margin:6px 0 0">The palette, the overlay and the desktop</h4></td></tr>
+    <tr id="loss-toprows"><td>Per-session rows at the top level of the palette ("Reopen fix-login", "Hand off fix-login…"), ranked with everything else</td><td>The palette builds a row per session from the <code>agents</code> part</td><td>At most 16 fixed commands. The per-session rows move one step down, into views, and a view's picks aren't remembered for ranking</td><td>2</td><td>medium</td><td>"Reopen…" and "Hand off…" as commands that open views. Typing "reopen fix" now takes Enter, then the name. Commands1 could later allow dynamic commands, which would also suit other apps' recent files.</td></tr>
+    <tr id="loss-branchtab"><td>Tab to edit the branch in "New agent in &lt;project&gt;"</td><td>A palette-only input mode</td><td>Views have no second field</td><td>2</td><td>low</td><td>The row shows the branch it will make. "…edit first" opens the + new tab with the prompt filled in.</td></tr>
+    <tr id="loss-overlaylist"><td>The overlay's agent list as it looks now: state dots in their colours, any number of rows</td><td><code>AgentsSection</code>, drawn by the shell</td><td>A Tiles1 menu: 12 rows, the state as <code>meta</code> text, no coloured dots</td><td>2</td><td>medium</td><td>Accepted for now. A <code>tone</code> on menu items, like the meters' tone, would bring the colours back for any app.</td></tr>
+    <tr id="loss-desktopcard"><td>The desktop's agents card</td><td><code>desktop/AgentsCard.qml</code></td><td>No surface puts an app's content on the desktop</td><td>2</td><td>medium</td><td>Gone unless Tiles1 grows a desktop placement, which is another design. The inbox is one key away.</td></tr>
+    <tr id="loss-sendone"><td>One click from a screenshot to the agent</td><td>"Send to agent" goes straight to the focused project's open session</td><td>"Send to…", then the session in the app's view</td><td>2</td><td>low</td><td>The app can register a target named after the session in the active project ("Send to fix-login"), and update it as the project changes.</td></tr>
+
+    <tr><td colspan="6"><h4 style="margin:6px 0 0">Windows and projects</h4></td></tr>
+    <tr id="loss-chrome"><td>The agent window as part of strata's own shell</td><td>A shell window: strata is its author, and the request cards in it are strata's</td><td>An app's window. Its Allow buttons are the agent app's, like any app's own dialogs</td><td>3</td><td>low</td><td>Accepted: requests are the agent app's business. The surfaces where strata draws the identity (toasts, the palette bar) still do.</td></tr>
+    <tr id="loss-projectid"><td>Agents tied to the project's stable id</td><td><code>agents.projectId</code> and the defaults sit in the same database as <code>projects</code></td><td>agentd keys by strata's id from Projects1, or by path without strata. Moving a project's directory while strata is absent loses the link</td><td>3</td><td>medium</td><td>Store both the id and the path. Prefer the id when strata answers, and re-link by path otherwise.</td></tr>
+    <tr id="loss-placement"><td>Placement with no cooperation from the app</td><td>strata places by title when the window maps</td><td>The app calls <code>PlaceWindow</code> after it maps. A window placed late can flash on the current workspace first</td><td>2</td><td>low</td><td>The UI maps the window hidden and shows it after the call returns.</td></tr>
+
+    <tr><td colspan="6"><h4 style="margin:6px 0 0">Running two things instead of one</h4></td></tr>
+    <tr id="loss-versions"><td>One version of everything</td><td>The agents and the surfaces they use ship in the same build</td><td>agentd and strata can be at different versions. agentd has to probe for features (<code>Version</code>, <code>SupportedOptions</code>, an <code>InvalidView</code> fallback)</td><td>3</td><td>medium</td><td>The "only grows" rule already holds. The VM test runs the agent app against the strata of the same commit and against the last release.</td></tr>
+    <tr id="loss-tests"><td>The integration tested in process</td><td><code>agents/tests.rs</code> drives the agents, the router and the bridges together, fast</td><td>The cross-process behaviour is covered only by the VM test, which is slower and costs minutes in the gate</td><td>3</td><td>medium</td><td>Each side keeps fast tests against a fake of the other (a fake notification portal for agentd, a fake app for the surfaces). The VM test is one check, not many.</td></tr>
+    <tr id="loss-ops"><td>One daemon to watch</td><td>strata-core and the sidecar</td><td>strata-core, agentd, the sidecar and the relay: more units, more logs, two databases and two GitHub clients holding the token</td><td>3</td><td>low</td><td>Accepted. agentd's restarts no longer touch the desktop, which is a gain.</td></tr>
+    <tr id="loss-hooks"><td>The hook command in hand-written settings</td><td><code>strata agent hook --adapter claude-code</code></td><td><code>strata-agents hook</code></td><td>3</td><td>medium</td><td><code>strata agent hook</code> forwards to agentd for at least a release, and logs once that it moved. The Nix module rewrites the hooks it manages.</td></tr>
+    <tr id="loss-migration"><td>Nothing to migrate</td><td>-</td><td>A one-time copy of about 25 tables and the per-project defaults. If it fails, sessions, designs and rules look gone</td><td>3</td><td>medium</td><td>The copy runs in a transaction and leaves <code>core.sqlite</code> untouched. strata drops its agent tables only a release later.</td></tr>
+  </table>
+  <div class="callout info"><b>What isn't lost.</b> Every trust rule stays. Toasts still carry plain text and are drawn by strata, and Allow still needs the whole input on screen, now enforced by the router for every app. The palette bar and the tiles still draw identity from the verified id, and the app sends no QML or pixels. The lock still gets only numbers. Nothing the phone can do changes.</div>
+</section>
+
+<section id="tests">
+  <h2>10. Tests</h2>
+  <ul>
+    <li><b>The agent window's QML checks</b> (conversation, intake-tab, status-strip, composer, review-notes, remote-setup, closed-sessions, host-chip, tool-detail, delete-confirm, prompt-notes, links, syntax) move with the UI's files. They already stub <code>StrataState</code>, so the stub is renamed to <code>AgentState</code> and nothing else changes. They stay flake checks while the app lives in this repository, so <code>conversation</code> keeps its build-first-and-retry in CI.</li>
+    <li><b>design-page</b> moves with <code>shell/design</code> and keeps its retry. <b>design-theme</b> checks the CSS variables against the token namespace's names.</li>
+    <li><b>The non-agent cards</b> (pair-card, polkit-card, access-card) copy <code>ChatButton</code> from <code>shell/common</code> once it moves.</li>
+    <li><b>Rust:</b> <code>agents/tests.rs</code> (14,000 lines) moves with agentd and is run as <code>cargo nextest run --workspace agents::</code>. The attention tests that drive <code>AgentService</code> become agentd tests against a fake notification portal. strata keeps router tests for whole-body actions and badges.</li>
+    <li><b>New for strata:</b> a test per surface (Projects1 pid check, badge identity, whole-body enforcement, Share1, meters), in the style of <code>tiles/tests.rs</code> and <code>commands/tests.rs</code>.</li>
+    <li><b>An end-to-end check:</b> a NixOS VM test that starts agentd with a fake sidecar beside strata and checks the integrations come up. A second run without strata checks they fall back.</li>
+  </ul>
+</section>
+
+<section id="order">
+  <h2>11. Extraction order and issue titles</h2>
+  <p class="muted">Each step leaves the desktop working and is a PR of its own. Phase 0 changes nothing visible. Phases 1 and 2 are useful even if the split stops there.</p>
+
+  <div class="phase">Phase 0: untangle in place</div>
+  <ol class="order">
+    <li><span class="t">Core: clipboard owns WlPaste and wayland_display</span><span class="s">Move them out of agents::attachment; agents and screenshot import from clipboard.</span></li>
+    <li><span class="t">Core: projects' GitHub methods move out of agents/</span><span class="s">project.issues, pulls, githubCounts to project/github; the client becomes a strata-github crate.</span></li>
+    <li><span class="t">Core: the file portal stops importing agent code</span><span class="s">Shared project file listing, worktree command and draws_whole move to a common module.</span></li>
+    <li><span class="t">Shell: ChatButton, KeyedModel and Spinner move to shell/common</span><span class="s">The Access, Polkit and Pair cards, the palette and sysmon stop importing ../agents.</span></li>
+  </ol>
+
+  <div class="phase">Phase 1: general surfaces (each useful to other apps)</div>
+  <ol class="order" start="5">
+    <li><span class="t">Theme: strata's tokens in the Settings portal</span><span class="s">An art.calebstew.strata.theme namespace from theme.json, SettingChanged on reload, docs/external-theme.md.</span></li>
+    <li><span class="t">Attention: app badges in the status line, the overlay and the lock</span><span class="s">Read LauncherEntry (or Attention1), tie it to the verified id, add an urgent approval, and give attention.counts per-app numbers.</span></li>
+    <li><span class="t">Notifications: buttons that need the whole body shown</span><span class="s">The x-strata-needs-whole-body button key, enforced by the router, advertised in SupportedOptions.</span></li>
+    <li><span class="t">Projects1: read projects and the active project</span><span class="s">List, Active, Changed, behind a strata-projects approval.</span></li>
+    <li><span class="t">Projects1: Show, PlaceWindow (pid-checked), OpenTerminal, SetPlaces</span><span class="s">Placement by the caller's own pid, the chooser places, the terminal in a project.</span></li>
+    <li><span class="t">Share1: Send to &lt;App&gt; from capture toasts</span><span class="s">Targets with mime types, an fd delivered, a Commands1 token for the app's own picker.</span></li>
+    <li><span class="t">Tiles1: meters</span><span class="s">Up to four labelled bars with a tone word, on text and button tiles.</span></li>
+  </ol>
+
+  <div class="phase">Phase 2: agents use only the public surfaces, still in strata-core</div>
+  <ol class="order" start="12">
+    <li><span class="t">Agents: notifications through the v2 intake under the agent app id</span><span class="s">attention::agents, requests, modes, limits and turns post v2 with whole-body buttons; Source::Agent unused.</span></li>
+    <li><span class="t">Agents: needs-you as a badge</span><span class="s">The status line, tab strip, lock and unlock summary stop reading the agents part.</span></li>
+    <li><span class="t">Agents: palette entries as Commands1 commands and views</span><span class="s">New agent, Reopen, Hand off, Open design, Search conversations, Remote; Palette.qml's agent code goes.</span></li>
+    <li><span class="t">Agents: the overlay list and Spend as external tiles</span><span class="s">A menu tile and a meters tile from the agent app id; AgentsSection and the spend tile go.</span></li>
+    <li><span class="t">Agents: window placement and first open through Projects1</span><span class="s">PlaceWindow instead of the title prefixes; firstOpen as a command opener.</span></li>
+  </ol>
+
+  <div class="phase">Phase 3: the split</div>
+  <ol class="order" start="17">
+    <li><span class="t">strata-agentd: the agents module as its own daemon</span><span class="s">Its own socket with roles, database (a one-time copy from core.sqlite), config and bus name.</span></li>
+    <li><span class="t">Sidecar and hooks connect to strata-agentd</span><span class="s">The socket path, the host role from strata-sidecar.service, and strata-agents hook.</span></li>
+    <li><span class="t">Agent UI: shell/agents, inbox and design as the strata-agents app</span><span class="s">A Quickshell app like strata-design, with AgentState, the token theme and the GlobalShortcuts keys.</span></li>
+    <li><span class="t">Remote: strata-remote as a standalone relay with its own setup dialog</span><span class="s">The relay role on agentd, Commands1 commands that open its dialog, LockedHint for the desk delay.</span></li>
+    <li><span class="t">Nix: a home-manager module for the agent app</span><span class="s">programs.strata-agents; programs.strata.agents.* kept as a shim with warnings for one release.</span></li>
+    <li><span class="t">Core: remove the agent code paths</span><span class="s">Source::Agent, AGENT_WINDOW_TITLE_PREFIX, agent_turn, Opener::AGENTS, the agent tables (a migration).</span></li>
+    <li><span class="t">Agent app: run without strata</span><span class="s">The fallbacks in §3, a VM test without strata, docs for other desktops.</span></li>
+  </ol>
+</section>
+
+<section id="questions" data-strata-revision="3">
+  <h2>12. Decisions settled</h2>
+  <p class="muted">Answered on rev 2. Nothing is left open; the design stops here until the work is picked up.</p>
+  <table id="settled">
+    <tr><th>Question</th><th>Decision</th><th>What follows from it</th></tr>
+    <tr id="dec-badges"><td>"Needs you" for any app</td><td><b>A: read LauncherEntry</b></td><td>One count per app. The projects card drops its per-project agent counts (<a href="#loss-projectcounts">loss</a>). Urgent needs the one-time attention approval.</td></tr>
+    <tr id="dec-theme"><td>The theme token contract</td><td><b>A: the Settings portal</b>, namespace <code>art.calebstew.strata.theme</code></td><td>Tokens become a public, versioned contract, documented in <code>docs/external-theme.md</code>.</td></tr>
+    <tr id="dec-share"><td>Screenshot → agent</td><td><b>A: Share1 targets</b>, with a Commands1 view to pick inside the app</td><td>A third registration API, with an fd per item.</td></tr>
+    <tr id="dec-relay"><td>The remote relay</td><td><b>B: agentd serves a relay role</b>, and strata-remote subscribes on agentd's socket</td><td>The bot's code barely changes. Its setup stays its own dialog, opened from its Commands1 commands.</td></tr>
+    <tr id="dec-api"><td>agentd's own API</td><td><b>JSON-RPC on its socket, with roles</b></td><td>Today's <code>agent.*</code> methods and parts carry over. Peers are checked by <code>SO_PEERCRED</code> and their unit.</td></tr>
+    <tr id="dec-ui"><td>The standalone UI</td><td><b>Quickshell</b></td><td>Packaged like <code>strata-design</code>.</td></tr>
+    <tr id="dec-repo"><td>Where the app lives</td><td><b>This repository</b>, its own crates and directory</td><td>The QML checks stay flake checks, retries included.</td></tr>
+    <tr id="dec-scope"><td>How far</td><td><b>All the way: Phase 3</b></td><td>All four phases are the plan; each phase is still useful if work pauses after it.</td></tr>
+    <tr id="dec-appid"><td>The app id</td><td><b><code>art.calebstew.Agents</code></b>, shown as "Agents"</td><td>agentd owns that bus name, and the UI's desktop file is <code>art.calebstew.Agents.desktop</code>, so the LauncherEntry <code>app_uri</code> matches the verified sender. strata-remote registers its commands as <code>art.calebstew.Agents.Remote</code>.</td></tr>
+  </table>
+</section>
+
+</main>
+</body>
+</html>
