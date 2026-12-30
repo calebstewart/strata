@@ -81,7 +81,7 @@ private func until(_ line: Int = #line, _ isDone: () -> Bool) async {
 }
 
 /// A hunk from its lines: ` context`, `+added`, `-removed`.
-private func hunk(_ old: Int, _ new: Int, _ lines: [String]) -> Diff.Hunk {
+private nonisolated func hunk(_ old: Int, _ new: Int, _ lines: [String]) -> Diff.Hunk {
     var (old, new) = (old, new)
     return Diff.Hunk(
         header: "@@ -\(old) +\(new) @@",
@@ -99,7 +99,7 @@ private func hunk(_ old: Int, _ new: Int, _ lines: [String]) -> Diff.Hunk {
         })
 }
 
-private func file(_ path: String, _ hunks: Diff.Hunk...) -> Diff.File {
+private nonisolated func file(_ path: String, _ hunks: Diff.Hunk...) -> Diff.File {
     .init(
         path: path, oldPath: nil, status: "modified", uncommitted: false, binary: false, insertions: 1, deletions: 0,
         hunks: hunks, truncated: false)
@@ -111,14 +111,13 @@ private func diff(_ files: [Diff.File]) -> Diff {
         stat: .init(files: files.count, insertions: 1, deletions: 0), files: files, omittedFiles: 0)
 }
 
-private let first = ["fn a() {", "}"]
-private let a = file(
+private nonisolated let a = file(
     "src/a.rs", hunk(1, 1, [" fn a() {", "-    let d = 200;", "+    let d = 450;", "+    let e = 1;", " }"]),
     hunk(10, 11, [" x", "+y"]))
-private let b = file("src/b.rs", hunk(5, 5, [" use b;", "+use c;"]))
+private nonisolated let b = file("src/b.rs", hunk(5, 5, [" use b;", "+use c;"]))
 
 /// The same numbers in every run.
-private struct Seeded: RandomNumberGenerator {
+private nonisolated struct Seeded: RandomNumberGenerator {
     var state: UInt64 = 628
 
     mutating func next() -> UInt64 {
@@ -130,7 +129,8 @@ private struct Seeded: RandomNumberGenerator {
     }
 }
 
-@Suite struct DiffLinesTests {
+/// Not on the main thread, for which other tests wait.
+@Suite nonisolated struct DiffLinesTests {
     private func lines(_ text: [String]) -> DiffLines { DiffLines(file("f", hunk(1, 1, text))) }
 
     @Test func aNoteIsFoundByItsNumbersOrBySayingSomething() {
@@ -258,7 +258,7 @@ private struct Seeded: RandomNumberGenerator {
     }
 
     /// As crates/strata-agents/src/review_notes.rs writes them.
-    @Test func theDaemonsNotesAreRead() throws {
+    @Test @MainActor func theDaemonsNotesAreRead() throws {
         let part: [String: [ReviewNote]] = try decode(
             ##"{"a":[{"id":7,"path":"src/lib.rs","lines":[{"kind":"context","old":18,"new":18,"text":"\tlet a = \"x\";"},{"kind":"removed","old":19,"new":null,"text":"let d = 200;"},{"kind":"added","old":null,"new":19,"text":"let d = 450;"}],"more":0,"new":[18,19],"removed":[19,19],"note":"Use the\ntheme","location":"lines 18–19 (old 19)","createdAt":1700000000000},{"id":8,"path":"src/lib.rs","lines":[{"kind":"removed","old":19,"new":null,"text":"let d = 200;"}],"more":0,"new":null,"removed":[19,19],"note":"Why?","location":"old line 19, removed","createdAt":1700000000000}]}"##)
         let notes = try #require(part["a"])
@@ -267,7 +267,7 @@ private struct Seeded: RandomNumberGenerator {
         #expect(NoteGroup.Row(notes[1]).lead == "lib.rs:−19")
     }
 
-    @Test func whatIsSentFitsInARequest() throws {
+    @Test @MainActor func whatIsSentFitsInARequest() throws {
         let quotes = String(repeating: "\"", count: 300)
         let lines = (1...ReviewNote.mostLinesIn).map {
             Diff.Line(kind: "context", old: 1_000_000 + $0, new: 1_000_000 + $0, text: quotes, spans: [])
@@ -282,7 +282,7 @@ private struct Seeded: RandomNumberGenerator {
 }
 
 /// Real key events and clicks, in a real window that is never shown.
-@Suite struct DiffNotesTests {
+@Suite(.serialized) struct DiffNotesTests {
     private let backend = FakeAgents()
     private var fake: FakeReviewNotes { backend.reviews.notes }
     private let reviews = Reviews()
@@ -850,6 +850,9 @@ private struct Seeded: RandomNumberGenerator {
         backend.reviews.diff = offered([a])
         _ = fake.put("src/b.rs", [DiffLines(b).lines[1]], "Why c?")
         let review = try await open()
+        backend.reviews.diff = offered([a, b])
+        try update(1)
+        await until { review.files.count == 2 }
         type("o")
         #expect(review.message?.text == "The changes have only just come up. Press o again to write the pull request.")
         // One being written in Changes is counted too.
@@ -926,6 +929,7 @@ private struct Seeded: RandomNumberGenerator {
         model.showChanges(false)
         isHeld = false
         await until { model.error?.hasPrefix("The note on src/a.rs was not saved: a has 50") == true }
+        await until { window.firstResponder is ReplyTextView }
         fake.refusal = nil
         fake.onCall = {}
         // Kept by a daemon that went before it could say so.

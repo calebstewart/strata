@@ -3,7 +3,7 @@ import Foundation
 /// The lines of a file's diff that a note can be on, in order. A note is
 /// followed from one state of the diff to the next by what stayed between
 /// them, not by its text alone: another line may say the same.
-final class DiffLines {
+nonisolated final class DiffLines {
     let lines: [Diff.Line]
     /// Which hunk each is in.
     let hunks: [Int]
