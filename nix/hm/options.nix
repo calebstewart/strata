@@ -245,6 +245,7 @@ let
           lib.types.enum [
             "palette"
             "clipboard"
+            "agents"
           ]
         );
         default = null;

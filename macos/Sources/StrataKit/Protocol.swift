@@ -67,12 +67,81 @@ public nonisolated struct AeroSpace: Codable, Equatable, Sendable {
 
 public nonisolated struct Agent: Decodable, Equatable, Sendable {
     nonisolated struct Live: Decodable, Equatable, Sendable {
-        nonisolated struct Held: Decodable, Equatable, Sendable {}
+        nonisolated struct Held: Decodable, Equatable, Sendable {
+            var from: String?
+        }
+        nonisolated struct Queued: Decodable, Equatable, Sendable {
+            var uuid: String?
+            /// The session has it: it is in the conversation.
+            var taken: Bool?
+        }
+        nonisolated struct Context: Decodable, Equatable, Sendable {
+            var tokens: Double
+            var limit: Double
+        }
+        nonisolated struct Todo: Decodable, Equatable, Sendable {
+            var text: String
+            var activeForm: String?
+            var status: String
+
+            var isDoing: Bool { status == "in_progress" }
+            var label: String { isDoing ? activeForm ?? text : text }
+        }
+        nonisolated struct Task: Decodable, Equatable, Sendable, Identifiable {
+            var id: String
+            var kind: String
+            var type: String?
+            var description: String?
+            var status: String
+            var startedAt: Double
+            var endedAt: Double?
+            var tools: Int?
+
+            var label: String {
+                let kind = kind == "agent" ? "sub-agent" : "background"
+                return type.map { "\(kind) · \($0)" } ?? kind
+            }
+        }
+
+        /// The tool call it is running.
+        var tool: String?
+        var turnStartedAt: Double?
+        var turnEndedAt: Double?
+        var tokens: Int?
+        var costUsd: Double?
+        var context: Context?
+        var todos: [Todo]?
+        var tasks: [Task]?
+        var queued: [Queued]?
+        /// Prompts its session ended without taking.
+        var unsent: [Queued]?
         /// Messages from other sessions that wait for the user.
         var held: [Held]?
     }
 
+    nonisolated struct Limit: Decodable, Equatable, Sendable {
+        var type: String?
+        var resetsAt: Double?
+    }
+
+    var id: String?
+    var projectId: Int?
+    var title: String?
     var state: String
+    var detail: String?
+    var updatedAt: Double?
+    /// strata runs it, so it can be talked to here.
+    var hosted: Bool?
+    var handedOffAt: Double?
+    var cwd: String?
+    var worktree: String?
+    /// The project's intake conversation, which is no session.
+    var intake: Bool?
+    var model: String?
+    var permissionMode: String?
+    /// The usage limit that stopped its last turn.
+    var limit: Limit?
+    var resumeAt: Double?
     /// It is done, and its work was not reviewed since.
     var awaitingReview: Bool?
     var live: Live?
@@ -82,6 +151,11 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
     var needsYou: Bool {
         state == "needs_permission" || state == "waiting_input" || !(live?.held ?? []).isEmpty
     }
+    var isHosted: Bool { hosted ?? false }
+    /// It has a tab in its project's window.
+    var isSession: Bool { !(intake ?? false) && (isHosted || handedOffAt != nil) }
+    /// Prompts it has not taken yet.
+    var waitingPrompts: Int { (live?.queued ?? []).count { !($0.taken ?? false) } }
 }
 
 /// The parts of the daemon's state the app follows.

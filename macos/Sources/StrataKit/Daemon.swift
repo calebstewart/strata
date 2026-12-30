@@ -8,6 +8,10 @@ public final class Daemon {
     /// The daemon's state changed. A part that did not is `nil`.
     public var onParts: (Parts) -> Void = { _ in }
     public var onConnected: (Bool) -> Void = { _ in }
+    /// From the conversations it was asked to follow.
+    public var onMessages: (MessageEvent) -> Void = { _ in }
+    /// Someone asks for a project's agent window, on a session or on any.
+    public var onAgentWindow: (_ project: Int, _ agent: String?) -> Void = { _, _ in }
 
     private static let retry = Duration.milliseconds(500)
 
@@ -160,12 +164,40 @@ public final class Daemon {
             } catch {
                 log("cannot read a state snapshot: \(error)")
             }
-        } else if header.method == nil, let id = header.id {
+        } else if let method = header.method {
+            do {
+                try notified(of: method, line)
+            } catch {
+                log("cannot read \(method): \(error)")
+            }
+        } else if let id = header.id {
             if id == subscription {
                 subscription = nil
                 return subscribed(line)
             }
             waiting.removeValue(forKey: id)?.resume(returning: line)
+        }
+    }
+
+    private func notified(of method: String, _ line: Data) throws {
+        func params<Params: Decodable>() throws -> Params {
+            try JSONDecoder().decode(Notification<Params>.self, from: line).params
+        }
+        switch method {
+        case "agent.messages.history":
+            onMessages(.history(try params()))
+        case "agent.message":
+            // One of a kind this app does not know is skipped.
+            let message: Message = try params()
+            if let item = message.item { onMessages(.message(agent: message.agent, item)) }
+        case "agent.messages.ended":
+            let message: Message = try params()
+            onMessages(.ended(agent: message.agent))
+        case "agent.window.open":
+            let wanted: AgentWindowParams = try params()
+            onAgentWindow(wanted.project, wanted.agent)
+        default:
+            break
         }
     }
 
@@ -206,6 +238,28 @@ private nonisolated struct Reply<Result: Decodable>: Decodable {
 
 private nonisolated struct Ignored: Decodable {
     init(from decoder: any Decoder) {}
+}
+
+private nonisolated struct Notification<Params: Decodable>: Decodable {
+    var params: Params
+}
+
+private nonisolated struct Message: Decodable {
+    var agent: String
+    var item: Item?
+
+    private enum Keys: CodingKey { case agent, item }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        agent = try c.decode(String.self, forKey: .agent)
+        item = try? c.decode(Item.self, forKey: .item)
+    }
+}
+
+private nonisolated struct AgentWindowParams: Decodable {
+    var project: Int
+    var agent: String?
 }
 
 private nonisolated struct Snapshot: Decodable, Sendable {

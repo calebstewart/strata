@@ -16,8 +16,8 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
-	<!-- No Dock icon while the palette, which needs none, is all there is.
-	     Agent windows will want one: AeroSpace tiles only such apps' windows. -->
+	<!-- A Dock icon only while an agent window is open, which AeroSpace then
+	     tiles (AgentWindows.swift). -->
 	<key>LSUIElement</key>
 	<true/>
 	<!-- For restart, shut down and log out. -->

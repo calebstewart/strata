@@ -15,14 +15,17 @@ swiftPackages.stdenv.mkDerivation {
   version = "0.1.0";
 
   src = lib.fileset.toSource {
-    root = ../macos;
+    root = ../.;
     fileset = lib.fileset.unions [
       ../macos/Package.swift
       ../macos/Info.plist
       ../macos/Sources
       ../macos/Tests
+      ../assets/strata.svg
     ];
   };
+
+  sourceRoot = "source/macos";
 
   nativeBuildInputs = [
     swift
@@ -60,6 +63,7 @@ swiftPackages.stdenv.mkDerivation {
     contents=$out/Applications/Strata.app/Contents
     install -Dm755 .build/release/Strata $contents/MacOS/Strata
     install -Dm644 Info.plist $contents/Info.plist
+    install -Dm644 ../assets/strata.svg $contents/Resources/strata.svg
     runHook postInstall
   '';
 
