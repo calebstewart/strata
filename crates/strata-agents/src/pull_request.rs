@@ -363,7 +363,8 @@ fn prepare(git: &str, gh: &str, w: &Worktree) -> Result<Plan, RpcError> {
     }
     let tip = review::commit_of(git, dir, &format!("refs/heads/{}", w.branch))
         .map_err(RpcError::internal)?;
-    let ahead = review::count(git, dir, &format!("{remote_base}..{tip}"));
+    let ahead =
+        review::count(git, dir, &format!("{remote_base}..{tip}")).map_err(RpcError::internal)?;
     if ahead == 0 {
         return Err(refused(format!(
             "{} has nothing that origin's {base} lacks: there is no pull request to open",
@@ -372,7 +373,8 @@ fn prepare(git: &str, gh: &str, w: &Worktree) -> Result<Plan, RpcError> {
     }
     let remote_branch = format!("refs/remotes/origin/{}", w.branch);
     let pushed = match review::commit_of(git, dir, &remote_branch) {
-        Ok(_) => review::count(git, dir, &format!("{remote_branch}..{tip}")),
+        Ok(_) => review::count(git, dir, &format!("{remote_branch}..{tip}"))
+            .map_err(RpcError::internal)?,
         Err(_) => ahead,
     };
     let existing = find_open(gh, dir, &repo, &w.branch, w.pull_request.as_ref())?;

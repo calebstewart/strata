@@ -31,6 +31,13 @@ struct InboxView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20).padding(.bottom, 8)
                 }
+                if let message = model.review.message {
+                    Text(verbatim: PlainLine.shown(message.text)).font(label)
+                        .foregroundStyle(Color(hex: message.isError ? theme.error : theme.text2))
+                        .lineLimit(5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20).padding(.bottom, 8)
+                }
                 line
                 Text("↑↓ move · ↩\u{FE0E} open conversation · p go to project · Esc close")
                     .font(hint).foregroundStyle(Color(hex: theme.text3)).lineLimit(1)
@@ -195,7 +202,8 @@ private struct InboxRow: View {
             let status = AgentStatus(agent: agent, now: .now)
             let isFailed = row.group == .failed
             let color = !isFailed ? theme.text2 : agent.resumeAt == nil ? theme.error : theme.warn
-            line(status.detail.isEmpty ? status.label : status.detail, color).lineLimit(1)
+            let stat = row.isReviewable ? model.review.stat(of: agent.id) : nil
+            line(stat?.text ?? (status.detail.isEmpty ? status.label : status.detail), color).lineLimit(1)
         }
     }
 
@@ -259,6 +267,21 @@ private struct InboxRow: View {
         .background(Color(hex: theme.background).opacity(0.6), in: .rect(cornerRadius: 4))
     }
 
+    @ViewBuilder private var reviewKeys: some View {
+        let isAvailable = !model.review.isBusy(row.agentID)
+        if model.review.isAsking(row.agentID) {
+            KeyHint(
+                key: "x", label: "again to discard \(row.agent?.branch ?? "") and its worktree",
+                isAvailable: isAvailable, theme: theme)
+        } else {
+            KeyHint(key: "d", label: "diff", isAvailable: row.project != nil, theme: theme)
+            KeyHint(key: "m", label: "merge", isAvailable: isAvailable, theme: theme)
+            KeyHint(key: "r", label: "rebase", isAvailable: isAvailable, theme: theme)
+            KeyHint(key: "x", label: "discard", isAvailable: isAvailable, theme: theme)
+            KeyHint(key: "z", label: "dismiss", isAvailable: isAvailable, theme: theme)
+        }
+    }
+
     private var keys: some View {
         Flow(spacing: 12) {
             if let request = row.request {
@@ -288,6 +311,7 @@ private struct InboxRow: View {
                     key: "r", label: row.agent?.resumeAt == nil ? "resume at reset" : "don't resume",
                     theme: theme)
             }
+            if row.isReviewable { reviewKeys }
             KeyHint(key: "↩\u{FE0E}", label: "open", isAvailable: model.unopenable(row) == nil, theme: theme)
         }
         .padding(.top, 2)

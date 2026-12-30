@@ -118,6 +118,16 @@ Rectangle {
             verify(deleteButton().enabled);
         }
 
+        // Not counted is not none, and the branch that goes may not be the
+        // one the worktree is on.
+        function test_uncounted_and_elsewhere() {
+            const call = open();
+            call.callback(null, { files: [], commits: 0, unmerged: null, checkedOut: { branch: "other" } });
+            compare(confirm.losses.length, 1);
+            verify(confirm.losses[0].indexOf("could not count") >= 0);
+            verify(confirm.elsewhere.indexOf("the branch other,") >= 0);
+        }
+
         // No answer at all: after the timeout it is as if it failed.
         function test_timeout_enables_delete() {
             confirm.diffWait = 100;

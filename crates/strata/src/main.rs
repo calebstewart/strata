@@ -2766,6 +2766,7 @@ fn closed_lines(reply: &Value, now_ms: i64) -> String {
             let left = match (r["left"].as_str(), r["unmerged"].as_u64()) {
                 (Some("transcriptOnly"), _) => "transcript only".to_owned(),
                 (Some("branch"), _) => "worktree missing".to_owned(),
+                (_, None) => "commits not counted".to_owned(),
                 (_, Some(0)) if r["commits"].as_u64().unwrap_or(0) > 0 => "merged".to_owned(),
                 (_, Some(n)) if n > 0 => format!("{n} unmerged"),
                 _ => "no commits".to_owned(),
@@ -3829,12 +3830,13 @@ mod tests {
                    "title": "Fix\u{1b}[31m it", "closedAt": 0, "left": left,
                    "commits": commits, "unmerged": unmerged, "uncommitted": uncommitted})
         };
-        let reply = json!({"total": 6, "sessions": [
+        let reply = json!({"total": 7, "sessions": [
             row("worktree", json!(2), json!(2), true),
             row("worktree", json!(2), json!(0), false),
             row("worktree", json!(0), json!(0), false),
             row("branch", json!(1), json!(1), false),
             row("transcriptOnly", Value::Null, Value::Null, false),
+            row("worktree", json!(2), Value::Null, false),
         ]});
         let text = closed_lines(&reply, 2 * 3600 * 1000);
         let lines: Vec<&str> = text.lines().collect();
@@ -3846,7 +3848,8 @@ mod tests {
         assert!(lines[2].contains("[no commits]"), "{text}");
         assert!(lines[3].contains("[worktree missing]"), "{text}");
         assert!(lines[4].contains("[transcript only]"), "{text}");
-        assert_eq!(lines[5], "… and 1 more");
+        assert!(lines[5].contains("[commits not counted]"), "{text}");
+        assert_eq!(lines[6], "… and 1 more");
         assert_eq!(
             closed_lines(&json!({"total": 0, "sessions": []}), 0),
             "no closed sessions"

@@ -650,6 +650,47 @@ extension WebKitTests {
         window.contentView = nil
     }
 
+    /// The changes of the session take the place of the box and of the bar.
+    @Test func theyOutliveALookAtTheChanges() async throws {
+        let window = UnseenWindow()
+        window.contentView = NSHostingView(
+            rootView: AgentView(model: model, theme: Theme(), onReply: { _ in }, buttons: WindowButtons()))
+        func box() -> ReplyTextView? {
+            func find(_ view: NSView) -> ReplyTextView? {
+                view as? ReplyTextView ?? view.subviews.lazy.compactMap(find).first
+            }
+            return window.contentView.flatMap(find)
+        }
+        try show([element(1, "one"), element(2, "two")])
+        designs.set(writing: true, for: "a")
+        var draft = NoteDraft(at: NoteInput(kind: "element", selector: "#a", tag: "p", excerpt: "x"))
+        draft.text = "typed"
+        let kept = KeptNote(agent: "a", design: 9, path: "mock.html", draft: draft)
+        designs.keep(kept)
+        await wait { box() != nil }
+        let first = try #require(box())
+        first.insertText("half ", replacementRange: first.selectedRange())
+        first.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: first.selectedRange())
+
+        model.showChanges(of: "a")
+        await wait { box() == nil }
+        #expect(box() == nil && model.review != nil)
+        // One comes while they show.
+        try show([element(1, "one"), element(2, "two"), element(3, "three")])
+        model.show("a")
+        await wait { box() != nil }
+        let second = try #require(box())
+        #expect(second.string == "half か" && !second.hasMarkedText() && model.draft == "half か")
+        #expect(model.noteCount == 3 && model.isWritingNote && model.keptNotes == [kept])
+        await model.send()
+        #expect(calls.contains { $0.contains("half か") })
+        await wait { second.string.isEmpty }
+        second.keyDown(with: key("\u{7F}", .control))
+        await wait { calls.contains("clear a") }
+        #expect(calls.contains("clear a"))
+        window.contentView = nil
+    }
+
     @Test func ctrlBackspaceClearsThemFromAnEmptyBox() {
         var cleared = 0
         let view = ReplyTextView.make(style: RowStyle(Theme()))

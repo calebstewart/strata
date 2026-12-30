@@ -24,16 +24,20 @@ struct AgentView: View {
                     onStop: model.interrupt, onResume: model.resumeAtReset,
                     hasDesign: model.hasDesign, onDesign: model.focusDesign)
             }
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .bottom) {
-                    if isReplying, !model.isReadOnly, model.completion.isOpen {
-                        CompletionList(completion: model.completion, theme: theme, onPick: model.onFocus)
+            if let review = model.review {
+                ReviewView(review: review, error: model.error, theme: theme).id(ObjectIdentifier(review))
+            } else {
+                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .bottom) {
+                        if isReplying, !model.isReadOnly, model.completion.isOpen {
+                            CompletionList(completion: model.completion, theme: theme, onPick: model.onFocus)
+                        }
                     }
-                }
-            CardDock(model: model, theme: theme, isLow: isLow).layoutPriority(1)
-            Composer(
-                model: model, theme: theme, isFocused: $isReplying, isDropping: $isDropping,
-                onReply: onReply)
+                CardDock(model: model, theme: theme, isLow: isLow).layoutPriority(1)
+                Composer(
+                    model: model, theme: theme, isFocused: $isReplying, isDropping: $isDropping,
+                    onReply: onReply)
+            }
         }
         .onGeometryChange(for: Bool.self, of: { $0.size.height < 480 }) { isLow = $0 }
         .overlay { if isDropping, model.takesFiles { DropHint(theme: theme) } }
@@ -65,6 +69,7 @@ struct AgentView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(Color(hex: theme.text2))
                 StartsWith(model: model, theme: theme)
+                ClosedList(closed: model.closed, theme: theme, onFocus: model.onFocus).padding(.top, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, ConversationList.margin)
@@ -301,6 +306,14 @@ private struct SessionTab: View {
             Text("Show one of its designs again, or an .html file from its worktree, in a design window.")
         }
         .disabled(!agent.isHosted || agent.worktree == nil)
+        Divider()
+        Button(role: .destructive) {
+            model.delete(.session(agent))
+        } label: {
+            Text("Delete…")
+            Text("Stop it and remove its worktree and branch. Asks first, and says what is lost.")
+        }
+        .disabled(!agent.isHosted || agent.worktree == nil)
     }
 }
 
@@ -338,6 +351,7 @@ private struct SessionHeader: View {
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
             if model.selected == .intake { IntakeHeader(model: model, theme: theme) }
+            if model.agent?.worktree != nil { ReviewSwitch(model: model) }
         }
         .padding(.horizontal, ConversationList.margin)
         .frame(height: 52)
@@ -747,6 +761,9 @@ private struct Composer: View {
             keys.insert(("↑", "edit queued"), at: 0)
         }
         if model.selected == .intake { keys.append(("Cmd+N", "+ new (skip intake)")) }
+        if model.selected == .new, !model.closed.sessions.isEmpty {
+            keys.append(model.closed.row == nil ? ("↑↓", "closed sessions") : ("Del", "discard"))
+        }
         return keys + [
             ("Shift+Enter", "new line"), ("/", "commands"),
             ("@", model.completion.sessions.isEmpty ? "files" : "files, sessions"), ("Shift+Tab", "mode"),
@@ -755,7 +772,7 @@ private struct Composer: View {
 
     /// What Enter does.
     private var sends: String {
-        if model.selected == .new { return "start" }
+        if model.selected == .new { return model.closed.row != nil && isEmpty ? "reopen" : "start" }
         let notes = AgentModel.with(notes: model.noteCount)
         guard let asked = model.asked else { return "send" + notes }
         return asked.kind == .question

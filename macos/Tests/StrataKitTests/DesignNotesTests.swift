@@ -210,8 +210,12 @@ extension WebKitTests {
         #expect(await js("results.pageClicks") == before)
         // A pin too, though the page takes them away again and again.
         let at = try #require(places.rects["1"])
-        await click(at.maxX, at.minY)
-        await wait { !pins.isEmpty }
+        // When that is between the press and the release there is no click,
+        // and the user tries again.
+        for _ in 0..<10 where pins.isEmpty {
+            await click(at.maxX, at.minY)
+            await settle(100)
+        }
         #expect(pins == ["1"] && picks.count == 1)
 
         design.marks.exploring = true
