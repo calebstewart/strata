@@ -101,7 +101,8 @@ in
       {option}`binds.palette`, the clipboard's history, on
       {option}`binds.clipboard`, a project's agent window, on
       {option}`binds.agent-window`, the inbox of every project's agents, on
-      {option}`binds.inbox`, the cards of timers that rang, and the status
+      {option}`binds.inbox`, the overlay, while {option}`binds.overlay` is
+      held, the cards of timers that rang, and the status
       line.
     '';
   };
@@ -206,6 +207,12 @@ in
           key = "a";
           app = if app.enable then "inbox" else null;
         };
+        # Held. Beside Alt's hand, and neither AeroSpace nor macOS uses it.
+        programs.strata.binds.overlay = lib.mapAttrs (_: lib.mkDefault) {
+          enable = app.enable || cfg.binds.overlay.aerospace != null;
+          key = "backtick";
+          app = if app.enable then "overlay" else null;
+        };
       })
 
       (lib.mkIf (cfg.enable && cfg.macos.hideDock) {
@@ -235,6 +242,7 @@ in
                   excludeApps = cfg.clipboard.excludeClasses;
                 };
                 statusLine = cfg.macos.statusLine.enable;
+                overlayHoldDelay = cfg.overlay.holdDelay;
                 inherit (cfg.macos) hideMenuBar;
                 theme = {
                   dark = theme.scheme cfg.colors == "dark";

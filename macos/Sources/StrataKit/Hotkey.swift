@@ -4,12 +4,14 @@ import Carbon.HIToolbox
 /// A key that works whatever app is in front. Carbon's hotkeys are the only
 /// ones that need no privacy permission.
 public final class Hotkey {
-    private static var actions: [UInt32: () -> Void] = [:]
+    private static var actions: [UInt32: (pressed: () -> Void, released: () -> Void)] = [:]
     private static var installed = false
 
     /// `nil` when there is no such key, or another app holds it exclusively.
     @discardableResult
-    public init?(_ bind: Config.Bind, action: @escaping () -> Void) {
+    public init?(
+        _ bind: Config.Bind, released: @escaping () -> Void = {}, action: @escaping () -> Void
+    ) {
         guard let code = Self.code(of: bind.key), let modifiers = Self.modifiers(bind.mods) else {
             return nil
         }
@@ -20,14 +22,15 @@ public final class Hotkey {
             code, modifiers, EventHotKeyID(signature: 0x5354_5241, id: id),
             GetApplicationEventTarget(), 0, &hotkey)
         guard status == noErr else { return nil }
-        Self.actions[id] = action
+        Self.actions[id] = (action, released)
     }
 
     private static func install() {
         guard !installed else { return }
         installed = true
-        var pressed = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let kinds = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
         InstallEventHandler(
             GetApplicationEventTarget(),
             { _, event, _ in
@@ -35,11 +38,15 @@ public final class Hotkey {
                 GetEventParameter(
                     event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                     nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
-                let pressed = id.id
+                let hotkey = id.id
+                let isPress = GetEventKind(event) == UInt32(kEventHotKeyPressed)
                 // Carbon calls this on the main thread.
-                MainActor.assumeIsolated { Hotkey.actions[pressed]?() }
+                MainActor.assumeIsolated {
+                    let actions = Hotkey.actions[hotkey]
+                    if isPress { actions?.pressed() } else { actions?.released() }
+                }
                 return noErr
-            }, 1, &pressed, nil, nil)
+            }, kinds.count, kinds, nil, nil)
     }
 
     nonisolated static func modifiers(_ names: [String]) -> UInt32? {

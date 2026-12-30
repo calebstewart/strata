@@ -4,7 +4,7 @@ import StrataKit
 // Strata.app: strata's surfaces on macOS. It draws the daemon's state and
 // keeps none but the clipboard's history and unsent replies, so it can restart
 // at any time. So far, the palette, the timers' cards, the status line,
-// the agent windows, the designs' and the inbox (#601).
+// the agent windows, the designs', the inbox and the overlay (#601).
 
 var config = Config()
 var showPalette = false
@@ -129,6 +129,13 @@ inbox.onOpenChanges = { project, agent in
     Task { await agentWindows.open(project: project, agent: agent, changes: true) }
 }
 
+let overlay = Overlay(
+    backend: daemon, theme: config.theme, holdDelay: config.overlayHoldDelay,
+    place: { focusedScreen(aerospace) })
+overlay.onOpenSession = { project, agent in
+    Task { await agentWindows.open(project: project, agent: agent) }
+}
+
 palette.onOpenChange = { open in
     if open, let screen = focusedScreen(aerospace) {
         panel.show(on: screen)
@@ -148,6 +155,7 @@ daemon.onConnected = { connected in
     designWindows.update(connected: connected)
     sessionFocus.update(connected: connected)
     inbox.update(connected: connected)
+    overlay.update(connected: connected)
     // A daemon that restarts forgets them, and could not be told an answer.
     if !connected { ringing.update([]) }
 }
@@ -166,6 +174,7 @@ daemon.onParts = { parts in
     sessionFocus.look(at: agentWindows.talking)
     inbox.update(parts)
     notices?.update(parts)
+    overlay.update(parts)
     if let project = showAgents {
         showAgents = nil
         agentWindows.toggle(project: project)
@@ -185,10 +194,14 @@ for bind in config.binds {
         case .clipboard: { palette.toggle(.clipboard) }
         case .inbox: { inbox.toggle() }
         case .conversations: { palette.toggle(.conversations) }
+        // Held, not pressed.
+        case .overlay: { overlay.press(bind) }
         case .agents:
             { agentWindows.toggle(project: aerospace?.monitors.first(where: \.focused)?.project) }
         }
-    if Hotkey(bind, action: toggle) == nil {
+    let isOverlay = bind.app == .overlay
+    let action = isOverlay ? toggle : { overlay.close(); toggle() }
+    if Hotkey(bind, released: { if isOverlay { overlay.release() } }, action: action) == nil {
         let keys = (bind.mods + [bind.key]).joined(separator: "+")
         log("cannot use \(keys) for the \(bind.app.rawValue)")
     }

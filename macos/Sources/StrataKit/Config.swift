@@ -3,7 +3,7 @@ import Foundation
 /// The app's configuration, a JSON file the home-manager module writes.
 public nonisolated struct Config: Decodable, Equatable, Sendable {
     public nonisolated enum Surface: String, Decodable, Sendable {
-        case palette, clipboard, agents, inbox, conversations
+        case palette, clipboard, agents, inbox, conversations, overlay
     }
 
     public nonisolated struct Bind: Decodable, Equatable, Sendable {
@@ -27,10 +27,12 @@ public nonisolated struct Config: Decodable, Equatable, Sendable {
     public var statusLine = true
     /// Off without a configuration: it changes a setting of macOS.
     public var hideMenuBar = false
+    /// How long the overlay's key is held first, in milliseconds.
+    public var overlayHoldDelay = 0
 
     public init() {}
 
-    private enum Keys: CodingKey { case binds, theme, clipboard, statusLine, hideMenuBar }
+    private enum Keys: CodingKey { case binds, theme, clipboard, statusLine, hideMenuBar, overlayHoldDelay }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -39,6 +41,7 @@ public nonisolated struct Config: Decodable, Equatable, Sendable {
         clipboard = try c.decodeIfPresent(ClipRules.self, forKey: .clipboard) ?? ClipRules()
         statusLine = try c.decodeIfPresent(Bool.self, forKey: .statusLine) ?? true
         hideMenuBar = try c.decodeIfPresent(Bool.self, forKey: .hideMenuBar) ?? false
+        overlayHoldDelay = try c.decodeIfPresent(Int.self, forKey: .overlayHoldDelay) ?? 0
     }
 
     public static func load(_ path: String) throws -> Config {

@@ -182,7 +182,7 @@ public nonisolated struct Agent: Decodable, Equatable, Sendable {
 public nonisolated struct Parts: Decodable, Sendable {
     public static let names = [
         "projects", "aerospace", "timers", "ringing", "agents", "agentRequests", "awake", "intake",
-        "designs",
+        "designs", "spend", "limits",
     ]
 
     public var projects: [Project]?
@@ -197,6 +197,9 @@ public nonisolated struct Parts: Decodable, Sendable {
     public var designs: [String: Design]?
     /// Each project's intake conversation.
     public var intake: [Intake]?
+    /// What agents spent this week.
+    public var spend: Spend?
+    public var limits: Limits?
 }
 
 /// An entry to rank, and where one ranked.
