@@ -27,7 +27,9 @@ struct DesignView: View {
     var body: some View {
         VStack(spacing: 0) {
             DesignHeader(model: model, theme: theme, buttons: buttons)
-            page.frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A stack, or another page would come with another card, which
+            // has nothing to undo.
+            ZStack { page }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Also without a page: what is typed in it stays.
                 .overlay { NoteLayer(notes: model.notes, theme: theme) }
                 .clipped()
@@ -60,6 +62,7 @@ private struct DesignHeader: View {
     @State private var showsRevisions = false
     /// Beside other windows there is not room for all of it.
     @State private var isWide = true
+    @State private var isNarrow = false
 
     private var design: Design { model.design }
 
@@ -90,6 +93,7 @@ private struct DesignHeader: View {
         .padding(.trailing, 16)
         .frame(height: 52)
         .onGeometryChange(for: Bool.self) { $0.size.width >= 860 } action: { isWide = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 660 } action: { isNarrow = $0 }
         .background(Color(hex: theme.surface))
         .overlay(alignment: .bottom) { Color(hex: theme.surfaceHigh).frame(height: 1) }
     }
@@ -131,7 +135,7 @@ private struct DesignHeader: View {
                     .font(hint).foregroundStyle(Color(hex: theme.text3))
             }
             if !design.remote {
-                Button(isWide ? "Allow" : "Allow remote", action: model.allowRemote)
+                Button(isWide || isNarrow ? "Allow" : "Allow remote", action: model.allowRemote)
                     .help("Let this design load from the network: images, scripts, fonts and data.")
             }
             if model.notes.places.changes > 0 {
@@ -139,8 +143,14 @@ private struct DesignHeader: View {
                     .toggleStyle(.button)
                     .help("Outline what changed in rev \(design.rev)")
             }
-            ModePicker(notes: model.notes)
-            Button("Reload") { model.reload() }.help("Reload (⌘R)")
+            ModePicker(notes: model.notes, isNarrow: isNarrow)
+            Button {
+                model.reload()
+            } label: {
+                if isNarrow { Image(systemName: "arrow.clockwise") } else { Text("Reload") }
+            }
+            .accessibilityLabel("Reload")
+            .help("Reload (⌘R)")
         }
         .controlSize(.small)
         .fixedSize()

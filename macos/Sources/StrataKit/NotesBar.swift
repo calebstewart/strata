@@ -147,7 +147,10 @@ struct NotesBar: View {
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: CGFloat(min(group.rows.count, Self.most)) * Self.line)
+                    // Half a row says that there are more.
+                    .frame(
+                        height: group.rows.count > Self.most
+                            ? (CGFloat(Self.most) + 0.5) * Self.line : CGFloat(group.rows.count) * Self.line)
                 }
             }
             if isWriting {

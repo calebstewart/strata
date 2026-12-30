@@ -26,19 +26,23 @@ private func answer(_ id: Int, _ question: String, _ values: String) -> String {
     #"{"id":\#(id),"kind":"answer","note":"","createdAt":1,"question":"\#(question)","label":"Which?","values":[\#(values)]}"#
 }
 
+extension WebKitTests {
 /// Writing a note in the design's window. Its page says what is clicked, as
 /// AnnotatorTests has it.
-@Suite(.serialized, .enabled("WebKit does not run in this build") { await WebKitProbe.runs() }) struct NoteCardTests {
+@Suite struct NoteCardTests {
     private let tree: Tree
     private let backend = FakeAgents()
     private let shown = ShownDesigns()
     private let windows: DesignWindows
+    /// Has what is in the design's window, which is never shown: a page is
+    /// told of its notes' places only where it is seen.
+    private let seen = UnseenWindow()
 
     init() throws {
         tree = try Tree()
         windows = DesignWindows(backend: backend, designs: shown, theme: Theme())
         _ = NSApplication.shared
-        windows.present = { _ in }
+        windows.present = { [seen] in seen.contentView = $0.contentView }
         windows.update(connected: true)
         try tree.write("mock.html", "<body style='margin: 0'><div id=target style='height: 100px'>Target</div><p id=p>words</p>")
     }
@@ -71,7 +75,7 @@ private func answer(_ id: Int, _ question: String, _ values: String) -> String {
 
     private func find<Found: NSView>(_ type: Found.Type) -> Found? {
         func search(_ view: NSView) -> Found? { view as? Found ?? view.subviews.lazy.compactMap(search).first }
-        return windows.windows["a"]?.contentView.flatMap(search)
+        return seen.contentView.flatMap(search)
     }
 
     /// The card's text, once it has the keyboard.
@@ -119,12 +123,20 @@ private func answer(_ id: Int, _ question: String, _ values: String) -> String {
         page?.onMark(.pin("1"))
         #expect(notes.draft == card && notes.status == DesignNotes.keepsDraft)
         // Nor by what the daemon or the file does.
+        await wait { find(CardTextView.self)?.string == "typed" }
         let field = try await field()
         update([try design(in: tree, notes: [element(1, "one"), element(2, "two")])])
         #expect(notes.draft == card)
         try tree.write("mock.html", "<div id=other>Other</div>")
         await wait { notes.places.unplaced.contains("draft") }
         #expect(notes.places.unplaced.contains("draft") && notes.draft == card)
+        // Without a page, and with another one.
+        let model = try #require(windows.windows["a"]).model
+        try FileManager.default.removeItem(atPath: tree.path("mock.html"))
+        await wait { model.problem != nil }
+        await settle()
+        #expect(model.page == nil && find(CardTextView.self) === field)
+        try tree.write("mock.html", "<div id=target>Target</div>")
         _ = try await show([element(1, "one")], rev: 2)
         #expect(notes.draft == card && find(CardTextView.self) === field)
         #expect(field.window?.firstResponder === field, "it keeps the keyboard")
@@ -394,6 +406,7 @@ private func answer(_ id: Int, _ question: String, _ values: String) -> String {
         #expect(BesideLayout.origin(of: card, at: nil, in: CGSize(width: 100, height: 50)) == CGPoint(x: 12, y: 12))
     }
 }
+}
 
 /// The notes above the reply box, and how they go to the agent.
 @Suite struct NotesBarTests {
@@ -497,6 +510,25 @@ private func answer(_ id: Int, _ question: String, _ values: String) -> String {
         #expect(!model.sendsNotesAlone)
         await model.send()
         #expect(calls.isEmpty && backend.answers.isEmpty)
+    }
+
+    @Test func anUpdateLeavesAnInputMethodAlone() async throws {
+        let window = UnseenWindow(), theme = Theme()
+        window.contentView = NSHostingView(
+            rootView: AgentView(model: model, theme: theme, onReply: { _ in }, buttons: WindowButtons()))
+        func find(_ view: NSView) -> ReplyTextView? {
+            view as? ReplyTextView ?? view.subviews.lazy.compactMap(find).first
+        }
+        await wait { window.contentView.flatMap(find) != nil }
+        let box = try #require(window.contentView.flatMap(find))
+        window.makeFirstResponder(box)
+        box.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: box.selectedRange())
+        try show([element(1, "one")])
+        await settle(200)
+        #expect(box.hasMarkedText() && box.string == "か")
+        box.insertText("蚊", replacementRange: box.markedRange())
+        #expect(model.draft == "蚊")
+        window.contentView = nil
     }
 
     @Test func ctrlBackspaceClearsThemFromAnEmptyBox() {

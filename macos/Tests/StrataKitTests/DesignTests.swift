@@ -96,7 +96,8 @@ private func wait(_ what: () -> Bool) async {
     }
 }
 
-@Suite(.serialized, .enabled("WebKit does not run in this build") { await WebKitProbe.runs() }) struct DesignWindowTests {
+extension WebKitTests {
+@Suite struct DesignWindowTests {
     private let tree: Tree
     private let backend = FakeAgents()
     private let shown = ShownDesigns()
@@ -331,6 +332,7 @@ private func wait(_ what: () -> Bool) async {
         #expect(model.problem == nil && model.page != nil)
         end()
     }
+}
 }
 
 /// Plan mode with a design, from the first one to the approval.

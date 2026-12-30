@@ -6,9 +6,16 @@ import WebKit
 
 /// WebKit draws nothing, and tells its page of no frame, in a window that is
 /// not seen. This one says that it is, and is not on the screen.
-private final class UnseenWindow: NSWindow {
+final class UnseenWindow: NSWindow {
     override var isVisible: Bool { true }
     override var occlusionState: NSWindow.OcclusionState { .visible }
+
+    init() {
+        super.init(
+            contentRect: NSRect(x: -4000, y: 0, width: 800, height: 600), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+    }
 }
 
 private func settle(_ milliseconds: Int = 40) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
@@ -17,13 +24,12 @@ private func wait(_ what: () -> Bool) async {
     for _ in 0..<250 where !what() { await settle(20) }
 }
 
+extension WebKitTests {
 /// The annotator on the pages that Linux tests it with, as
 /// nix/tests/design-annotator.qml does, with the user's own clicks.
-@Suite(.serialized, .enabled("WebKit does not run in this build") { await WebKitProbe.runs() }) final class AnnotatorTests {
+@Suite final class AnnotatorTests {
     private let tree: Tree
-    private let window = UnseenWindow(
-        contentRect: NSRect(x: -4000, y: 0, width: 800, height: 600), styleMask: [.borderless],
-        backing: .buffered, defer: false)
+    private let window = UnseenWindow()
     private let design: DesignPage
     private var picks: [(anchor: NoteInput, rect: CGRect)] = []
     private var pins: [String] = []
@@ -34,7 +40,6 @@ private func wait(_ what: () -> Bool) async {
 
     init() async throws {
         tree = try Tree()
-        window.isReleasedWhenClosed = false
         design = DesignPage(rules: try await DesignPage.rules(), theme: Theme(), name: "design.html")
         design.view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         window.contentView = design.view
@@ -475,6 +480,7 @@ private func wait(_ what: () -> Bool) async {
         let edge = try #require(await design.crop(CGRect(x: 790, y: 590, width: 100, height: 100)))
         #expect(try #require(NSBitmapImageRep(data: edge)).size.width == NSBitmapImageRep(data: edge)?.size.height)
     }
+}
 }
 
 @Suite struct ShotTests {

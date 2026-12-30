@@ -169,8 +169,13 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
     }
 }
 
+/// One after another: they change what all pages share, and one that waits for
+/// others is late.
+@Suite(.serialized, .enabled("WebKit does not run in this build") { await WebKitProbe.runs() }) enum WebKitTests {}
+
+extension WebKitTests {
 /// What a page an agent wrote can reach, in a real WebKit.
-@Suite(.serialized, .enabled("WebKit does not run in this build") { await WebKitProbe.runs() }) struct DesignPageTests {
+@Suite struct DesignPageTests {
     private let tree: Tree
     /// WebKit throttles a page that is on no screen.
     private let window = NSWindow(
@@ -327,7 +332,7 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
             "tcp", "/image", "/script.js", "/fetch", "/link.css", "/import.css", "/frame", "/nested",
             "/socket", "/xhr", "/font", "/worker", "/beacon", "/form",
         ]
-        for _ in 0..<60 where !some.isSubset(of: listener.heard) {
+        for _ in 0..<200 where !some.isSubset(of: listener.heard) {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(some.subtracting(listener.heard) == [])
@@ -344,7 +349,9 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
                 <form id=form action="\(web)/form"></form><script>window.mine = true</script>
                 """, remote: remote)
         let address = design.view.url
-        let windows = NSApplication.shared.windows.count
+        // Other tests open and close windows of ours meanwhile.
+        func windows() -> Int { NSApplication.shared.windows.count { type(of: $0) == NSWindow.self } }
+        let before = windows()
         for leave in [
             "location = '\(web)/location'", "location.replace('file:///etc/hosts')", "link.click()",
             "blank.click()", "form.submit()", "save.click()", "location = 'data:text/html,x'",
@@ -360,7 +367,7 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
             #expect(design.view.url == address, "\(leave)")
         }
         #expect(listener.heard.filter { $0.hasPrefix("/") } == [])
-        #expect(NSApplication.shared.windows.count == windows)
+        #expect(windows() == before)
         let opened: Bool? = await page(design, "window.open('\(web)/open') === null")
         #expect(opened == true)
         // A place in the page is no other page.
@@ -484,4 +491,5 @@ private func results(_ design: DesignPage) async throws -> [String: JSON] {
         let slow = try await open(html: "<p>x</p><script>setInterval(() => {}, 1)</script>")
         #expect(await slow.show(Data("y".utf8)) == .shown)
     }
+}
 }

@@ -186,6 +186,7 @@ struct DesignFooter: View {
             Text(verbatim: problem ?? notes.summary)
                 .foregroundStyle(Color(hex: problem == nil ? theme.text3 : theme.error)).truncationMode(.tail)
                 .help(problem ?? "")
+                .layoutPriority(0.5)
             if !notes.unplaced.isEmpty { unplaced.layoutPriority(1) }
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
@@ -236,14 +237,23 @@ struct DesignFooter: View {
 /// Annotate, where clicks pin notes, or Explore, where they are the page's.
 struct ModePicker: View {
     @Bindable var notes: DesignNotes
+    /// One button, for the first of them.
+    var isNarrow = false
 
     var body: some View {
-        Picker("Clicks", selection: $notes.isExploring) {
-            Text("Annotate").tag(false)
-            Text("Explore").tag(true)
+        Group {
+            if isNarrow {
+                Toggle("Annotate", isOn: Binding { !notes.isExploring } set: { notes.isExploring = !$0 })
+                    .toggleStyle(.button)
+            } else {
+                Picker("Clicks", selection: $notes.isExploring) {
+                    Text("Annotate").tag(false)
+                    Text("Explore").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
         .fixedSize()
         .help("Annotate: a click or a selection pins a note. Explore: clicks go to the page.")
     }
