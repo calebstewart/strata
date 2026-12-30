@@ -130,20 +130,13 @@ struct Mark: View {
     var isTurning = false
     var isHollow = false
     @Environment(\.accessibilityReduceMotion) private var isStill
-    @State private var turned = false
 
     var body: some View {
         Group {
             if isTurning {
-                Circle().trim(from: 0, to: 0.75)
-                    .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .padding(1)
-                    .rotationEffect(.degrees(turned ? 360 : 0))
-                    .animation(
-                        isStill ? nil : .linear(duration: 1.4).repeatForever(autoreverses: false),
-                        value: turned
-                    )
-                    .onAppear { turned = true }
+                // A new one when the setting changes, which would not end a
+                // turn that goes on.
+                Ring(color: color, isStill: isStill).id(isStill)
             } else if isHollow {
                 Circle().strokeBorder(color, lineWidth: 1).frame(width: 8, height: 8)
             } else {
@@ -152,6 +145,26 @@ struct Mark: View {
         }
         .frame(width: 10, height: 10)
         .accessibilityHidden(true)
+    }
+
+    /// Apart from the mark, so that each ring starts unturned: only the change
+    /// to `turned` starts the animation.
+    private struct Ring: View {
+        let color: Color
+        let isStill: Bool
+        @State private var turned = false
+
+        var body: some View {
+            Circle().trim(from: 0, to: 0.75)
+                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .padding(1)
+                .rotationEffect(.degrees(turned ? 360 : 0))
+                .animation(
+                    isStill ? nil : .linear(duration: 1.4).repeatForever(autoreverses: false),
+                    value: turned
+                )
+                .onAppear { turned = true }
+        }
     }
 }
 
