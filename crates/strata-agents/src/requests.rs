@@ -725,7 +725,13 @@ impl AgentService {
     /// After a request was answered or went away: the agent waits on the
     /// newest request it still has, or, with none left, the dialog for
     /// `key` is over.
-    fn settle_locked(&self, inner: &mut Inner, agent: &str, key: Option<ToolKey>, now: i64) {
+    pub(super) fn settle_locked(
+        &self,
+        inner: &mut Inner,
+        agent: &str,
+        key: Option<ToolKey>,
+        now: i64,
+    ) {
         let next = inner
             .requests
             .values()

@@ -14874,6 +14874,136 @@ async fn intake_messages_wait_for_the_users_send() {
     assert_eq!(intake_part(&f)[0]["message"], Value::Null);
 }
 
+/// The state and detail the `agents` part has for `agent`.
+fn agent_line(f: &Fixture, agent: &str) -> (String, Value) {
+    let agents = f.hub.snapshot().parts["agents"].clone();
+    let a = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == agent)
+        .unwrap();
+    (a["state"].as_str().unwrap().to_owned(), a["detail"].clone())
+}
+
+#[tokio::test]
+async fn intake_needs_you_while_its_message_waits() {
+    let f = Fixture::new();
+    let service = f.service();
+    let mut registry = Registry::new();
+    rpc::register(&mut registry, service.clone());
+    let registry = Arc::new(registry);
+    let dirs = project(&f, &service, &[(1, "strata")]);
+    let (_host, generation, _) = attach(&service, vec![]);
+    let drawer = spawn_in(&service, &dirs[0]).await;
+    let (name, title) = {
+        let inner = service.lock();
+        let a = &inner.agents[&drawer.agent];
+        let name = session_refs::claude_name(&inner, a).unwrap();
+        (name.clone(), a.title.clone().unwrap_or(name))
+    };
+    let opened = service.open_intake(1).await.unwrap();
+    let session = intake_session(&opened.agent);
+    let line = || agent_line(&f, &opened.agent);
+    let waiting = (
+        "waiting_input".to_owned(),
+        json!(format!("Message to {}", json!(title))),
+    );
+    let running = |detail: Value| ("running".to_owned(), detail);
+    let decline = |id: &Value| {
+        let params = json!({"project": 1, "id": id});
+        registry.call("project.intake.message.decline", params)
+    };
+    let say = |message: Value| {
+        service.host_message(&session, &message, now_ms()).unwrap();
+    };
+    let calls = |id: &str, tool: &str| {
+        json!({"type": "assistant", "content": [
+            {"type": "tool_use", "id": id, "name": tool, "input": {"command": "ls"}}]})
+    };
+    say(json!({"type": "assistant", "content": [{"type": "text", "text": "Hm."}]}));
+
+    let call = send_message(&registry, &session, &name, "The API changed.", "t1");
+    let card = message_card(&f).await;
+    assert_eq!(line(), waiting);
+    let told = service.waiting_messages();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].agent, opened.agent);
+    assert_eq!(told[0].agent_name, "strata intake");
+    assert_eq!(told[0].project.as_deref(), Some("1"));
+    assert_eq!(json!(told[0].card), card["id"]);
+    // Nothing it does meanwhile ends that: the call's own message coming
+    // late, another call, a request answered.
+    let since = service.lock().agents[&opened.agent].since;
+    say(calls("t1", "SendMessage"));
+    say(calls("t2", "Bash"));
+    assert_eq!(line(), waiting);
+    assert_eq!(service.lock().agents[&opened.agent].since, since);
+    let ask = json!({"toolUseId": "t2", "tool": "Bash", "input": {"command": "ls"}});
+    let ask = serde_json::from_value(ask).unwrap();
+    service.host_request(&session, &ask, now_ms()).unwrap();
+    assert_eq!(line().0, "needs_permission");
+    service.host_withdraw(&session, "t2", now_ms()).unwrap();
+    assert_eq!(line(), waiting);
+    // Declined, it runs on.
+    decline(&card["id"]).await.unwrap();
+    call.await.unwrap().unwrap();
+    assert_eq!(line(), running(Value::Null));
+    assert!(service.waiting_messages().is_empty());
+
+    // Sent, too; and with a request left, it waits on that.
+    let call = send_message(&registry, &session, &name, "Rebase.", "t3");
+    let card = message_card(&f).await;
+    let ask = json!({"toolUseId": "t4", "tool": "Bash", "input": {"command": "ls"}});
+    let ask = serde_json::from_value(ask).unwrap();
+    service.host_request(&session, &ask, now_ms()).unwrap();
+    registry
+        .call(
+            "project.intake.message.send",
+            json!({"project": 1, "id": card["id"], "to": drawer.agent, "text": "Rebase."}),
+        )
+        .await
+        .unwrap();
+    call.await.unwrap().unwrap();
+    assert_eq!(line().0, "needs_permission");
+    service.host_withdraw(&session, "t4", now_ms()).unwrap();
+    assert_eq!(line().0, "running");
+
+    // The turn ends with it up.
+    let call = send_message(&registry, &session, &name, "Later.", "t5");
+    message_card(&f).await;
+    say(json!({"type": "result", "subtype": "success", "is_error": false, "result": "Ok."}));
+    assert!(call.await.unwrap().is_err());
+    assert_eq!(line().0, "done");
+
+    // strata restarts, and the card is gone.
+    let call = send_message(&registry, &session, &name, "Later.", "t6");
+    message_card(&f).await;
+    assert_eq!(line(), waiting);
+    let again = f.service();
+    assert_eq!(
+        again.lock().agents[&opened.agent].state,
+        AgentState::Running
+    );
+    assert!(again.waiting_messages().is_empty());
+
+    // The agent host goes away.
+    service.host_detach(generation, now_ms());
+    assert!(call.await.unwrap().is_err());
+    assert_eq!(line().0, "running");
+
+    // Its session is stopped.
+    attach(&service, vec![]);
+    for id in [&opened.agent, &drawer.agent] {
+        service.lock().agents.get_mut(id).unwrap().loaded = true;
+    }
+    let call = send_message(&registry, &session, &name, "Later.", "t7");
+    message_card(&f).await;
+    service.stop(&opened.agent).await.unwrap();
+    assert!(call.await.unwrap().is_err());
+    assert_eq!(line().0, "idle");
+}
+
 #[tokio::test]
 async fn only_the_user_sends_intake_messages() {
     let f = Fixture::new();

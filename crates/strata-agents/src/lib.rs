@@ -70,6 +70,7 @@ pub mod intake;
 pub mod intake_github;
 pub mod intake_message;
 mod intake_unsent;
+pub mod intake_waiting;
 pub mod issues;
 pub mod keep_awake;
 pub mod limits;
@@ -560,6 +561,7 @@ impl AgentService {
             }
             keep
         });
+        intake_waiting::forget_waits(&mut agents, &requests);
         // Design records last as long as their agent's worktree (a closed
         // session can be reopened); they outlive both only after a crash
         // between two deletes. None is shown for an agent not hosted.

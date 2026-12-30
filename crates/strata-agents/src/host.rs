@@ -466,9 +466,19 @@ impl AgentService {
         subagent: bool,
         now: i64,
     ) -> Option<AgentState> {
+        // While intake's message waits for the user's Send, so does the
+        // agent, whatever else it does meanwhile.
+        let waits = super::intake_waiting::message_wait(inner, id);
         let agent = inner.agents.get_mut(id)?;
         let was_busy = agent.state.is_busy();
-        let from = agent.apply(activity, detail, subagent, now);
+        let before = waits.is_some().then(|| agent.clone());
+        let mut from = agent.apply(activity, detail, subagent, now);
+        if let (Some((activity, detail)), Some(before)) = (waits, before) {
+            if agent.state == AgentState::Running {
+                *agent = before;
+                from = agent.apply(&activity, Some(detail), false, now);
+            }
+        }
         let agent = agent.clone();
         // A hosted agent's turn is the time it is busy (`live`).
         if agent.hosted && was_busy != agent.state.is_busy() {
@@ -825,7 +835,9 @@ impl AgentService {
         }
         Self::note_host_detached_locked(&mut inner);
         // Intake's waiting SendMessage calls came through it.
-        Self::drop_all_intake_messages_locked(&mut inner);
+        for id in Self::drop_all_intake_messages_locked(&mut inner) {
+            self.end_wait_for_send_locked(&mut inner, &id);
+        }
         self.publish(&mut inner);
     }
 
@@ -2202,6 +2214,7 @@ impl AgentService {
         }
         let mut inner = self.lock();
         self.drop_requests_locked(&mut inner, id);
+        Self::drop_intake_message_locked(&mut inner, id, "the orchestrator's session was stopped");
         self.end_live_locked(&mut inner, id, now_ms());
         if let Some(agent) = inner.agents.get_mut(id) {
             agent.loaded = false;

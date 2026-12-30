@@ -61,7 +61,8 @@
 //!   `project.intake.message.send` ([`super::intake_message`]).
 //!
 //! An intake agent is in the `agents` part with `intake: true`. It is left
-//! out of the inbox and the overlay's agent list, never awaits review, and
+//! out of the inbox (but for what waits for the user there) and the
+//! overlay's agent list, never awaits review, and
 //! cannot be handed off. Its spend counts toward its project; it asks for
 //! permissions as any hosted agent does, though read-only tools rarely need
 //! to.
