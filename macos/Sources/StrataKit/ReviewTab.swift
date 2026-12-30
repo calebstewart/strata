@@ -26,11 +26,17 @@ extension AgentModel {
     /// something, and no others.
     func followReview() {
         let all = sessions
-        for id in reviewModels.keys where !all.contains(where: { $0.id == id }) { reviewModels[id] = nil }
+        for id in reviewModels.keys where !all.contains(where: { $0.id == id }) {
+            reviewModels[id]?.notes.end()
+            reviewModels[id] = nil
+        }
         if let agent, let id = agent.id, id == reviewing, agent.worktree != nil, reviewModels[id] == nil {
             let review = ReviewModel(agent, id: id, backend: backend, reviews: reviews, theme: theme)
             review.onLeave = { [weak self] in self?.showChanges(false) }
             review.onLateError = { [weak self] in self?.say($0, on: .agent(id)) }
+            review.notes.onSend = { [weak self] in self?.sendNotes(of: id) }
+            review.notes.canSend = { [weak self] in self?.canSendNotes(of: id) ?? false }
+            review.notes.designNotes = { [weak self] in self?.designs.all[id]?.notes.count ?? 0 }
             reviewModels[id] = review
         }
         let shown = review
@@ -72,6 +78,7 @@ extension AgentModel {
         guard deletion == nil,
             let deletion = Deletion(subject, in: project, backend: backend)
         else { return }
+        deletion.lostNotes = { [reviews] in reviews.notes.unsent(of: deletion.agent).loss }
         self.deletion = deletion
         let tab: Tab = if case .session = subject { .agent(deletion.agent) } else { .new }
         say(nil, on: tab)

@@ -252,7 +252,7 @@ public final class InboxModel {
     /// Whether the key is one of the inbox's.
     @discardableResult
     public func press(_ key: Key, isRepeat: Bool = false) -> Bool {
-        if key != .letter("x") { review.forgetAsk() }
+        if key != .letter("x"), !review.isAskingAgain(key) { review.forgetAsk() }
         switch key {
         case .escape: close()
         case .down, .letter("j"): move(1)

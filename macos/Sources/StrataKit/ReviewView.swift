@@ -41,12 +41,15 @@ struct ReviewView: View {
             GeometryReader { space in
                 HStack(spacing: 0) {
                     files.frame(width: min(space.size.width * 0.3, 274))
-                    Color(hex: theme.surfaceHigh).frame(width: 1)
+                    // Along the side that has the keys.
+                    Color(hex: review.notes.isInDiff ? theme.accent : theme.surfaceHigh)
+                        .frame(width: review.notes.isInDiff ? 2 : 1)
                     DiffHost(list: review.list).padding(.horizontal, 12)
                         .overlay(alignment: .topLeading) { nothing }
                 }
             }
             line
+            NotesStrip(notes: review.notes, theme: theme)
             footer
         }
     }
@@ -54,7 +57,7 @@ struct ReviewView: View {
     private var line: some View { Color(hex: theme.surfaceHigh).frame(height: 1) }
 
     @ViewBuilder private var nothing: some View {
-        if let diff = review.diff, diff.files.isEmpty {
+        if let diff = review.diff, diff.files.isEmpty, review.notes.notes.isEmpty, review.notes.draft == nil {
             Text(
                 diff.uncommitted
                     ? "No changes: the files are as they were where the branch started, but not all of that is "
@@ -73,8 +76,9 @@ struct ReviewView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(zip(review.files, review.diff?.files ?? [])), id: \.0) { id, file in
-                        row(file, isOn: id == review.selected)
+                        row(file, isOn: id == review.selected, notes: review.notes.count(in: id))
                             .onTapGesture {
+                                review.notes.leaveDiff()
                                 review.select(id)
                                 review.list.focus()
                             }
@@ -88,7 +92,7 @@ struct ReviewView: View {
         .accessibilityLabel("Files")
     }
 
-    private func row(_ file: Diff.File, isOn: Bool) -> some View {
+    private func row(_ file: Diff.File, isOn: Bool, notes: Int) -> some View {
         let tone =
             file.status == "added" || file.isNew
             ? theme.ok : file.status == "deleted" ? theme.error : theme.text3
@@ -114,13 +118,17 @@ struct ReviewView: View {
                 }
             }
             Spacer(minLength: 0)
+            if notes > 0 {
+                Text("◧ \(notes)").foregroundStyle(Color(hex: theme.attention)).fixedSize()
+                    .accessibilityLabel(count(notes, "note"))
+            }
         }
         .font(hint)
         .lineLimit(1)
         .padding(8)
         .background(isOn ? Color(hex: theme.surfaceHigh) : .clear, in: .rect(cornerRadius: 8))
         .overlay {
-            if isOn { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: theme.accent).opacity(0.6)) }
+            if isOn, !review.notes.isInDiff { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: theme.accent).opacity(0.6)) }
         }
         .contentShape(.rect)
         .help(path)
@@ -143,7 +151,7 @@ struct ReviewView: View {
                 HStack(spacing: 8) {
                     buttons
                     Spacer(minLength: 16)
-                    Text("j k file · Space scroll · Esc conversation").font(hint)
+                    Text(keys).font(hint)
                         .foregroundStyle(Color(hex: theme.text3)).lineLimit(1).fixedSize()
                 }
                 HStack(spacing: 8) { buttons }
@@ -152,6 +160,13 @@ struct ReviewView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, ConversationList.margin).padding(.vertical, 12)
+    }
+
+    private var keys: String {
+        guard review.notes.isInDiff else { return "j k file · Tab lines · Esc conversation" }
+        return review.notes.isNotable
+            ? "j k line · J K range · c note · Tab files · Esc"
+            : "j k line · Tab files · notes need a hosted session · Esc"
     }
 
     @ViewBuilder private var buttons: some View {

@@ -8,6 +8,11 @@ nonisolated enum DiffRow: Equatable, Sendable {
     case line(Diff.Line)
     /// What is not shown, and where it is.
     case info(String)
+    /// Says what the notes under it are.
+    case heading(String)
+    case note(DiffNoteRow)
+    /// Where a note is being written.
+    case editor
 
     static func rows(of file: Diff.File?, in worktree: String?, omitted: Int) -> [DiffRow] {
         var rows: [DiffRow] = []
@@ -157,11 +162,20 @@ final class DiffList: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// Whether the key was taken.
     var onKey: (ReviewModel.Key, _ isRepeat: Bool) -> Bool = { _, _ in false }
 
+    var onClick: (Click) -> Void = { _ in }
+
     private(set) var rows: [DiffRow] = []
+    /// The row of each line, and the line of each row.
+    private(set) var rowOf: [Int] = []
+    private var lineOf: [Int?] = []
+    /// Where the editor's room is.
+    private(set) var editorRow: Int?
     let table = DiffTable()
-    private let scroll = NSScrollView()
-    private let style: RowStyle
-    private let wrap: DiffWrap
+    let scroll = NSScrollView()
+    let style: RowStyle
+    let wrap: DiffWrap
+    var marks = Marks() { didSet { if marks != oldValue { drawMarks() } } }
+    var editor: DiffEditorHost?
     private var measured: CGFloat = 0
     private var takesFocus = false
 
@@ -204,7 +218,17 @@ final class DiffList: NSView, NSTableViewDataSource, NSTableViewDelegate {
         guard new != rows || fromTop else { return }
         let place = fromTop ? nil : place()
         rows = new
+        (rowOf, lineOf, editorRow) = ([], [], new.firstIndex(of: .editor))
+        for (index, row) in new.enumerated() {
+            if case .line(let line) = row, DiffLines.isLine(line) {
+                lineOf.append(rowOf.count)
+                rowOf.append(index)
+            } else {
+                lineOf.append(nil)
+            }
+        }
         table.reloadData()
+        placeEditor()
         let row = place.flatMap { find($0.line, near: $0.row) }
         if fromTop {
             scroll(to: -scroll.contentInsets.top)
@@ -212,6 +236,9 @@ final class DiffList: NSView, NSTableViewDataSource, NSTableViewDelegate {
             scroll(to: table.rect(ofRow: row).minY - place.offset)
         }
     }
+
+    /// The line that is drawn in `row`.
+    func line(at row: Int) -> Int? { lineOf.indices.contains(row) ? lineOf[row] : nil }
 
     /// The first line in sight, and where it is.
     private func place() -> (line: Diff.Line, row: Int, offset: CGFloat)? {
@@ -223,15 +250,24 @@ final class DiffList: NSView, NSTableViewDataSource, NSTableViewDelegate {
         return nil
     }
 
-    /// Where a line is now: the nearest that says the same.
+    /// Where a line is now: the nearest that says the same, one with its
+    /// numbers first.
     private func find(_ line: Diff.Line, near row: Int) -> Int? {
-        rows.indices.filter {
-            guard case .line(let other) = rows[$0] else { return false }
-            return other.kind == line.kind && other.text == line.text
-        }.min { abs($0 - row) < abs($1 - row) }
+        var best: (row: Int, isSame: Bool)?
+        for index in rows.indices {
+            guard case .line(let other) = rows[index], other.kind == line.kind, other.text == line.text else {
+                continue
+            }
+            let isSame = other.isSame(as: line)
+            if let best, best.isSame && !isSame || best.isSame == isSame && abs(best.row - row) <= abs(index - row) {
+                continue
+            }
+            best = (index, isSame)
+        }
+        return best?.row
     }
 
-    private func scroll(to y: CGFloat) {
+    func scroll(to y: CGFloat) {
         let insets = scroll.contentInsets
         let bottom = table.frame.height + insets.bottom - scroll.contentView.bounds.height
         scroll.contentView.scroll(to: NSPoint(x: 0, y: max(-insets.top, min(y, bottom))))
@@ -252,22 +288,39 @@ final class DiffList: NSView, NSTableViewDataSource, NSTableViewDelegate {
         NSAnimationContext.current.duration = 0
         table.noteHeightOfRows(withIndexesChanged: IndexSet(rows.indices))
         NSAnimationContext.endGrouping()
+        placeEditor()
         if let place { scroll(to: table.rect(ofRow: place.row).minY - place.offset) }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        DiffRowView.height(of: rows[row], width: table.bounds.width, wrap)
+        switch rows[row] {
+        case .note(let note): DiffNoteView.height(of: note, width: table.bounds.width, wrap)
+        case .editor: (editor?.height ?? 0) + 2 * DiffNoteView.gap
+        default: DiffRowView.height(of: rows[row], width: table.bounds.width, wrap)
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        rows[row] == .editor ? UnderEditor() : nil
     }
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+        if rows[row] == .editor { return nil }
+        if case .note(let note) = rows[row] {
+            let view = DiffNoteView(style: style, wrap: wrap)
+            view.note = note
+            view.onAction = { [weak self] in self?.onClick($0) }
+            return view
+        }
         let id = NSUserInterfaceItemIdentifier("row")
         let view =
             tableView.makeView(withIdentifier: id, owner: nil) as? DiffRowView
             ?? DiffRowView(style: style, wrap: wrap)
         view.identifier = id
         view.row = rows[row]
+        view.marks = marks(of: row)
         return view
     }
 
@@ -277,9 +330,11 @@ final class DiffList: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     override var acceptsFirstResponder: Bool { true }
 
-    /// Now, or once it is in a window.
+    /// Now, or once it is in a window. The editor has it while there is one.
     func focus() {
-        if let window {
+        if editor != nil {
+            focusEditor()
+        } else if let window {
             window.makeFirstResponder(self)
         } else {
             takesFocus = true
@@ -293,7 +348,7 @@ final class DiffList: NSView, NSTableViewDataSource, NSTableViewDelegate {
         Task { [weak self] in
             guard let self, takesFocus, let window else { return }
             takesFocus = false
-            window.makeFirstResponder(self)
+            if editor == nil { window.makeFirstResponder(self) }
         }
     }
 
@@ -309,9 +364,19 @@ extension ReviewModel.Key {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         switch (event.specialKey, event.charactersIgnoringModifiers) {
         case (_, " ") where flags == .shift: self = .pageUp
+        case (.downArrow, _) where flags == .shift, (_, "J") where flags == .shift: self = .extendNext
+        case (.upArrow, _) where flags == .shift, (_, "K") where flags == .shift: self = .extendPrevious
+        case (.backTab, _) where flags == .shift, (.tab, _) where flags == .shift: self = .tab
+        // Some keyboards have them with Option.
+        case _ where [.option, [.option, .shift]].contains(flags) && ["[", "]"].contains(event.characters):
+            self = .letter(event.characters == "]" ? "]" : "[")
         case _ where !flags.isEmpty: return nil
         case (.downArrow, _): self = .next
         case (.upArrow, _): self = .previous
+        case (.leftArrow, _): self = .left
+        case (.rightArrow, _): self = .right
+        case (.tab, _): self = .tab
+        case (.carriageReturn, _), (.enter, _): self = .enter
         case (.pageDown, _), (_, " "): self = .pageDown
         case (.pageUp, _): self = .pageUp
         case (_, "\u{1B}"): self = .escape
@@ -323,13 +388,6 @@ extension ReviewModel.Key {
     }
 }
 
-/// A click in it gives its owner the keyboard.
-final class DiffTable: NSTableView {
-    weak var owner: DiffList?
-
-    override func mouseDown(with event: NSEvent) { owner?.focus() }
-}
-
 /// Draws one row: the line's numbers, its sign, and its text, broken where
 /// the width ends.
 final class DiffRowView: NSView {
@@ -339,6 +397,9 @@ final class DiffRowView: NSView {
             setAccessibilityLabel(spoken)
         }
     }
+
+    /// The cursor, a range or a note is on it, or the pointer.
+    var marks = DiffList.RowMarks() { didSet { if marks != oldValue { needsDisplay = true } } }
 
     private let style: RowStyle
     private let wrap: DiffWrap
@@ -366,6 +427,7 @@ final class DiffRowView: NSView {
         case .title: (0, 0, 8)
         case .hunk: (inset, 2, 2)
         case .info: (inset, 4, 0)
+        case .heading, .note, .editor: (0, 0, 4)
         // Two numbers of five digits and a sign.
         case .line(let line):
             line.kind == "note" ? (inset, 0, 0) : (11 * wrap.advance + inset + 8 + 8, 0, 0)
@@ -374,7 +436,8 @@ final class DiffRowView: NSView {
 
     private static func text(of row: DiffRow) -> String {
         switch row {
-        case .title(let text), .hunk(let text), .info(let text): text
+        case .title(let text), .hunk(let text), .info(let text), .heading(let text): text
+        case .note, .editor: ""
         case .line(let line): line.kind == "note" ? "\\ " + line.text : line.text
         }
     }
@@ -399,6 +462,7 @@ final class DiffRowView: NSView {
         switch row {
         case .title: color = style.foreground
         case .info: color = style.warn
+        case .heading, .note, .editor: color = style.text3
         case .hunk:
             color = style.accent
             style.accent.withAlphaComponent(0.07).setFill()
@@ -431,6 +495,7 @@ final class DiffRowView: NSView {
             CTLineDraw(line, context)
         }
         context.restoreGState()
+        draw(marks, style, wrap)
     }
 
     private var ascent: CGFloat { (wrap.height + wrap.font.ascender + wrap.font.descender) / 2 }

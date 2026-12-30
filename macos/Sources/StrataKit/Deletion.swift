@@ -18,6 +18,8 @@ final class Deletion {
     private(set) var isDeleting = false
     /// The daemon was told: it can't be stopped any more.
     private(set) var isSent = false
+    /// Its unsent notes, which go too.
+    @ObservationIgnored var lostNotes: () -> String? = { nil }
     /// The question is gone, and what was agreed to in it.
     private var isCancelled = false
     @ObservationIgnored private let project: Int?
@@ -79,6 +81,7 @@ final class Deletion {
         if isSent { return "\(title) is being deleted. This can't be stopped any more." }
         let lost = losses?.text ?? "Looking at what would be lost…"
         return about + "\n\n" + (hasChanged ? "It has changed since you were asked. " : "") + lost
+            + (lostNotes().map { "\n\n" + $0 } ?? "")
     }
 
     /// The question ended. Nothing is deleted after it, unless it is already.

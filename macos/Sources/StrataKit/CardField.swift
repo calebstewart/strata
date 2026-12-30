@@ -17,6 +17,8 @@ struct CardField: NSViewRepresentable {
     var height: Binding<CGFloat>?
     /// Its text wraps, but is one paragraph.
     var isParagraph = false
+    /// Enter submits it too, and Shift+Enter starts a new line.
+    var entersSubmit = false
     var font = NSFont.systemFont(ofSize: 14)
     var isReadOnly = false
     let style: RowStyle
@@ -96,6 +98,7 @@ struct CardField: NSViewRepresentable {
         view.setAccessibilityLabel(label)
         view.delegate = context.coordinator
         view.isLong = isLong && !isParagraph
+        view.entersSubmit = entersSubmit
         view.onCompose = { [weak view, coordinator = context.coordinator] in
             if let view { coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: view)) }
         }
@@ -145,6 +148,7 @@ final class CardTextView: NSTextView {
     /// text put in its place, must not lose it.
     var onCompose: () -> Void = {}
     var isLong = false
+    var entersSubmit = false
     var onKey: (CardField.Key) -> Void = { _ in }
     var onFocusChange: (Bool) -> Void = { _ in }
     var onResize: () -> Void = {}
@@ -173,6 +177,7 @@ final class CardTextView: NSTextView {
             if flags == [.command, .shift] || flags == [.control, .shift] {
                 return (.submitInBackground, false)
             }
+            if entersSubmit, flags.isEmpty { return (.submit, false) }
             return isLong ? nil : (nil, false)
         case .tab where flags.isEmpty: return (.next, true)
         case .backTab where flags == .shift, .tab where flags == .shift: return (.previous, true)

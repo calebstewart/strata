@@ -145,6 +145,11 @@ public final class AgentWindows {
     }
 }
 
+private struct Weak<Value: AnyObject> {
+    weak var value: Value?
+    init(_ value: Value?) { self.value = value }
+}
+
 final class AgentWindow: NSWindow, NSWindowDelegate {
     let model: AgentModel
     var onClose: () -> Void = {}
@@ -231,7 +236,27 @@ final class AgentWindow: NSWindow, NSWindowDelegate {
     func type(_ event: NSEvent) {
         guard let reply else { return }
         makeFirstResponder(reply)
+        pressed.view = Weak(reply)
         reply.keyDown(with: event)
+    }
+
+    /// The key that is down, and what it was pressed in.
+    private var pressed: (key: UInt16?, view: Weak<NSResponder>) = (nil, Weak(nil))
+
+    /// A key that opened a text field, or left for the reply box, does not go
+    /// on typing in it while it is held.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown {
+            if !event.isARepeat {
+                pressed = (event.keyCode, Weak(firstResponder))
+            } else if firstResponder is NSTextView, pressed.key == event.keyCode, pressed.view.value !== firstResponder,
+                event.modifierFlags.isDisjoint(with: [.command, .control]),
+                event.characters?.unicodeScalars.first.map({ $0.value >= 0x20 && $0.value < 0xF700 }) == true
+            {
+                return
+            }
+        }
+        super.sendEvent(event)
     }
 
     func windowDidBecomeKey(_ notification: Notification) { onLook() }

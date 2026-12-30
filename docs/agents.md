@@ -472,7 +472,7 @@ The agent window has Linux's layout, status strip and conversation, and is an or
 - The model and permission mode open the Mac's own menus, and Bypass asks in a sheet. `Shift+Tab` changes the mode as on Linux, also for a new agent.
 - `Cmd+V` attaches an image, or files copied in the Finder. `Cmd+Shift+S` (or `Ctrl+Shift+S`) scales down the images that are too big.
 - `Cmd+Up` goes from the reply box to the queued prompts, since macOS often takes `Ctrl+Up` for Mission Control. `Option+Up` and `Option+Down` move one.
-- [Changes](#diff-review), the closed sessions under **+ new** and **Delete…** work as on Linux, but for notes and pull requests. See [Reviewing changes](#reviewing-changes-on-macos).
+- [Changes](#diff-review), the closed sessions under **+ new** and **Delete…** work as on Linux, but for pull requests. See [Reviewing changes](#reviewing-changes-on-macos).
 - Not there yet: suggested replies. A reference to a session is plain text in the conversation, and so is the line that says a proposal was started. Once your next message has taken a change's receipt, the line under that message has *open on GitHub ↗* (`Cmd`+click), but not **Start session**.
 - [Open issues](#project-intake) are listed on the project's tab as on Linux. A card you edited is kept when you open another issue's, or start a conversation: its row says **edited**, and a click on that brings it back. A line above the list has those whose issue is no longer listed. **Start** on a row does nothing for half a second after the rows move, and shows an edited card instead of starting it. The card *edit first…* opens on a receipt stays beside the conversation that filed the issue, and is kept in the same way once you edited it.
 - strata reads GitHub with `gh`'s token: `programs.gh.package`'s if home-manager has it, else the `gh` your login shell (`zsh -l`) finds. A `GH_TOKEN` or `GITHUB_TOKEN` counts only if that shell sets it, so not one from `~/.zshrc`.
@@ -507,7 +507,11 @@ What else differs from Linux:
 - **Delete…**, in a session's menu, and **Discard…**, on a closed session, ask in a sheet that lists the same. `Enter` and `Esc` cancel it: only a click on **Delete** goes ahead. If the work changed meanwhile, the sheet shows it and asks again. Cancel works until the daemon is told to delete; the button then reads **Close**.
 - A refusal, such as a conflict or uncommitted changes in your checkout, shows in the window or the inbox with the daemon's reason. One that comes after you looked away shows when you are back.
 - A character that can't be seen, such as a zero-width space, shows as its code (`‹U+200B›`), in the diff, paths and messages. Control characters and those that turn the text around never get that far: strata takes them out of a diff, as on Linux.
-- There are no notes on lines and no pull requests yet.
+- [Notes on lines](#notes-on-lines) have Linux's keys and mouse. A note follows its lines as the agent changes the file around them. If they are gone, it is listed as gone, even where another line says the same, and it is back in its place if they come back.
+- What you are writing on a line stays while you look at another file, session or tab, and while the window is closed or the daemon is away, until Strata quits. The strip above the actions then has **Show**, and the bar above the reply box says that a note is still being written, since only saved notes are sent.
+- With notes unsent, or one half written, the inbox asks once more before `m`, `r` and `z` too. `x` and **Delete…** say how many notes would be lost.
+- Notes go with a prompt, not with an answer to a plan or a question. The bar says so while one waits.
+- There are no pull requests yet.
 
 ### Designs on macOS
 

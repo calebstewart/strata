@@ -153,6 +153,7 @@ public nonisolated struct Item: Decodable, Equatable, Sendable, Identifiable {
     var attachments: [Attachment]?
     var receipts: [Receipt]?
     var designNotes: SentNotes?
+    var reviewNotes: SentReviewNotes?
 
     // A tool call and its result.
     var toolUseId: String?

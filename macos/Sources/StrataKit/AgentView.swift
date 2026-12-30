@@ -618,9 +618,10 @@ private struct Composer: View {
 
     private var notes: NotesBar {
         NotesBar(
-            groups: model.noteGroups, isWriting: model.isWritingNote, kept: model.keptNotes,
+            groups: model.noteGroups, isWriting: model.isWritingNote, isWritingReview: model.isWritingReview,
+            kept: model.keptNotes,
             clearsByKey: model.draft.isEmpty && !model.isReadOnly, isLocked: model.isReadOnly, theme: theme,
-            onTake: model.take, onDrop: model.drop)
+            onTake: model.take, onDrop: model.drop, onShowReview: { model.showChanges(true) })
     }
 
     private var box: some View {
