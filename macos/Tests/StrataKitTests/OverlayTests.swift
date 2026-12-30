@@ -354,6 +354,15 @@ import Testing
         #expect(low?.isLow == true && low?.isCritical == false)
     }
 
+    @Test func aLowChargeIsReadableOnBlack() {
+        var theme = Theme()
+        theme.error = "d20f39"
+        let battery = Battery(percent: 8)
+        #expect(battery.textColor(theme.onBlack, normal: "") == "d20f39")
+        theme.dark = false
+        #expect(battery.textColor(theme.onBlack, normal: "") == Theme().error)
+    }
+
     @Test func itsColoursAreLinuxs() {
         let theme = Theme()
         func colors(_ percent: Int, isPluggedIn: Bool = false) -> [String] {

@@ -133,7 +133,7 @@ struct StripView: View {
                     Text(verbatim: "\(battery.percent)%").monospacedDigit()
                         .foregroundStyle(
                             battery.isLow
-                                ? Color(hex: battery.textColor(theme, normal: theme.text3))
+                                ? Color(hex: battery.textColor(theme.onBlack, normal: theme.text3))
                                 : .white.opacity(0.65))
                         .accessibilityLabel("Battery \(battery.percent)%")
                 }

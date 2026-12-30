@@ -31,6 +31,10 @@ public nonisolated struct Theme: Decodable, Equatable, Sendable {
 
     public init() {}
 
+    /// For what is on black whatever the theme: a light one's colours are too
+    /// dark there, so the default palette's.
+    var onBlack: Theme { dark ? self : Theme() }
+
     func project(_ index: Int?) -> Color {
         guard let index, index >= 0, !projects.isEmpty else { return Color(hex: text3) }
         return Color(hex: projects[index % projects.count])

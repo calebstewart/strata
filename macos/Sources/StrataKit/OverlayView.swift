@@ -211,17 +211,18 @@ struct TabRow: View {
     }
 
     private func label(_ tab: OverlayContent.Tab) -> some View {
-        Group {
+        let words = ViewThatFits(in: .horizontal) {
+            words(tab, hint: tab.hint)
+            words(tab, hint: nil)
+        }
+        return Group {
             if notch == nil {
-                words(tab, hint: tab.hint).frame(height: 28)
+                words.frame(height: 28)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    words(tab, hint: tab.hint)
-                    words(tab, hint: nil)
-                }
-                .padding(.bottom, hasLine ? StatusLine.height : 0)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                words
+                    .padding(.bottom, hasLine ? StatusLine.height : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
         .contentShape(.rect)

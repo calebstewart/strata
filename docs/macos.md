@@ -60,7 +60,7 @@ macOS puts no windows beside the camera housing. There the strip above the line 
 
 ### Names on hover
 
-Rest the pointer on the line, or that strip, for a moment and it shows the names of its parts: each project with its number of windows, how many agents are to review, failed or need you, and the battery's charge with the time left. Click a project to show it. In the strip the names fade in where the project and the time were, on both sides of the notch and never under it. On other displays they slide down over the top of the windows, as on Linux, and leave when the pointer does. Beside the notch, where names have little room, the number of windows and the battery's time left go first.
+Rest the pointer on the line, or that strip, for a moment and it shows the names of its parts: each project with its number of windows, how many agents are to review, failed or need you, and the battery's charge with the time left. Click a project to show it. In the strip the names fade in where the project and the time were, on both sides of the notch and never under it. On other displays they slide down over the top of the windows, as on Linux, and leave when the pointer does. Where names have little room, the number of windows and the battery's time left go first.
 
 While the menu bar shows, there is no strip and nothing to hover: the line is just under the menu bar on a display with a notch.
 
