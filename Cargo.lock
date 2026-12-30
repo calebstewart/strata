@@ -1730,6 +1730,7 @@ dependencies = [
 name = "strata-agents"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "futures-util",
  "image",
  "libc",

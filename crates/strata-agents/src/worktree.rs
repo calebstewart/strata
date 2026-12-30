@@ -448,6 +448,60 @@ pub fn check_removable(program: &str, w: &Worktree) -> Result<(), RpcError> {
 /// (removed by hand) is not an error. Refused, with nothing removed, while
 /// the branch is checked out elsewhere.
 pub fn remove(program: &str, w: &Worktree) -> Result<(), RpcError> {
+    remove_tree(program, w)?;
+    let repo = Path::new(&w.repo);
+    if branch_exists(program, repo, &w.branch) {
+        git(program, repo, &["branch", "-D", &w.branch]).map_err(|e| {
+            RpcError::internal(format!("cannot delete the branch {}: {e}", w.branch))
+        })?;
+    }
+    remove_parent(w);
+    Ok(())
+}
+
+/// [`remove`], but the branch goes only at the commit `tip`: one made since
+/// keeps it.
+pub fn remove_at(program: &str, w: &Worktree, tip: Option<&str>) -> Result<(), RpcError> {
+    remove_tree(program, w)?;
+    let repo = Path::new(&w.repo);
+    let kept = || {
+        super::work::changed(format!(
+            "{} got another commit while its worktree was removed: the branch is kept",
+            w.branch
+        ))
+    };
+    if let Some(tip) = tip {
+        let name = format!("refs/heads/{}", w.branch);
+        if let Err(e) = git(
+            program,
+            repo,
+            &["update-ref", "--no-deref", "-d", &name, tip],
+        ) {
+            return Err(
+                match git(program, repo, &["rev-parse", "--verify", &name]) {
+                    Ok(at) if at == tip => {
+                        RpcError::internal(format!("cannot delete the branch {}: {e}", w.branch))
+                    }
+                    _ => kept(),
+                },
+            );
+        }
+        // As `git branch -D` does; there may be none.
+        let section = format!("branch.{}", w.branch);
+        let _ = git(
+            program,
+            repo,
+            &["config", "--local", "--remove-section", &section],
+        );
+    } else if branch_exists(program, repo, &w.branch) {
+        return Err(kept());
+    }
+    remove_parent(w);
+    Ok(())
+}
+
+/// The worktree of [`remove`], without its branch.
+fn remove_tree(program: &str, w: &Worktree) -> Result<(), RpcError> {
     let repo = Path::new(&w.repo);
     if !repo.is_dir() {
         return Err(RpcError::internal(format!(
@@ -469,16 +523,14 @@ pub fn remove(program: &str, w: &Worktree) -> Result<(), RpcError> {
         // Removed by hand: git still lists it until pruned.
         let _ = git(program, repo, &["worktree", "prune"]);
     }
-    if branch_exists(program, repo, &w.branch) {
-        git(program, repo, &["branch", "-D", &w.branch]).map_err(|e| {
-            RpcError::internal(format!("cannot delete the branch {}: {e}", w.branch))
-        })?;
-    }
-    // `<repo>-wt` goes with its last worktree; anything else in it stays.
-    if let Some(parent) = path.parent() {
+    Ok(())
+}
+
+/// `<repo>-wt` goes with its last worktree; anything else in it stays.
+fn remove_parent(w: &Worktree) {
+    if let Some(parent) = Path::new(&w.path).parent() {
         let _ = std::fs::remove_dir(parent);
     }
-    Ok(())
 }
 
 /// How much an agent changed in its worktree: files, and lines added and

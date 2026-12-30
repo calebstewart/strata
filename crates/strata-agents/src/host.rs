@@ -59,7 +59,7 @@ use super::machine::{Activity, Agent, AgentState, Limit};
 use super::model::{Start, PLAN};
 use super::requests::{Delivery, HostRequest};
 use super::worktree::{self, Worktree};
-use super::{now_ms, sdk, store, AgentService, EventResult, Inner, Transition, MAX_AGENTS};
+use super::{now_ms, sdk, store, work, AgentService, EventResult, Inner, Transition, MAX_AGENTS};
 use strata_base::rpc::{HandlerFuture, Peer};
 
 /// How long [`AgentService::sync_checkout`] goes by a failed fetch of a
@@ -1330,7 +1330,12 @@ impl AgentService {
     /// Discards a hosted agent's work: stops its session, removes its
     /// worktree and branch, and forgets it. Takes the id of an agent that
     /// was already forgotten too, whose worktree was kept.
-    pub async fn discard(&self, id: &str) -> Result<(), RpcError> {
+    ///
+    /// With `expect`, only the work that stands for ([`work`]). It is
+    /// compared before the session is stopped, so that nothing stops for
+    /// work that has changed already; and after, right before the removal,
+    /// while no prompt and none of strata's git operations can change it.
+    pub async fn discard(&self, id: &str, expect: Option<String>) -> Result<(), RpcError> {
         let (tree, loaded) = {
             let inner = self.lock();
             let tree = inner
@@ -1346,10 +1351,21 @@ impl AgentService {
         tokio::task::spawn_blocking(move || worktree::check_removable(&git, &w))
             .await
             .map_err(|e| RpcError::internal(format!("agent.discard failed: {e}")))??;
+        let _claim = match &expect {
+            Some(expect) => {
+                let claim = self.claim_discard(id, &tree)?;
+                self.expect_work(&tree, expect, loaded).await?;
+                Some(claim)
+            }
+            None => None,
+        };
         if loaded {
             self.stop(id).await?;
         }
-        self.remove_worktree(&tree).await?;
+        match expect {
+            Some(expect) => self.remove_expected(&tree, expect, loaded).await?,
+            None => self.remove_worktree(&tree).await?,
+        }
         self.drop_worktree(id);
         let mut inner = self.lock();
         self.forget_locked(&mut inner, id);
@@ -1380,16 +1396,25 @@ impl AgentService {
     /// How much `id` changed in its worktree, against the commit the
     /// worktree was made from.
     pub async fn diff_stat(&self, id: &str) -> Result<worktree::DiffStat, RpcError> {
-        let tree = self
-            .lock()
-            .worktrees
-            .get(id)
-            .cloned()
-            .ok_or_else(|| RpcError::not_found(format!("{id} has no worktree")))?;
-        let git = self.git();
-        tokio::task::spawn_blocking(move || worktree::diff_stat(&git, &tree))
-            .await
-            .map_err(|e| RpcError::internal(format!("agent.diffStat failed: {e}")))?
+        Ok(self.diff_stat_and_work(id).await?.0)
+    }
+
+    /// [`Self::diff_stat`], and what stands for the work it counts
+    /// ([`work`]).
+    pub(super) async fn diff_stat_and_work(
+        &self,
+        id: &str,
+    ) -> Result<(worktree::DiffStat, Option<String>), RpcError> {
+        let tree = self.tree(id)?;
+        let (git, hashes) = (self.git(), self.hashes.clone());
+        tokio::task::spawn_blocking(move || {
+            // First, as in `agent.diff`.
+            let present = Path::new(&tree.path).is_dir();
+            let work = present.then(|| work::value(&git, &tree, &hashes)).flatten();
+            Ok((worktree::diff_stat(&git, &tree)?, work))
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("agent.diffStat failed: {e}")))?
     }
 
     /// Forgets the record of `id`'s worktree (not the worktree itself).
@@ -1397,6 +1422,7 @@ impl AgentService {
     /// designs: it can no longer be reopened.
     fn drop_worktree(&self, id: &str) {
         self.lock().worktrees.remove(id);
+        self.hashes.forget(id);
         if let Err(err) = worktree::delete(&self.store.conn(), id) {
             tracing::warn!("cannot delete the worktree of {id}: {err}");
         }
@@ -1490,6 +1516,71 @@ impl AgentService {
             .worktrees
             .get(id)
             .map(|w| PathBuf::from(&w.repo))
+    }
+
+    /// Refuses a discard of other work than `expect`, before anything is
+    /// stopped.
+    async fn expect_work(
+        &self,
+        tree: &Worktree,
+        expect: &str,
+        loaded: bool,
+    ) -> Result<(), RpcError> {
+        let (git, hashes) = (self.git(), self.hashes.clone());
+        let (w, expect) = (tree.clone(), expect.to_owned());
+        tokio::task::spawn_blocking(move || work::check(&git, &w, &hashes, &expect, false))
+            .await
+            .map_err(|e| RpcError::internal(format!("agent.discard failed: {e}")))?
+            .map(drop)
+            .map_err(|why| {
+                work::changed(if loaded {
+                    format!(
+                        "{why}: nothing was deleted and its session was not stopped (stop it \
+                         first if it keeps changing)"
+                    )
+                } else {
+                    format!("{why}: nothing was deleted")
+                })
+            })
+    }
+
+    /// Removes the worktree and branch of `tree`, whose session is stopped,
+    /// if its work is still `expect`.
+    async fn remove_expected(
+        &self,
+        tree: &Worktree,
+        expect: String,
+        stopped: bool,
+    ) -> Result<(), RpcError> {
+        let _removing = self.worktree_lock.lock().await;
+        // It went on without strata having prompted it.
+        let resumed = self
+            .lock()
+            .agents
+            .get(&tree.agent)
+            .is_some_and(|a| a.loaded);
+        let kept = if stopped {
+            "nothing was deleted. Its session was stopped; the next prompt resumes it"
+        } else {
+            "nothing was deleted"
+        };
+        if resumed {
+            return Err(work::changed(format!(
+                "the session of {} started again: nothing was deleted",
+                tree.branch
+            )));
+        }
+        let (git, hashes, tree) = (self.git(), self.hashes.clone(), tree.clone());
+        tokio::task::spawn_blocking(move || {
+            // Every file, which can take a while; then what changed in that
+            // while, which does not.
+            let shown = work::check(&git, &tree, &hashes, &expect, true)
+                .and_then(|_| work::check(&git, &tree, &hashes, &expect, false))
+                .map_err(|why| work::changed(format!("{why}: {kept}")))?;
+            worktree::remove_at(&git, &tree, shown.tip.as_deref())
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("removing the worktree failed: {e}")))?
     }
 
     async fn remove_worktree(&self, tree: &Worktree) -> Result<(), RpcError> {
@@ -1696,7 +1787,7 @@ impl AgentService {
             // must not work in it meanwhile.
             if inner.reviewing.contains(id) {
                 return Err(RpcError::invalid_params(format!(
-                    "{id}'s branch is being merged or rebased; prompt it once that is done"
+                    "{id}'s branch is being merged, rebased or discarded; prompt it once that is done"
                 )));
             }
             Self::check_not_restarting(&inner, now_ms())?;
@@ -2273,7 +2364,7 @@ impl AgentService {
             }
             if inner.reviewing.contains(id) {
                 return Err(RpcError::invalid_params(format!(
-                    "{id}'s branch is being merged or rebased; hand it off once that is done"
+                    "{id}'s branch is being merged, rebased or discarded; hand it off once that is done"
                 )));
             }
             if !inner.handing_off.insert(id.to_owned()) {

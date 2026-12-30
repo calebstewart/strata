@@ -32,7 +32,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use serde::Serialize;
@@ -42,7 +42,7 @@ use super::host::{Claim, ClaimKind};
 use super::messages::highlight::{self, Span};
 use super::messages::text::cut_input;
 use super::worktree::{self, DiffStat, Worktree};
-use super::{now_ms, AgentService};
+use super::{now_ms, work, AgentService, Inner};
 
 /// Files shown; the rest are counted in `omittedFiles`.
 pub const MAX_FILES: usize = 300;
@@ -74,7 +74,7 @@ pub struct Diff {
     pub target: Option<String>,
     /// Commits on the branch since `base`.
     pub commits: u64,
-    /// The commits discarding loses ([`lost_commits`]). `None` when git
+    /// The commits discarding loses ([`lost_revs`]). `None` when git
     /// could not count them.
     pub unmerged: Option<u64>,
     /// What the worktree has checked out instead of `branch`. The files and
@@ -97,6 +97,9 @@ pub struct Diff {
     pub can_pull_request: bool,
     /// The pull request last opened from the branch, if any.
     pub pull_request: Option<worktree::PullRequest>,
+    /// Stands for the work this shows, for `expect` ([`super::work`]);
+    /// `None` when strata cannot tell whether it changes.
+    pub work: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -352,33 +355,67 @@ pub(super) fn target_ref(program: &str, repo: &Path) -> Option<String> {
     head_ref(program, repo).filter(|r| commit_of(program, repo, r).is_ok())
 }
 
-/// How many commits go with the agent's branch and worktree: those of the
+/// The commits that go with an agent's branch and worktree, as
+/// `git rev-list` takes them.
+pub(super) struct LostCommits {
+    dir: PathBuf,
+    /// Empty when there are none.
+    revs: Vec<String>,
+}
+
+impl LostCommits {
+    fn count(&self, program: &str) -> Result<u64, String> {
+        if self.revs.is_empty() {
+            return Ok(0);
+        }
+        let revs: Vec<&str> = self.revs.iter().map(String::as_str).collect();
+        rev_count(program, &self.dir, &revs)
+    }
+
+    /// Their ids, a line each.
+    pub(super) fn list(&self, program: &str) -> Result<Vec<u8>, String> {
+        if self.revs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["rev-list"];
+        args.extend(self.revs.iter().map(String::as_str));
+        args.push("--");
+        run_ok(program, &self.dir, &args)
+    }
+}
+
+/// The commits that go with the agent's branch and worktree: those of the
 /// branch, and of a worktree on no branch, that neither the checkout's
 /// branch nor any other has. Without a `target` those before `base` are not
-/// the agent's either.
-fn lost_commits(
-    program: &str,
+/// the agent's either. `has_branch`: the branch is there; `detached`: the
+/// worktree is, on no branch; `present`: it is there at all.
+pub(super) fn lost_revs(
     w: &Worktree,
-    head: Option<&str>,
     target: Option<&str>,
     base: &str,
-) -> Result<u64, String> {
+    has_branch: bool,
+    detached: bool,
+    present: bool,
+) -> LostCommits {
     let branch = format!("refs/heads/{}", w.branch);
+    let dir = PathBuf::from(if present { &w.path } else { &w.repo });
     let mut revs = Vec::new();
-    if worktree::branch_exists(program, Path::new(&w.repo), &w.branch) {
+    if has_branch {
         revs.push(branch.as_str());
     }
-    if head.is_none() {
+    if detached {
         revs.push("HEAD");
     }
     if revs.is_empty() {
-        return Ok(0);
+        let revs = Vec::new();
+        return LostCommits { dir, revs };
     }
     // Every branch but the one that goes; no `*` can be in a branch's name.
     let exclude = format!("--exclude={}", w.branch);
     let kept = target.filter(|t| *t != branch).unwrap_or(base);
     revs.extend(["--not", kept, &exclude, "--branches"]);
-    rev_count(program, Path::new(&w.path), &revs)
+    let revs = revs.into_iter().map(str::to_owned).collect();
+    LostCommits { dir, revs }
 }
 
 /// The pages an agent left in `.strata/design/`; `plan.html` is strata's.
@@ -1057,7 +1094,9 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
     };
     let commits = count(program, dir, &format!("{base}..HEAD")).map_err(failed)?;
     let head = head_ref(program, dir);
-    let unmerged = lost_commits(program, w, head.as_deref(), target.as_deref(), base)
+    let has_branch = worktree::branch_exists(program, repo, &w.branch);
+    let unmerged = lost_revs(w, target.as_deref(), base, has_branch, head.is_none(), true)
+        .count(program)
         .inspect_err(|e| tracing::warn!("cannot count the commits of {}: {e}", w.branch))
         .ok();
     let on_branch = head.as_deref() == Some(format!("refs/heads/{}", w.branch).as_str());
@@ -1079,6 +1118,7 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
         omitted_files,
         can_pull_request: false,
         pull_request: w.pull_request.clone(),
+        work: None,
     })
 }
 
@@ -1088,8 +1128,9 @@ pub fn diff(program: &str, w: &Worktree) -> Result<Diff, RpcError> {
 /// on, in that checkout. Refused, with nothing changed, when either
 /// checkout has uncommitted changes, the worktree is not on the agent's
 /// branch, the repository's is not on a branch or has an operation under
-/// way, or the merge would conflict.
-pub fn merge(program: &str, w: &Worktree) -> Result<Merged, RpcError> {
+/// way, or the merge would conflict. `shown` is the commit to merge, if not
+/// whatever the branch is at.
+pub fn merge(program: &str, w: &Worktree, shown: Option<String>) -> Result<Merged, RpcError> {
     check_tree(program, w)?;
     check_on_branch(program, w)?;
     check_committed(program, w, "merge")?;
@@ -1108,7 +1149,10 @@ pub fn merge(program: &str, w: &Worktree) -> Result<Merged, RpcError> {
         return Err(refused(format!("{what} is under way in {}", w.repo)));
     }
     let branch = format!("refs/heads/{}", w.branch);
-    let tip = commit_of(program, repo, &branch).map_err(RpcError::internal)?;
+    let tip = match shown {
+        Some(tip) => tip,
+        None => commit_of(program, repo, &branch).map_err(RpcError::internal)?,
+    };
     if is_ancestor(program, repo, &tip, "HEAD") {
         let commit = commit_of(program, repo, "HEAD").map_err(RpcError::internal)?;
         return Ok(Merged {
@@ -1272,9 +1316,30 @@ impl AgentService {
                 w.branch
             )));
         }
+        self.claim_locked(&mut inner, id, w)
+    }
+
+    /// [`Self::claim_review`] for a discard, which stops an agent at work.
+    pub(super) fn claim_discard(&self, id: &str, w: &Worktree) -> Result<Claim<'_>, RpcError> {
+        let mut inner = self.lock();
+        if inner.prompting.contains_key(id) || inner.handing_off.contains(id) {
+            return Err(refused(format!(
+                "a prompt or a hand-off of {} is on its way: nothing was deleted",
+                w.branch
+            )));
+        }
+        self.claim_locked(&mut inner, id, w)
+    }
+
+    fn claim_locked(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        w: &Worktree,
+    ) -> Result<Claim<'_>, RpcError> {
         if !inner.reviewing.insert(id.to_owned()) {
             return Err(refused(format!(
-                "{} is being merged, rebased or pushed already",
+                "{} is being merged, rebased, pushed or discarded already",
                 w.branch
             )));
         }
@@ -1290,24 +1355,40 @@ impl AgentService {
         let tree = self.tree(id)?;
         let repo = tree.repo.clone();
         let git = self.git();
-        let mut diff = tokio::task::spawn_blocking(move || diff(&git, &tree))
-            .await
-            .map_err(|e| RpcError::internal(format!("agent.diff failed: {e}")))??;
+        let hashes = self.hashes.clone();
+        let mut diff = tokio::task::spawn_blocking(move || {
+            // Before the diff: work that comes in between is shown, and is
+            // not what the value stands for.
+            let work = work::value(&git, &tree, &hashes);
+            let mut diff = diff(&git, &tree)?;
+            diff.work = work;
+            Ok::<_, RpcError>(diff)
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("agent.diff failed: {e}")))??;
         diff.can_pull_request = self.pull_request_ready(Path::new(&repo)).await;
         Ok(diff)
     }
 
-    /// `agent.merge`: merges and closes the review.
-    pub async fn merge(&self, id: &str) -> Result<Merged, RpcError> {
+    /// `agent.merge`: merges and closes the review. With `expect`, only the
+    /// work that stands for ([`work`]).
+    pub async fn merge(&self, id: &str, expect: Option<String>) -> Result<Merged, RpcError> {
         // One git operation on worktrees at a time: no discard removes the
         // worktree meanwhile, and no two merges race in one checkout.
         let _git = self.worktree_lock.lock().await;
         let tree = self.tree(id)?;
         let _claim = self.claim_review(id, &tree)?;
         let git = self.git();
-        let merged = tokio::task::spawn_blocking(move || merge(&git, &tree))
-            .await
-            .map_err(|e| RpcError::internal(format!("agent.merge failed: {e}")))??;
+        let hashes = self.hashes.clone();
+        let merged = tokio::task::spawn_blocking(move || {
+            let shown = expect
+                .map(|expect| work::check(&git, &tree, &hashes, &expect, false))
+                .transpose()
+                .map_err(|why| work::changed(format!("{why}: nothing was merged")))?;
+            merge(&git, &tree, shown.and_then(|w| w.tip))
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("agent.merge failed: {e}")))??;
         self.mark_reviewed(id, now_ms());
         Ok(merged)
     }

@@ -956,7 +956,7 @@ async fn a_spawn_keeps_its_brief_and_can_be_given_its_title() {
         (brief.title, brief.brief.as_str(), brief.branch.as_str()),
         (None, "", "agent")
     );
-    service.discard(&bare.agent).await.unwrap();
+    service.discard(&bare.agent, None).await.unwrap();
     assert_eq!(service.brief(&bare.agent).unwrap().project, Some(1));
 
     // Briefs are kept across a restart, and go with their project.
@@ -1271,7 +1271,7 @@ async fn two_agents_work_in_separate_worktrees_and_discarding_one_removes_only_i
             .await
             .unwrap();
         assert_eq!(c.branch, expected);
-        service.discard(&c.agent).await.unwrap();
+        service.discard(&c.agent, None).await.unwrap();
     }
     for name in [
         "fix-the-bug",
@@ -1301,7 +1301,7 @@ async fn two_agents_work_in_separate_worktrees_and_discarding_one_removes_only_i
 
     // Discarding A stops it and removes its worktree and branch, whatever
     // is in it; B and the checkout are untouched.
-    service.discard(&a.agent).await.unwrap();
+    service.discard(&a.agent, None).await.unwrap();
     assert_eq!(host.methods(), ["agent.host.stop"]);
     assert!(!Path::new(&a.worktree).exists());
     let branches = run_git(Path::new(&repo), &["branch", "--format=%(refname:short)"]);
@@ -1606,11 +1606,11 @@ async fn worktrees_outlive_their_agents_and_are_reported() {
     // removed by hand.
     std::fs::remove_dir_all(&done.worktree).unwrap();
     assert!(service.worktrees()[0].missing);
-    service.discard(&done.agent).await.unwrap();
+    service.discard(&done.agent, None).await.unwrap();
     assert_eq!(run_git(Path::new(&repo), &["branch", "--list", "done"]), "");
     assert!(!run_git(Path::new(&repo), &["worktree", "list"]).contains("/done"));
     // Without a host, discarding still works: nothing of it runs.
-    service.discard(&failed.agent).await.unwrap();
+    service.discard(&failed.agent, None).await.unwrap();
     assert!(service.worktrees().is_empty());
     assert!(service.list().is_empty());
     assert!(!Path::new(&format!("{repo}-wt")).exists());
@@ -7236,13 +7236,13 @@ async fn a_design_stays_through_a_stop_and_goes_with_its_agent() {
     let restarted = f.service();
     assert_eq!(records(&id), [false]);
     drop(restarted);
-    service.discard(&id).await.unwrap();
+    service.discard(&id, None).await.unwrap();
     assert!(records(&id).is_empty());
 
     // Discarded: its designs go.
     let (id, _, _, _b) = agent_with_design(&f, &service).await;
     open(service.clone(), id.clone()).await;
-    service.discard(&id).await.unwrap();
+    service.discard(&id, None).await.unwrap();
     assert_eq!(designs_part(&f), json!({}));
     assert!(records(&id).is_empty());
 
@@ -8254,7 +8254,7 @@ async fn a_session_whose_worktree_was_removed_by_hand_keeps_its_project() {
     assert_eq!(fresh["orphansTotal"], snapshot["orphansTotal"]);
 
     // Its worktree can still be deleted.
-    service.discard(&spawned.agent).await.unwrap();
+    service.discard(&spawned.agent, None).await.unwrap();
     assert!(service.worktrees().is_empty());
 }
 
@@ -10086,7 +10086,7 @@ async fn a_closed_session_is_listed_and_reopens_where_it_left_off() {
 
     // Discarding a closed one drops it from the list.
     service.forget_agent(&id).await.unwrap();
-    service.discard(&id).await.unwrap();
+    service.discard(&id, None).await.unwrap();
     assert_eq!(closed_list(&registry).await["total"], 0);
     let err = service.reopen(&id).await.unwrap_err();
     assert_eq!(err.code, codes::NOT_FOUND);
@@ -11445,7 +11445,7 @@ async fn review_notes_stay_through_a_stop_and_go_with_their_agent() {
     // Discarded: they go.
     let (id, _, _, _b) = agent_with_design(&f, &service).await;
     service.add_review_note(&id, line_note("n")).unwrap();
-    service.discard(&id).await.unwrap();
+    service.discard(&id, None).await.unwrap();
     assert_eq!(review_part(&f), json!({}));
 
     // Handed off: they go, unless the hand-off is undone; a terminal
@@ -14907,3 +14907,6 @@ async fn only_the_user_sends_intake_messages() {
         assert!(err.message.contains("agent host"), "{}", err.message);
     }
 }
+
+#[path = "tests/work.rs"]
+mod work;

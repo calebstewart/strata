@@ -46,6 +46,15 @@ struct IdParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ExpectParams {
+    id: String,
+    /// The `work` that was shown.
+    #[serde(default)]
+    expect: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PullRequestParams {
     id: String,
     #[serde(default)]
@@ -595,13 +604,13 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move { s.brief(&p.agent) }
     });
     let s = service.clone();
-    registry.register("agent.discard", move |p: IdParams| {
+    registry.register("agent.discard", move |p: ExpectParams| {
         let s = s.clone();
         async move {
             // The session's work may have landed on origin: the checkout
             // catches up, in the background.
             let repo = s.repo_of(&p.id);
-            let done = s.discard(&p.id).await;
+            let done = s.discard(&p.id, p.expect).await;
             if let (Ok(_), Some(repo)) = (&done, repo) {
                 s.sync_checkout_later(repo);
             }
@@ -617,7 +626,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
     registry.register("agent.diffStat", move |p: IdParams| {
         let s = s.clone();
         async move {
-            let stat = s.diff_stat(&p.id).await?;
+            let (stat, work) = s.diff_stat_and_work(&p.id).await?;
             let ready = match s.repo_of(&p.id) {
                 Some(repo) => s.pull_request_ready(&repo).await,
                 None => false,
@@ -625,6 +634,7 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
             let mut reply = serde_json::to_value(stat)
                 .map_err(|e| RpcError::internal(format!("agent.diffStat failed: {e}")))?;
             reply["canPullRequest"] = json!(ready);
+            reply["work"] = json!(work);
             Ok::<_, RpcError>(reply)
         }
     });
@@ -634,13 +644,13 @@ pub fn register(registry: &mut Registry, service: Arc<AgentService>) {
         async move { s.diff(&p.id).await }
     });
     let s = service.clone();
-    registry.register("agent.merge", move |p: IdParams| {
+    registry.register("agent.merge", move |p: ExpectParams| {
         let s = s.clone();
         async move {
             // The session's work may have landed on origin: the checkout
             // catches up, in the background.
             let repo = s.repo_of(&p.id);
-            let done = s.merge(&p.id).await;
+            let done = s.merge(&p.id, p.expect).await;
             if let (Ok(_), Some(repo)) = (&done, repo) {
                 s.sync_checkout_later(repo);
             }
