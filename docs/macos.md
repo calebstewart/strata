@@ -74,7 +74,7 @@ Hold `` Option+` `` and a shade comes down on the focused monitor, over full-scr
 - **Timer**, while one runs: the soonest.
 - **Spend**: what agents spent this week and each project's share, or the 5-hour and weekly [usage limits](agents.md#usage-limits) once an agent has reported them.
 - **Battery**, on a Mac that has one.
-- **Agents**, those that need you first. A click opens the session, or the project of an agent in a terminal.
+- **Agents**, one on a line, those that need you first. A click opens the session, or the project of an agent in a terminal.
 
 It also leaves when you go to another app, project or monitor, open one of Strata's other surfaces, when the screen locks or sleeps, and after 20 seconds without a click. It then stays away until the key is released.
 

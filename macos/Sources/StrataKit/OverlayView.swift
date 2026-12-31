@@ -86,13 +86,12 @@ struct OverlayView: View {
 
     private var agents: some View {
         let shown = layout.shown(of: content.chips.count)
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 24), count: layout.columns)
         return VStack(alignment: .leading, spacing: 0) {
             Text("AGENTS").font(eyebrow).tracking(1.3).foregroundStyle(Color(hex: theme.text3))
                 .padding(.top, 6)
                 .frame(height: OverlayLayout.boxHeading)
                 .accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(content.chips.prefix(shown)) { chip in
                     Button { choose(chip) } label: { row(chip) }
                         .buttonStyle(.plain)
@@ -105,6 +104,7 @@ struct OverlayView: View {
                     note(content.isConnected ? "No agents" : "strata is not running")
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, OverlayLayout.boxEnd)
         }
         .padding(.horizontal, 12)
@@ -131,7 +131,9 @@ struct OverlayView: View {
             Text(verbatim: chip.state).font(hint).foregroundStyle(tone).fixedSize()
         }
         .lineLimit(1)
+        .frame(maxWidth: OverlayLayout.line)
         .frame(height: OverlayLayout.row)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
