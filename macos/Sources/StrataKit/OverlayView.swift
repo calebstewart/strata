@@ -44,9 +44,10 @@ struct OverlayView: View {
                 .clipShape(shape).allowsHitTesting(false)
         }
         .contentShape(shape)
-        // All of it, whatever its height.
+        // All of it, whatever its height, and as far as its shadow, which
+        // would show through the glass if one were ahead.
         .visualEffect { [isDown = model.isDown] view, space in
-            view.offset(y: isDown ? 0 : -space.size.height)
+            view.offset(y: isDown ? 0 : -space.size.height - OverlayShadow.room)
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .clipped()
@@ -176,10 +177,10 @@ nonisolated struct OverlayEdge: Shape {
 /// The shade's shadow (nix/theme.nix's `glass.shadow`), without what would be
 /// under the shade and darken its glass.
 struct OverlayShadow: View {
-    static let blur = 40.0
-    static let drop = 16.0
+    nonisolated static let blur = 40.0
+    nonisolated static let drop = 16.0
     /// How far it reaches below the shade.
-    static let room = blur + drop
+    nonisolated static let room = blur + drop
 
     let model: OverlayModel
 
@@ -190,7 +191,7 @@ struct OverlayShadow: View {
             .overlay { shape.fill(.black).blendMode(.destinationOut) }
             .compositingGroup()
             .padding(.bottom, Self.room)
-            // With the shade, and all of it.
+            // As far as the shade: this height has the room in it.
             .visualEffect { [isDown = model.isDown] view, space in
                 view.offset(y: isDown ? 0 : -space.size.height)
             }
