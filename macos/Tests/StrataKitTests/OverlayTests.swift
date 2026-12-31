@@ -317,14 +317,15 @@ import Testing
 
     @Test func fitsInItsShareOfTheMonitor() {
         let laptop = OverlayLayout(size: .init(width: 1440, height: 900))
-        #expect(laptop.columns == 2 && laptop.most == 540)
-        #expect(laptop.shown(of: 20) == 20)
-        #expect(laptop.shown(of: 21) == 19, "the last place counts the others")
-        #expect(OverlayLayout(size: .init(width: 5120, height: 1440)).columns == 3)
+        #expect(laptop.most == 540)
+        #expect(laptop.shown(of: 10) == 10)
+        #expect(laptop.shown(of: 11) == 9, "the last line counts the others")
+        let wide = OverlayLayout(size: .init(width: 5120, height: 900))
+        #expect(wide.shown(of: 11) == 9, "one on a line, however wide")
         #expect(OverlayLayout(size: .init(width: 600, height: 300)).shown(of: 5) == 0)
-        #expect(laptop.height(for: 0) == laptop.height(for: 2))
-        #expect(laptop.height(for: 3) == laptop.height(for: 2) + OverlayLayout.row)
-        #expect(laptop.height(for: 99) == laptop.height(for: 20) && laptop.height(for: 99) <= laptop.most)
+        #expect(laptop.height(for: 0) == laptop.height(for: 1))
+        #expect(laptop.height(for: 2) == laptop.height(for: 1) + OverlayLayout.row)
+        #expect(laptop.height(for: 99) == laptop.height(for: 10) && laptop.height(for: 99) <= laptop.most)
     }
 }
 

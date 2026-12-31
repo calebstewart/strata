@@ -296,6 +296,8 @@ nonisolated struct OverlayLayout: Equatable {
     static let tabs = 36.0
     static let header = 104.0
     static let row = 28.0
+    /// An agent's line is no wider, so that its state stays near its title.
+    static let line = 800.0
     static let boxHeading = 34.0
     static let boxEnd = 8.0
     static let space = 24.0
@@ -311,8 +313,8 @@ nonisolated struct OverlayLayout: Equatable {
     /// The shade's height with `count` agents.
     func height(for count: Int) -> Double {
         let shown = shown(of: count)
-        let cells = max(1, shown < count ? shown + 1 : count)
-        return fixed + Double((cells + columns - 1) / columns) * Self.row
+        let rows = max(1, shown < count ? shown + 1 : count)
+        return fixed + Double(rows) * Self.row
     }
 
     /// All but the agents' rows.
@@ -320,12 +322,10 @@ nonisolated struct OverlayLayout: Equatable {
         tabRow + Self.space + Self.header + 16 + Self.boxHeading + Self.boxEnd + Self.space
     }
 
-    var columns: Int { min(3, max(1, Int(size.width / 640))) }
-
-    /// How many of `count` agents to name. The others are only counted, in
-    /// the place of one.
+    /// How many of `count` agents to name, each on its own line. The others
+    /// are only counted, on the last one.
     func shown(of count: Int) -> Int {
-        let places = max(1, Int((most - fixed) / Self.row)) * columns
-        return count <= places ? count : places - 1
+        let rows = max(1, Int((most - fixed) / Self.row))
+        return count <= rows ? count : rows - 1
     }
 }
