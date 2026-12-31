@@ -256,8 +256,6 @@ final class OverlayPanel: NSPanel {
         // Hiding Strata puts its agent windows away, not this.
         canHide = false
         appearance = NSAppearance(named: theme.dark ? .darkAqua : .aqua)
-        shadowPanel.level = level
-        shadowPanel.collectionBehavior = collectionBehavior
     }
 
     override var canBecomeKey: Bool { false }
@@ -277,7 +275,7 @@ final class OverlayPanel: NSPanel {
         ignoresMouseEvents = false
         orderFrontRegardless()
         shadowPanel.follow(frame)
-        shadowPanel.order(.below, relativeTo: windowNumber)
+        shadowPanel.show(behind: self)
     }
 
     /// Only as tall as the shade: this window takes every click in its frame,
@@ -313,22 +311,17 @@ final class OverlayPanel: NSPanel {
     }
 }
 
-/// The shade's shadow, in a window of its own: the shade's takes every click
-/// in its frame, and those below the shade are for what is behind.
-final class OverlayShadowPanel: StripPanel {
+/// The shade's shadow.
+final class OverlayShadowPanel: ShadowPanel {
     init(theme: Theme, model: OverlayModel) {
-        super.init(theme: theme)
-        isOpaque = false
-        backgroundColor = .clear
-        ignoresMouseEvents = true
-        contentView = InertHost(rootView: OverlayShadow(model: model))
+        super.init(theme: theme, OverlayShadow(model: model))
     }
 
     func follow(_ shade: NSRect) {
         setFrame(
             NSRect(
-                x: shade.minX, y: shade.minY - OverlayShadow.room, width: shade.width,
-                height: shade.height + OverlayShadow.room),
+                x: shade.minX, y: shade.minY - GlassShadow.room, width: shade.width,
+                height: shade.height + GlassShadow.room),
             display: true)
     }
 }

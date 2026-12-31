@@ -4,7 +4,7 @@ import SwiftUI
 /// The timers that rang, as cards in the top right corner until they are
 /// answered. Strata's own, not macOS's notifications: those need a
 /// permission, and leave by themselves.
-public final class RingPanel: NSPanel {
+public final class RingPanel: CardPanel {
     private let theme: Theme
     private let answer: (_ id: Int, _ snooze: Bool) -> Void
     private var rung: [RungTimer] = []
@@ -20,20 +20,11 @@ public final class RingPanel: NSPanel {
         self.place = place
         self.chime = chime
         self.answer = answer
-        super.init(
-            contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
-            defer: false)
+        super.init(contentRect: .zero, theme: theme)
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
-        animationBehavior = .none
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
-        isReleasedWhenClosed = false
-        hidesOnDeactivate = false
         // Hiding Strata puts its agent windows away, not this.
         canHide = false
-        appearance = NSAppearance(named: theme.dark ? .darkAqua : .aqua)
     }
 
     /// It must not take the keyboard from what is being typed.
@@ -48,7 +39,12 @@ public final class RingPanel: NSPanel {
             chime?.stop()
             return orderOut(nil)
         }
-        let view = ClickThroughView(rootView: RingCards(rung: now, theme: theme, answer: answer))
+        // As many as fit. The others show once these are answered.
+        let shown = Array(now.prefix(4))
+        let ids = Set(shown.map(\.id))
+        cards.frames = cards.frames.filter { ids.contains($0.key) }
+        let view = ClickThroughView(
+            rootView: RingCards(rung: shown, theme: theme, cards: cards, answer: answer))
         view.setFrameSize(view.fittingSize)
         let screen = isVisible ? self.screen : place()
         contentView = view
@@ -97,12 +93,12 @@ private final class ClickThroughView<Content: View>: NSHostingView<Content> {
 private struct RingCards: View {
     let rung: [RungTimer]
     let theme: Theme
+    let cards: CardFrames
     let answer: (_ id: Int, _ snooze: Bool) -> Void
 
     var body: some View {
         VStack(spacing: 10) {
-            // As many as fit. The others show once these are answered.
-            ForEach(rung.prefix(4)) { card($0) }
+            ForEach(rung) { card($0) }
         }
         .padding(16)
     }
@@ -128,9 +124,7 @@ private struct RingCards: View {
         }
         .padding(14)
         .frame(width: 320, alignment: .leading)
-        .background(Color(hex: theme.surface).opacity(0.78))
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
-        .clipShape(.rect(cornerRadius: 14))
+        .glassCard(theme, id: timer.id, in: cards)
     }
 
     private func button(_ title: String, action: @escaping () -> Void) -> some View {
