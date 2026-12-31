@@ -340,7 +340,7 @@ import Testing
         let panel = panel()
         defer { panel.close() }
         #expect(panel.level > .statusBar && panel.peek.level > .statusBar)
-        let overlay = OverlayPanel(theme: Theme(), hold: OverlayHold(delay: 0))
+        let overlay = OverlayPanel(theme: Theme(), hold: OverlayHold(delay: 0), model: OverlayModel())
         #expect(overlay.level > panel.level)
     }
 

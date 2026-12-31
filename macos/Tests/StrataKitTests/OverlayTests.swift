@@ -425,6 +425,7 @@ private final class FakeOverlayBackend: OverlayBackend {
             backend: backend, theme: Theme(), hold: hold, place: { [screen] in NSScreen.screens[screen.index] },
             battery: { Battery(percent: 78) })
         overlay.panel.alphaValue = 0
+        overlay.panel.shadowPanel.alphaValue = 0
         overlay.grace = 0
         overlay.update(connected: true)
         overlay.update(
@@ -512,6 +513,25 @@ private final class FakeOverlayBackend: OverlayBackend {
         overlay.close()
     }
 
+    @Test func itsShadowTakesNoClicks() async throws {
+        let shadow = overlay.panel.shadowPanel
+        func isBelowTheShade() -> Bool {
+            let shade = overlay.panel.frame
+            return shadow.frame.maxY == shade.maxY && shadow.frame.minY == shade.minY - 56
+                && shadow.frame.minX == shade.minX && shadow.frame.width == shade.width
+        }
+        press()
+        #expect(shadow.isVisible && shadow.ignoresMouseEvents && isBelowTheShade())
+        #expect(shadow.level == overlay.panel.level)
+        let height = shadow.frame.height
+        let agents = (0..<7).map { #"{"id":"\#($0)","projectId":2,"state":"idle","hosted":true}"# }
+        overlay.update(try parts("{\"agents\":[\(agents.joined(separator: ","))]}"))
+        #expect(shadow.frame.height > height && isBelowTheShade())
+        overlay.release()
+        for _ in 0..<100 where overlay.panel.isVisible { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!overlay.panel.isVisible && !shadow.isVisible)
+    }
+
     /// What was done just before the press is told of after it.
     @Test func whatComesLateDoesNotCloseIt() throws {
         overlay.grace = 60
@@ -532,6 +552,8 @@ private final class FakeOverlayBackend: OverlayBackend {
         overlay.update(try parts(#"{"aerospace":{"monitors":[{"name":"A","focused":true,"project":1}]}}"#))
         #expect(overlay.hold.isShown && overlay.panel.frame.maxY == NSScreen.screens[1].frame.maxY)
         #expect(overlay.panel.frame.minX == NSScreen.screens[1].frame.minX)
+        #expect(overlay.panel.shadowPanel.frame.maxY == NSScreen.screens[1].frame.maxY)
+        #expect(overlay.panel.shadowPanel.frame.minX == NSScreen.screens[1].frame.minX)
         overlay.close()
     }
 
