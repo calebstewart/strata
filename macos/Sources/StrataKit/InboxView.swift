@@ -6,6 +6,7 @@ private let label = Font.system(size: 13, weight: .medium)
 struct InboxView: View {
     let model: InboxModel
     let theme: Theme
+    var cards = CardFrames()
     @State private var height: CGFloat = 0
     /// Of the pull request's card.
     @State private var cardHeight: CGFloat = 0
@@ -52,9 +53,7 @@ struct InboxView: View {
                     .padding(.horizontal, 20).frame(height: 40)
             }
             .frame(width: InboxModel.width)
-            .background(Color(hex: theme.surface).opacity(0.78))
-            .glassEffect(.regular, in: .rect(cornerRadius: 14))
-            .clipShape(.rect(cornerRadius: 14))
+            .glassCard(theme, in: cards)
         }
     }
 

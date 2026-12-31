@@ -8,11 +8,13 @@ public struct PaletteView: View {
 
     @Bindable var model: PaletteModel
     let theme: Theme
+    let cards: CardFrames
     @FocusState private var typing: Bool
 
-    public init(model: PaletteModel, theme: Theme) {
+    init(model: PaletteModel, theme: Theme, cards: CardFrames = .init()) {
         self.model = model
         self.theme = theme
+        self.cards = cards
     }
 
     public var body: some View {
@@ -55,9 +57,7 @@ public struct PaletteView: View {
             }
         }
         .frame(width: Self.width)
-        .background(Color(hex: theme.surface).opacity(0.78))
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
-        .clipShape(.rect(cornerRadius: 14))
+        .glassCard(theme, in: cards)
         .frame(maxHeight: .infinity, alignment: .top)
         .onChange(of: model.isOpen, initial: true) { typing = model.isOpen }
     }

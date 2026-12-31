@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The palette's window: it takes the keyboard without making Strata the
 /// active app, so closing it leaves the app that was in front in front.
-public final class PalettePanel: NSPanel, NSWindowDelegate {
+public final class PalettePanel: CardPanel, NSWindowDelegate {
     private let model: PaletteModel
 
     public init(model: PaletteModel, theme: Theme) {
@@ -11,19 +11,10 @@ public final class PalettePanel: NSPanel, NSWindowDelegate {
         // Tall enough for the longest list under a message. The rest is
         // clear, and clicks there go through.
         let size = NSSize(width: PaletteView.width, height: 640)
-        super.init(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init(contentRect: NSRect(origin: .zero, size: size), theme: theme)
         level = .modalPanel
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        animationBehavior = .none
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
-        isReleasedWhenClosed = false
-        hidesOnDeactivate = false
-        appearance = NSAppearance(named: theme.dark ? .darkAqua : .aqua)
-        let view = NSHostingView(rootView: PaletteView(model: model, theme: theme))
+        let view = NSHostingView(rootView: PaletteView(model: model, theme: theme, cards: cards))
         // The window keeps its size, or the search field would move.
         view.sizingOptions = []
         contentView = view

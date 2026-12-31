@@ -3,24 +3,15 @@ import SwiftUI
 
 /// The inbox's window. Like the palette's, it takes the keyboard without
 /// making Strata the active app.
-public final class InboxPanel: NSPanel, NSWindowDelegate {
+public final class InboxPanel: CardPanel, NSWindowDelegate {
     private let model: InboxModel
 
     public init(model: InboxModel, theme: Theme) {
         self.model = model
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: InboxModel.width, height: 640),
-            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: InboxModel.width, height: 640), theme: theme)
         level = .modalPanel
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        animationBehavior = .none
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
-        isReleasedWhenClosed = false
-        hidesOnDeactivate = false
-        appearance = NSAppearance(named: theme.dark ? .darkAqua : .aqua)
-        let view = NSHostingView(rootView: InboxView(model: model, theme: theme))
+        let view = NSHostingView(rootView: InboxView(model: model, theme: theme, cards: cards))
         view.sizingOptions = []
         contentView = view
         delegate = self
