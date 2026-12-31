@@ -38,10 +38,16 @@ struct OverlayView: View {
         .background(Color(hex: theme.surface).opacity(0.82))
         .glassEffect(.regular, in: shape)
         .clipShape(shape)
+        .overlay {
+            // Half of it is outside the shape.
+            OverlayEdge().stroke(Color(hex: theme.text3).opacity(0.55), lineWidth: 2)
+                .clipShape(shape).allowsHitTesting(false)
+        }
         .contentShape(shape)
-        // All of it, whatever its height.
+        // All of it, whatever its height, and as far as its shadow, which
+        // would show through the glass if one were ahead.
         .visualEffect { [isDown = model.isDown] view, space in
-            view.offset(y: isDown ? 0 : -space.size.height)
+            view.offset(y: isDown ? 0 : -space.size.height - OverlayShadow.room)
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .clipped()
@@ -49,9 +55,7 @@ struct OverlayView: View {
         .accessibilityLabel("Overlay")
     }
 
-    private var shape: UnevenRoundedRectangle {
-        .rect(bottomLeadingRadius: 16, bottomTrailingRadius: 16)
-    }
+    private var shape: UnevenRoundedRectangle { OverlayEdge.shade }
 
     // MARK: the clock and the tiles
 
@@ -147,6 +151,52 @@ struct OverlayView: View {
         case .error: Color(hex: theme.error)
         case .quiet: Color(hex: theme.text3)
         }
+    }
+}
+
+/// The shade's lower edge and corners. The others are the monitor's.
+nonisolated struct OverlayEdge: Shape {
+    static let radius = 16.0
+    static let shade = UnevenRoundedRectangle.rect(
+        bottomLeadingRadius: radius, bottomTrailingRadius: radius)
+
+    func path(in rect: CGRect) -> Path {
+        let r = Self.radius
+        return Path { path in
+            path.move(to: .init(x: rect.minX, y: rect.maxY - r))
+            path.addArc(
+                tangent1End: .init(x: rect.minX, y: rect.maxY),
+                tangent2End: .init(x: rect.minX + r, y: rect.maxY), radius: r)
+            path.addArc(
+                tangent1End: .init(x: rect.maxX, y: rect.maxY),
+                tangent2End: .init(x: rect.maxX, y: rect.maxY - r), radius: r)
+        }
+    }
+}
+
+/// The shade's shadow (nix/theme.nix's `glass.shadow`), without what would be
+/// under the shade and darken its glass.
+struct OverlayShadow: View {
+    nonisolated static let blur = 40.0
+    nonisolated static let drop = 16.0
+    /// How far it reaches below the shade.
+    nonisolated static let room = blur + drop
+
+    let model: OverlayModel
+
+    var body: some View {
+        let shape = OverlayEdge.shade
+        shape.fill(.black)
+            .shadow(color: .black.opacity(0.5), radius: Self.blur / 2, y: Self.drop)
+            .overlay { shape.fill(.black).blendMode(.destinationOut) }
+            .compositingGroup()
+            .padding(.bottom, Self.room)
+            // As far as the shade: this height has the room in it.
+            .visualEffect { [isDown = model.isDown] view, space in
+                view.offset(y: isDown ? 0 : -space.size.height)
+            }
+            .clipped()
+            .accessibilityHidden(true)
     }
 }
 

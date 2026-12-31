@@ -52,7 +52,7 @@ public final class Overlay {
         self.hold = hold
         self.place = place
         self.battery = battery
-        panel = OverlayPanel(theme: theme, hold: hold)
+        panel = OverlayPanel(theme: theme, hold: hold, model: model)
         let view = OverlayHost(
             rootView: OverlayView(
                 model: model, theme: theme,
@@ -234,11 +234,13 @@ public final class Overlay {
 final class OverlayPanel: NSPanel {
     static let slide = 0.2
 
+    let shadowPanel: OverlayShadowPanel
     private let hold: OverlayHold
     private var leaving: Timer?
 
-    init(theme: Theme, hold: OverlayHold) {
+    init(theme: Theme, hold: OverlayHold, model: OverlayModel) {
         self.hold = hold
+        shadowPanel = OverlayShadowPanel(theme: theme, model: model)
         super.init(
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
             defer: false)
@@ -254,6 +256,8 @@ final class OverlayPanel: NSPanel {
         // Hiding Strata puts its agent windows away, not this.
         canHide = false
         appearance = NSAppearance(named: theme.dark ? .darkAqua : .aqua)
+        shadowPanel.level = level
+        shadowPanel.collectionBehavior = collectionBehavior
     }
 
     override var canBecomeKey: Bool { false }
@@ -272,6 +276,8 @@ final class OverlayPanel: NSPanel {
             display: true)
         ignoresMouseEvents = false
         orderFrontRegardless()
+        shadowPanel.follow(frame)
+        shadowPanel.order(.below, relativeTo: windowNumber)
     }
 
     /// Only as tall as the shade: this window takes every click in its frame,
@@ -281,23 +287,49 @@ final class OverlayPanel: NSPanel {
         setFrame(
             NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height),
             display: true)
+        shadowPanel.follow(frame)
     }
 
     func hide() {
         // Clicks are for what is behind it again, also while it leaves.
         ignoresMouseEvents = true
-        if isStill { return orderOut(nil) }
+        if isStill { return leave() }
         let timer = Timer(timeInterval: Self.slide, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.orderOut(nil) }
+            MainActor.assumeIsolated { self?.leave() }
         }
         RunLoop.main.add(timer, forMode: .common)
         leaving = timer
+    }
+
+    private func leave() {
+        orderOut(nil)
+        shadowPanel.orderOut(nil)
     }
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown { hold.pointerPressed() }
         super.sendEvent(event)
         if event.type == .leftMouseUp { hold.pointerReleased() }
+    }
+}
+
+/// The shade's shadow, in a window of its own: the shade's takes every click
+/// in its frame, and those below the shade are for what is behind.
+final class OverlayShadowPanel: StripPanel {
+    init(theme: Theme, model: OverlayModel) {
+        super.init(theme: theme)
+        isOpaque = false
+        backgroundColor = .clear
+        ignoresMouseEvents = true
+        contentView = InertHost(rootView: OverlayShadow(model: model))
+    }
+
+    func follow(_ shade: NSRect) {
+        setFrame(
+            NSRect(
+                x: shade.minX, y: shade.minY - OverlayShadow.room, width: shade.width,
+                height: shade.height + OverlayShadow.room),
+            display: true)
     }
 }
 
